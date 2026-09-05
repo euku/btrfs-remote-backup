@@ -1,0 +1,181 @@
+"""Tray presentation logic (Qt-free)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from btrfs_remote_backup.gui.presenter import (
+    ICON_ERROR,
+    ICON_IDLE,
+    ICON_PAUSED,
+    ICON_RUNNING,
+    ICON_WARNING,
+    SNI_ACTIVE,
+    SNI_NEEDS_ATTENTION,
+    SNI_PASSIVE,
+    build_menu,
+    build_view,
+    humanize_age,
+    humanize_bytes,
+    humanize_duration,
+)
+
+NOW = datetime(2026, 9, 5, 12, 0, 0)
+
+
+def test_idle_recent_backup():
+    view = build_view(
+        {"state": "idle", "last_success": (NOW - timedelta(minutes=42)).isoformat()},
+        NOW,
+    )
+    assert view.icon == ICON_IDLE
+    assert view.status == SNI_PASSIVE
+    assert "42 minutes ago" in view.tooltip
+    assert view.can_backup and not view.can_cancel
+
+
+def test_running_shows_active_and_allows_cancel():
+    view = build_view(
+        {"state": "running", "source": "home", "message": "sending data"}, NOW
+    )
+    assert view.icon == ICON_RUNNING
+    assert view.status == SNI_ACTIVE
+    assert "Backing up home" in view.tooltip
+    assert view.can_cancel and not view.can_backup
+
+
+def test_running_with_byte_progress():
+    view = build_view(
+        {
+            "state": "running",
+            "source": "home",
+            "current": str(3 * 1024**3),
+            "total": str(8 * 1024**3),
+        },
+        NOW,
+    )
+    assert "3.0 GB of 8.0 GB" in view.tooltip
+
+
+def test_error_state_needs_attention():
+    view = build_view({"state": "error", "last_error": "transfer aborted\ndetail"}, NOW)
+    assert view.icon == ICON_ERROR
+    assert view.status == SNI_NEEDS_ATTENTION
+    assert view.tooltip == "Backup failed: transfer aborted"
+
+
+def test_needs_attention_state():
+    view = build_view(
+        {"state": "needs-attention", "last_error": "a full send is required"}, NOW
+    )
+    assert view.icon == ICON_WARNING
+    assert view.status == SNI_NEEDS_ATTENTION
+
+
+def test_paused_state():
+    view = build_view(
+        {"state": "paused", "paused_until": (NOW + timedelta(hours=1)).isoformat()}, NOW
+    )
+    assert view.icon == ICON_PAUSED
+    assert view.is_paused
+    assert "13:00" in view.tooltip
+
+
+def test_stale_backup_warns_even_when_idle():
+    view = build_view(
+        {"state": "idle", "last_success": (NOW - timedelta(days=3)).isoformat()}, NOW
+    )
+    assert view.icon == ICON_WARNING
+    assert view.status == SNI_NEEDS_ATTENTION
+    assert "3 days ago" in view.tooltip
+
+
+def test_never_backed_up_warns():
+    view = build_view({"state": "idle", "last_success": ""}, NOW)
+    assert view.icon == ICON_WARNING
+    assert "No backup yet" in view.tooltip
+
+
+def test_unparsable_timestamp_is_treated_as_missing():
+    view = build_view({"state": "idle", "last_success": "not-a-date"}, NOW)
+    assert view.icon == ICON_WARNING
+
+
+@pytest.mark.parametrize(
+    "moment,expected",
+    [
+        (None, "Never"),
+        (NOW - timedelta(seconds=10), "Just now"),
+        (NOW - timedelta(minutes=1), "1 minute ago"),
+        (NOW - timedelta(minutes=42), "42 minutes ago"),
+        (NOW - timedelta(hours=3), "3 hours ago"),
+        (NOW - timedelta(days=1), "Yesterday, 12:00"),
+        (NOW - timedelta(days=3), "3 days ago"),
+    ],
+)
+def test_humanize_age(moment, expected):
+    assert humanize_age(moment, NOW) == expected
+
+
+def test_humanize_age_far_past_uses_absolute_date():
+    assert "2025" in humanize_age(datetime(2025, 1, 2, 8, 30), NOW)
+
+
+@pytest.mark.parametrize(
+    "count,expected",
+    [
+        (0, "0 B"),
+        (512, "512 B"),
+        (1536, "1.5 KB"),
+        (5 * 1024**2, "5.0 MB"),
+        (3 * 1024**3, "3.0 GB"),
+    ],
+)
+def test_humanize_bytes(count, expected):
+    assert humanize_bytes(count) == expected
+
+
+@pytest.mark.parametrize(
+    "seconds,expected",
+    [(5, "5s"), (90, "1 min"), (3700, "1 h 1 min")],
+)
+def test_humanize_duration(seconds, expected):
+    assert humanize_duration(seconds) == expected
+
+
+def test_menu_while_idle():
+    model = build_menu(
+        {"state": "idle", "last_success": (NOW - timedelta(minutes=5)).isoformat()}, NOW
+    )
+    ids = [entry[0] for entry in model.entries()]
+    assert "backup" in ids
+    assert "cancel" not in ids
+    assert "pause" in ids
+    assert ids[-1] == "quit"
+    assert "5 minutes ago" in model.last_backup_label
+
+
+def test_menu_while_running_offers_cancel():
+    model = build_menu({"state": "running", "source": "home"}, NOW)
+    entries = dict((e[0], e[2]) for e in model.entries())
+    assert entries["cancel"] is True
+    assert entries["backup"] is False
+    # Restoring during a transfer would fight for the destination.
+    assert entries["restore"] is False
+
+
+def test_menu_while_paused_offers_resume():
+    model = build_menu({"state": "paused"}, NOW)
+    ids = [entry[0] for entry in model.entries()]
+    assert "resume" in ids
+    assert "pause" not in ids
+
+
+def test_menu_header_is_disabled():
+    model = build_menu({"state": "idle"}, NOW)
+    action_id, label, enabled = model.entries()[0]
+    assert action_id == "header"
+    assert enabled is False
+    assert label.startswith("Last backup:")

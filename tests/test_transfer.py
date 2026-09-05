@@ -9,7 +9,7 @@ from btrfs_remote_backup.core.transfer import (
 
 SEND = ["btrfs", "send", "-p", "/snaps/home/a", "/snaps/home/b"]
 RECEIVE_LOCAL = ["btrfs", "receive", "/mnt/backup/home/transfer"]
-RECEIVE_SSH = ["ssh", "-p", "33322", "host", "sudo -n btrfs receive /d/transfer"]
+RECEIVE_SSH = ["ssh", "-p", "22022", "host", "sudo -n btrfs receive /d/transfer"]
 
 
 def test_plain_pipeline_has_two_stages():

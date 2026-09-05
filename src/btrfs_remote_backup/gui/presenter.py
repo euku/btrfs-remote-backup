@@ -1,0 +1,215 @@
+"""Presentation logic for the tray applet.
+
+Deliberately free of Qt so it can be unit-tested: it maps daemon status onto
+icon names, tooltips and menu state.  The Qt view (:mod:`.tray`) is a thin shell
+that renders whatever this module computes.
+
+Icon names come from the icon theme -- never bundled pixmaps -- so the applet
+follows the user's Breeze/Papirus/whatever theme automatically.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+# KStatusNotifierItem statuses.
+SNI_PASSIVE = "Passive"
+SNI_ACTIVE = "Active"
+SNI_NEEDS_ATTENTION = "NeedsAttention"
+
+ICON_IDLE = "document-save-symbolic"
+ICON_RUNNING = "view-refresh-symbolic"
+ICON_WARNING = "dialog-warning-symbolic"
+ICON_ERROR = "dialog-error-symbolic"
+ICON_PAUSED = "media-playback-pause-symbolic"
+
+STALE_AFTER_HOURS = 48
+
+
+@dataclass(frozen=True)
+class TrayView:
+    """Everything the Qt layer needs to draw the tray icon."""
+
+    icon: str
+    status: str
+    title: str
+    tooltip: str
+    can_backup: bool = True
+    can_cancel: bool = False
+    is_paused: bool = False
+
+    def as_dict(self) -> dict[str, str]:
+        return {"icon": self.icon, "status": self.status, "tooltip": self.tooltip}
+
+
+def humanize_age(moment: datetime | None, now: datetime) -> str:
+    """'42 minutes ago', 'Yesterday, 14:05', 'Never'."""
+    if moment is None:
+        return "Never"
+    delta = now - moment
+    seconds = delta.total_seconds()
+    if seconds < 0:
+        return moment.strftime("%H:%M")
+    if seconds < 60:
+        return "Just now"
+    if seconds < 3600:
+        minutes = int(seconds // 60)
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    if seconds < 86400 and moment.date() == now.date():
+        hours = int(seconds // 3600)
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    if (now.date() - moment.date()).days == 1:
+        return f"Yesterday, {moment:%H:%M}"
+    if seconds < 7 * 86400:
+        days = (now.date() - moment.date()).days
+        return f"{days} days ago"
+    return moment.strftime("%d %b %Y, %H:%M")
+
+
+def humanize_bytes(count: int) -> str:
+    value = float(count)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(value) < 1024 or unit == "TB":
+            precision = 0 if unit == "B" or value >= 100 else 1
+            return f"{value:.{precision}f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"  # pragma: no cover - unreachable
+
+
+def humanize_duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    hours, remainder = divmod(seconds, 3600)
+    return f"{hours} h {remainder // 60} min"
+
+
+def build_view(status: dict[str, str], now: datetime | None = None) -> TrayView:
+    """Map a ``GetStatus`` dictionary onto tray presentation."""
+    now = now or datetime.now()
+    state = status.get("state", "idle")
+    last_success = _parse(status.get("last_success", ""))
+    paused_until = _parse(status.get("paused_until", ""))
+    last_error = status.get("last_error", "")
+
+    if state == "running":
+        source = status.get("source", "")
+        message = status.get("message", "")
+        current = int(status.get("current") or 0)
+        total = int(status.get("total") or 0)
+        detail = message
+        if total > 0:
+            detail = f"{humanize_bytes(current)} of {humanize_bytes(total)}"
+        title = f"Backing up {source}" if source else "Backing up"
+        return TrayView(
+            icon=ICON_RUNNING,
+            status=SNI_ACTIVE,
+            title=title,
+            tooltip=f"{title} — {detail}" if detail else title,
+            can_backup=False,
+            can_cancel=True,
+        )
+
+    if state == "error":
+        first = last_error.splitlines()[0] if last_error else "Unknown error"
+        return TrayView(
+            icon=ICON_ERROR,
+            status=SNI_NEEDS_ATTENTION,
+            title="Backup failed",
+            tooltip=f"Backup failed: {first}",
+        )
+
+    if state == "needs-attention":
+        first = last_error.splitlines()[0] if last_error else "Action required"
+        return TrayView(
+            icon=ICON_WARNING,
+            status=SNI_NEEDS_ATTENTION,
+            title="Action required",
+            tooltip=first,
+        )
+
+    if state == "paused":
+        until = (
+            f" until {paused_until:%H:%M}" if paused_until else ""
+        )
+        return TrayView(
+            icon=ICON_PAUSED,
+            status=SNI_PASSIVE,
+            title="Backups paused",
+            tooltip=f"Automatic backups are paused{until}",
+            is_paused=True,
+        )
+
+    age = humanize_age(last_success, now)
+    if last_success is None or now - last_success > timedelta(hours=STALE_AFTER_HOURS):
+        reason = "No backup yet" if last_success is None else f"Last backup: {age}"
+        return TrayView(
+            icon=ICON_WARNING,
+            status=SNI_NEEDS_ATTENTION,
+            title="Backup out of date",
+            tooltip=reason,
+        )
+
+    return TrayView(
+        icon=ICON_IDLE,
+        status=SNI_PASSIVE,
+        title="Backups up to date",
+        tooltip=f"Last backup: {age}",
+    )
+
+
+@dataclass
+class MenuModel:
+    """The context menu, as data."""
+
+    last_backup_label: str
+    can_backup: bool
+    can_cancel: bool
+    is_paused: bool
+    pause_options: tuple[tuple[str, int], ...] = field(
+        default=(("For 1 hour", 60), ("Until tomorrow", 720), ("Until re-enabled", 0))
+    )
+
+    def entries(self) -> list[tuple[str, str, bool]]:
+        """``(action_id, label, enabled)`` triples in display order."""
+        items: list[tuple[str, str, bool]] = [
+            ("header", self.last_backup_label, False),
+            ("backup", "Back Up Now", self.can_backup),
+        ]
+        if self.can_cancel:
+            items.append(("cancel", "Cancel Backup", True))
+        items += [
+            ("restore", "Restore Files…", not self.can_cancel),
+            ("history", "Snapshot History…", True),
+            ("settings", "Settings…", True),
+        ]
+        if self.is_paused:
+            items.append(("resume", "Resume Automatic Backups", True))
+        else:
+            items.append(("pause", "Pause Automatic Backups", True))
+        items.append(("quit", "Quit", True))
+        return items
+
+
+def build_menu(status: dict[str, str], now: datetime | None = None) -> MenuModel:
+    now = now or datetime.now()
+    view = build_view(status, now)
+    last_success = _parse(status.get("last_success", ""))
+    return MenuModel(
+        last_backup_label=f"Last backup: {humanize_age(last_success, now)}",
+        can_backup=view.can_backup,
+        can_cancel=view.can_cancel,
+        is_paused=view.is_paused,
+    )
+
+
+def _parse(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None

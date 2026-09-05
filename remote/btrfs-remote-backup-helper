@@ -1,0 +1,186 @@
+#!/bin/bash
+# Allow-listed helper for the backup destination.
+#
+# Install as /usr/local/sbin/btrfs-remote-backup-helper (root-owned, mode 0755)
+# and lock the backup key to it in ~/.ssh/authorized_keys:
+#
+#   command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,\
+#   no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...
+#
+# Then the key can only run these verbs, on paths under BACKUP_ROOT -- it cannot
+# get a shell even if the client is compromised.
+#
+# If instead you invoke it via sudo, one sudoers line suffices:
+#   backup ALL=(root) NOPASSWD: /usr/local/sbin/btrfs-remote-backup-helper
+
+set -euo pipefail
+
+# ================= CONFIGURATION =================
+# Every path argument must live under this directory.
+BACKUP_ROOT="${BTRFS_REMOTE_BACKUP_ROOT:-/mnt/backup-disk/btrfs-send-laptop}"
+# =================================================
+
+die() { echo "helper: $*" >&2; exit 1; }
+
+# Resolve a path and refuse anything outside BACKUP_ROOT. Uses -m so that
+# not-yet-existing targets (receive destinations) are still checked.
+check_path() {
+    local raw=$1 resolved
+    resolved=$(realpath -m -- "$raw") || die "cannot resolve path: $raw"
+    local root
+    root=$(realpath -m -- "$BACKUP_ROOT")
+    case "$resolved" in
+        "$root"|"$root"/*) printf '%s' "$resolved" ;;
+        *) die "path outside backup root: $raw" ;;
+    esac
+}
+
+# When invoked through authorized_keys the request arrives in
+# SSH_ORIGINAL_COMMAND rather than as arguments.
+#
+# This must NEVER be eval'd: the string is attacker-controlled if the client is
+# compromised, and `eval` would execute anything after a ';' or '|'. Instead we
+# split it into words ourselves, honouring single-quoting (which is all the
+# client's shlex.join produces) and rejecting shell metacharacters outright.
+if [[ $# -eq 0 && -n "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+    cmd=$SSH_ORIGINAL_COMMAND
+
+    # Reject anything that could chain, redirect or substitute commands, unless
+    # it is inside single quotes (paths may legitimately contain odd bytes).
+    stripped=${cmd//\'[^\']*\'/}
+    case "$stripped" in
+        *';'*|*'|'*|*'&'*|*'$('*|*'`'*|*'>'*|*'<'*|*$'\n'*)
+            die "refusing command with shell metacharacters"
+            ;;
+    esac
+
+    args=()
+    current=""
+    in_quote=0
+    have_current=0
+    for (( i = 0; i < ${#cmd}; i++ )); do
+        char=${cmd:i:1}
+        if [[ $in_quote -eq 1 ]]; then
+            if [[ "$char" == "'" ]]; then
+                in_quote=0
+            else
+                current+=$char
+            fi
+        elif [[ "$char" == "'" ]]; then
+            in_quote=1
+            have_current=1
+        elif [[ "$char" == " " || "$char" == $'\t' ]]; then
+            if [[ $have_current -eq 1 || -n "$current" ]]; then
+                args+=("$current")
+                current=""
+                have_current=0
+            fi
+        else
+            current+=$char
+        fi
+    done
+    [[ $in_quote -eq 1 ]] && die "unbalanced quote in command"
+    if [[ $have_current -eq 1 || -n "$current" ]]; then
+        args+=("$current")
+    fi
+
+    set -- "${args[@]}"
+fi
+
+[[ $# -ge 1 ]] || die "no verb given"
+
+verb=$1; shift
+
+# The daemon sends real btrfs command lines; accept them and map to verbs.
+if [[ "$verb" == "btrfs" ]]; then
+    sub=${1:-}; shift || true
+    case "$sub" in
+        subvolume)
+            action=${1:-}; shift || true
+            case "$action" in
+                snapshot) verb="snapshot" ;;
+                delete)   verb="delete" ;;
+                show)     verb="show" ;;
+                list)     verb="list-subvolumes" ;;
+                *) die "unsupported btrfs subvolume action: $action" ;;
+            esac
+            ;;
+        receive) verb="receive" ;;
+        send)    verb="send" ;;
+        *) die "unsupported btrfs subcommand: $sub" ;;
+    esac
+fi
+
+case "$verb" in
+    true|ping)
+        exit 0
+        ;;
+
+    mkdir)
+        # Tolerate a leading -p from the caller.
+        [[ "${1:-}" == "-p" ]] && shift
+        [[ $# -ge 1 ]] || die "mkdir needs at least one path"
+        for path in "$@"; do
+            mkdir -p -- "$(check_path "$path")"
+        done
+        ;;
+
+    ls)
+        [[ "${1:-}" == "-1" ]] && shift
+        [[ $# -eq 1 ]] || die "ls needs exactly one path"
+        target=$(check_path "$1")
+        [[ -d "$target" ]] || exit 0
+        ls -1 -- "$target"
+        ;;
+
+    show)
+        [[ $# -eq 1 ]] || die "show needs exactly one path"
+        btrfs subvolume show -- "$(check_path "$1")"
+        ;;
+
+    list-subvolumes)
+        [[ "${1:-}" == "-o" ]] && shift
+        [[ $# -eq 1 ]] || die "list needs exactly one path"
+        btrfs subvolume list -o -- "$(check_path "$1")"
+        ;;
+
+    snapshot)
+        # Only read-only snapshots; that is all the finalize step needs.
+        [[ "${1:-}" == "-r" ]] && shift
+        [[ $# -eq 2 ]] || die "snapshot needs a source and a target"
+        btrfs subvolume snapshot -r -- "$(check_path "$1")" "$(check_path "$2")"
+        ;;
+
+    delete)
+        [[ $# -ge 1 ]] || die "delete needs at least one path"
+        for path in "$@"; do
+            btrfs subvolume delete -- "$(check_path "$path")"
+        done
+        ;;
+
+    receive)
+        [[ $# -eq 1 ]] || die "receive needs exactly one path"
+        btrfs receive -- "$(check_path "$1")"
+        ;;
+
+    send)
+        [[ $# -eq 1 ]] || die "send needs exactly one path"
+        btrfs send -- "$(check_path "$1")"
+        ;;
+
+    rm)
+        # Only used to clear stale non-subvolume leftovers in transfer dirs.
+        [[ "${1:-}" == "-rf" ]] && shift
+        [[ $# -ge 1 ]] || die "rm needs at least one path"
+        for path in "$@"; do
+            resolved=$(check_path "$path")
+            [[ "$resolved" == *"/transfer/"* ]] \
+                || die "rm is only permitted inside a transfer directory"
+            rm -rf -- "$resolved"
+        done
+        ;;
+
+    *)
+        die "unsupported verb: $verb"
+        ;;
+esac

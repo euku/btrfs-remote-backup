@@ -1,0 +1,33 @@
+[Unit]
+Description=Btrfs Remote Backup service
+Documentation=https://github.com/euku/btrfs-remote-backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/btrfs-remote-backup-daemon
+Restart=on-failure
+RestartSec=10
+
+# Hardening. btrfs send/receive and snapshot creation need CAP_SYS_ADMIN, and
+# reading every file to snapshot needs CAP_DAC_READ_SEARCH; nothing else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

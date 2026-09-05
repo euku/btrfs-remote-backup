@@ -112,6 +112,39 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check", help="validate config and destination reachability")
 
     sub.add_parser("config", help="print the effective configuration")
+
+    snapshots = sub.add_parser("snapshots", help="list restorable snapshots")
+    snapshots.add_argument("source")
+
+    browse = sub.add_parser("browse", help="list files inside a snapshot")
+    browse.add_argument("source")
+    browse.add_argument("snapshot")
+    browse.add_argument("path", nargs="?", default="")
+
+    restore = sub.add_parser("restore", help="restore files from a snapshot")
+    restore.add_argument("source")
+    restore.add_argument("snapshot")
+    restore.add_argument("paths", nargs="+", help="paths relative to the snapshot root")
+    restore.add_argument("-t", "--target", type=Path, default=None)
+    restore.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="restore in place instead of into a new folder",
+    )
+
+    restore_subvol = sub.add_parser(
+        "restore-subvolume", help="send a whole snapshot back from the destination"
+    )
+    restore_subvol.add_argument("source")
+    restore_subvol.add_argument("snapshot")
+
+    bootstrap = sub.add_parser(
+        "bootstrap", help="bare-metal restore onto a freshly prepared filesystem"
+    )
+    bootstrap.add_argument("target", type=Path, help="mounted target filesystem")
+    bootstrap.add_argument("sources", nargs="*")
+    bootstrap.add_argument("-n", "--dry-run", action="store_true")
+
     return parser
 
 
@@ -292,6 +325,80 @@ def cmd_config(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def cmd_snapshots(args: argparse.Namespace, config: Config) -> int:
+    from ..restore import RestoreService
+
+    service = RestoreService(config)
+    snapshots = service.list_snapshots(args.source)
+    if not snapshots:
+        print(f"No snapshots for {args.source}.")
+        return 0
+    print(f"{'SNAPSHOT':<22} {'CREATED':<20} UUID")
+    for snapshot in snapshots:
+        print(
+            f"{snapshot.name:<22} {snapshot.created:%Y-%m-%d %H:%M:%S}  "
+            f"{(snapshot.uuid or '-')[:36]}"
+        )
+    return 0
+
+
+def cmd_browse(args: argparse.Namespace, config: Config) -> int:
+    from ..restore import RestoreService
+
+    service = RestoreService(config)
+    entries = service.browse(args.source, args.snapshot, args.path)
+    for entry in entries:
+        kind = "d" if entry.is_dir else "-"
+        size = "" if entry.is_dir else str(entry.size)
+        print(f"{kind} {size:>12}  {entry.modified:%Y-%m-%d %H:%M}  {entry.path}")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace, config: Config) -> int:
+    from ..restore import RestoreService
+
+    service = RestoreService(config)
+    result = service.restore_paths(
+        args.source,
+        args.snapshot,
+        args.paths,
+        args.target,
+        overwrite=args.overwrite,
+    )
+    log.info("restored %d item(s) to %s", len(result.restored), result.destination)
+    return 0
+
+
+def cmd_restore_subvolume(args: argparse.Namespace, config: Config) -> int:
+    require_root(False)
+    from ..restore import RestoreService
+
+    service = RestoreService(config)
+    path = service.restore_subvolume(args.source, args.snapshot)
+    log.info("restored subvolume to %s", path)
+    print(
+        f"{path}\n\nThis is a read-only received subvolume. To use it, take a "
+        f"writable snapshot of it and update /etc/fstab or the default subvolume."
+    )
+    return 0
+
+
+def cmd_bootstrap(args: argparse.Namespace, config: Config) -> int:
+    require_root(args.dry_run)
+    from ..restore.bootstrap import BootstrapRestore
+
+    bootstrap = BootstrapRestore(config, args.target)
+    plan = bootstrap.plan(args.sources or None)
+    print(plan.describe())
+    if args.dry_run:
+        print("\n(dry run: nothing was transferred)")
+        return 0
+    bootstrap.execute(plan)
+    print()
+    print(bootstrap.next_steps(plan))
+    return 0
+
+
 COMMANDS = {
     "backup": cmd_backup,
     "status": cmd_status,
@@ -299,6 +406,11 @@ COMMANDS = {
     "prune": cmd_prune,
     "check": cmd_check,
     "config": cmd_config,
+    "snapshots": cmd_snapshots,
+    "browse": cmd_browse,
+    "restore": cmd_restore,
+    "restore-subvolume": cmd_restore_subvolume,
+    "bootstrap": cmd_bootstrap,
 }
 
 

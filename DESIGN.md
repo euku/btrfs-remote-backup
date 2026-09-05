@@ -162,11 +162,11 @@ exclude   = ["/home/*/.cache", "/home/*/Downloads"]   # via nested no-cow subvol
 
 [destination]
 type      = "ssh"              # ssh | local
-host      = "192.168.178.100"
-port      = 33322
-user      = "eugo"
+host      = "backup.example.net"
+port      = 22022
+user      = "backup"
 key       = "/var/lib/btrfs-remote-backup/id_ed25519"
-path      = "/mnt/1tb_ssd/btrfs-send-tuxedo-nb-2025"
+path      = "/mnt/backup-disk/btrfs-send-laptop"
 bandwidth_limit_kbps = 0        # 0 = unlimited
 compression = "auto"            # auto | zstd | none
 
@@ -334,21 +334,25 @@ until the wizard completes.
 ```
 btrfs-remote-backup/
 ├── src/btrfs_remote_backup/
-│   ├── core/        btrfs.py  ssh.py  snapshots.py  retention.py  transfer.py
-│   ├── daemon/      main.py  dbus_service.py  scheduler.py  jobrunner.py  state.py
-│   ├── restore/     mount.py  copyback.py  bootstrap.py
-│   ├── gui/         tray.py  settings.py  restore_browser.py  wizard.py
-│   └── cli/         main.py            # btrfs-remote-backup: full parity with the GUI
+│   ├── core/        btrfs.py  remote.py  snapshots.py  retention.py
+│   │                parents.py  transfer.py  runner.py  lock.py
+│   ├── daemon/      main.py  api.py  dbus_service.py  authz.py
+│   │                manager.py  scheduler.py  notify.py
+│   ├── restore/     service.py  bootstrap.py
+│   ├── gui/         tray.py  presenter.py  client.py
+│   │                restore_browser.py  settings.py  history.py
+│   ├── cli/         main.py            # btrfs-remote-backup: parity with the GUI
+│   ├── config.py    state.py  job.py  errors.py
 ├── remote/          btrfs-remote-backup-helper
 ├── data/
-│   ├── systemd/     btrfs-remote-backup-daemon.service  btrfs-remote-backup.timer
-│   ├── dbus/        org.btrfs.RemoteBackup1.conf + .service
+│   ├── systemd/     daemon service + oneshot service + timer
+│   ├── dbus/        org.btrfs.RemoteBackup1.conf
 │   ├── polkit/      org.btrfs.remotebackup.policy
-│   ├── icons/  notifyrc/  desktop files/  dolphin servicemenu/
-├── tests/           unit (retention, parent resolution, config) + integration
-│                    against loopback Btrfs images in a container
-├── packaging/       debian/  rpm/  PKGBUILD
-└── docs/            install, restore, disaster-recovery, troubleshooting
+│   ├── applications/ notifyrc/ config/
+├── tests/           unit (retention, parents, config, presenter, api, helper)
+│                    plus flow tests with faked subprocesses
+├── install.sh
+└── DESIGN.md  README.md
 ```
 
 Testing note: retention and parent-resolution logic must be pure functions over
@@ -359,14 +363,40 @@ create two loopback Btrfs images and run a real send/receive over `ssh localhost
 
 ## 12. Roadmap
 
-| Milestone | Content |
-|---|---|
-| **M0 — Port** | Script logic → `core/` Python modules, UUID-based parents, SQLite inventory, `btrfs-remote-backup` CLI with the same behaviour as today. No GUI. |
-| **M1 — Service** | Daemon, D-Bus API, systemd units + timer, polkit, remote helper, hardened unit, notifications. |
-| **M2 — Tray** | KStatusNotifierItem, status/progress, Back Up Now / Cancel, Settings window. |
-| **M3 — Restore** | Snapshot browser, file-level restore, whole-subvolume restore. |
-| **M4 — Onboarding** | Wizard, SSH key provisioning, remote helper auto-install, presets. |
-| **M5 — Polish** | i18n, Dolphin service menu, distro packages, bare-metal docs, Plasma applet variant. |
+| Milestone | Content | Status |
+|---|---|---|
+| **M0 — Port** | Script logic → `core/` Python modules, UUID-based parents, SQLite inventory, `btrfs-remote-backup` CLI with the same behaviour as today. No GUI. | ✅ done |
+| **M1 — Service** | Daemon, D-Bus API, systemd units + timer, polkit, remote helper, hardened unit, notifications. | ✅ done |
+| **M2 — Tray** | KStatusNotifierItem, status/progress, Back Up Now / Cancel, Settings window. | ✅ done |
+| **M3 — Restore** | Snapshot browser, file-level restore, whole-subvolume restore. | ✅ done |
+| **M4 — Onboarding** | Wizard, SSH key provisioning, remote helper auto-install, presets. | todo |
+| **M5 — Polish** | i18n, Dolphin service menu, distro packages, bare-metal docs, Plasma applet variant. | todo |
+
+### Deviations from this design, as built
+
+A few things turned out differently once implemented; the design above is kept
+as written, and this section records where the code diverges and why.
+
+* **`daemon/api.py` sits between D-Bus and the manager.** dbus-fast's `@method`
+  decorator replaces the function body at class-creation time, so decorated
+  methods cannot be called in-process and would have been untestable. All logic
+  and authorisation live in `BackupApi`; `dbus_service.py` is pure marshalling.
+* **GUI logic is split from the Qt views.** `gui/presenter.py` and the
+  `format_*`/`sort_*` helpers are Qt-free and unit-tested; `tray.py`,
+  `restore_browser.py`, `settings.py` and `history.py` only render them. This
+  keeps the test suite runnable headless.
+* **`QSystemTrayIcon` rather than a direct KStatusNotifierItem binding.** Qt maps
+  it onto the StatusNotifierItem protocol that Plasma consumes, which avoids a
+  hard PyKDE6 dependency while producing the same native result. A Kirigami
+  Plasma applet remains possible in M5 via the same D-Bus API.
+* **The remote helper parses `SSH_ORIGINAL_COMMAND` manually.** The obvious
+  `eval "set -- $SSH_ORIGINAL_COMMAND"` is a root-shell hole on the backup host;
+  the helper does its own quote-aware splitting and rejects shell
+  metacharacters instead.
+* **Two systemd units, not one.** `btrfs-remote-backup-daemon.service` is the
+  long-lived service for the tray, while the timer triggers a separate oneshot
+  `btrfs-remote-backup.service`. That way a scheduled backup does not depend on
+  a logged-in session, and the timer's `Persistent=true` catch-up works normally.
 
 **Definition of "easy to use"** for acceptance: a user installs the package,
 runs the wizard, and never opens a terminal again — including for restore.

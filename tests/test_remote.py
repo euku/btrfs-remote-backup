@@ -12,11 +12,11 @@ from btrfs_remote_backup.errors import RemoteError
 
 SSH_CONFIG = Destination(
     type="ssh",
-    host="192.168.178.100",
-    port=33322,
-    user="eugo",
+    host="backup.example.net",
+    port=22022,
+    user="backup",
     key=Path("/var/lib/btrfs-remote-backup/id_ed25519"),
-    path=Path("/mnt/1tb_ssd/backup"),
+    path=Path("/mnt/backup-disk/backup"),
 )
 
 LOCAL_CONFIG = Destination(type="local", path=Path("/mnt/backup"))
@@ -30,22 +30,22 @@ def test_make_destination_dispatch(runner):
 def test_ssh_base_includes_key_port_and_batchmode(runner):
     dest = SshDestination(SSH_CONFIG, runner)
     argv = dest.ssh_base()
-    assert argv[:3] == ["ssh", "-p", "33322"]
+    assert argv[:3] == ["ssh", "-p", "22022"]
     assert "-i" in argv
     assert "BatchMode=yes" in argv
-    assert argv[-1] == "eugo@192.168.178.100"
+    assert argv[-1] == "backup@backup.example.net"
 
 
 def test_privileged_commands_get_sudo(runner):
     dest = SshDestination(SSH_CONFIG, runner)
-    dest.exec(["btrfs", "subvolume", "delete", "/mnt/1tb_ssd/backup/home/x"])
+    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
     assert runner.called_with("sudo -n btrfs subvolume delete")
 
 
 def test_helper_replaces_sudo(runner):
     config = Destination(**{**SSH_CONFIG.__dict__, "helper": "/usr/local/sbin/helper"})
     dest = SshDestination(config, runner)
-    dest.exec(["btrfs", "subvolume", "delete", "/mnt/1tb_ssd/backup/home/x"])
+    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
     rendered = runner.rendered_calls()[-1]
     assert "/usr/local/sbin/helper btrfs subvolume delete" in rendered
     assert "sudo" not in rendered
@@ -96,7 +96,7 @@ def test_receive_argv_local_and_remote(runner):
         "/mnt/backup/home/transfer",
     ]
     remote = SshDestination(SSH_CONFIG, runner)
-    argv = remote.receive_argv(Path("/mnt/1tb_ssd/backup/home/transfer"))
+    argv = remote.receive_argv(Path("/mnt/backup-disk/backup/home/transfer"))
     assert argv[0] == "ssh"
     assert "btrfs receive" in argv[-1]
 
@@ -116,7 +116,7 @@ def test_check_reachable_raises_on_failure(runner):
 
 
 def test_describe(runner):
-    assert "ssh://eugo@192.168.178.100:33322" in SshDestination(
+    assert "ssh://backup@backup.example.net:22022" in SshDestination(
         SSH_CONFIG, runner
     ).describe()
     assert LocalDestination(LOCAL_CONFIG, runner).describe() == "local:/mnt/backup"

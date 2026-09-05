@@ -25,7 +25,7 @@ SENDER_OUTPUT = """\
 """
 
 RECEIVER_OUTPUT = """\
-/mnt/1tb_ssd/backup/home/2026-09-05_11-00-00
+/mnt/backup-disk/backup/home/2026-09-05_11-00-00
 \tName: \t\t\t2026-09-05_11-00-00
 \tUUID: \t\t\tffffffff-3333-4a2b-9c3d-000000000003
 \tParent UUID: \t\t-

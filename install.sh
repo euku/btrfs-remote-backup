@@ -1,0 +1,87 @@
+#!/bin/bash
+# Install btrfs-remote-backup (daemon + tray applet) system-wide.
+#
+#   sudo ./install.sh
+#
+# Uninstall with: sudo ./install.sh --uninstall
+
+set -euo pipefail
+
+PREFIX="${PREFIX:-/usr}"
+SYSCONFDIR="${SYSCONFDIR:-/etc}"
+STATEDIR="/var/lib/btrfs-remote-backup"
+
+die() { echo "error: $*" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || die "run as root"
+
+if [[ "${1:-}" == "--uninstall" ]]; then
+    systemctl disable --now btrfs-remote-backup.timer 2>/dev/null || true
+    systemctl disable --now btrfs-remote-backup-daemon.service 2>/dev/null || true
+    rm -f "$SYSCONFDIR"/systemd/system/btrfs-remote-backup{,-daemon}.{service,timer}
+    rm -f "$SYSCONFDIR"/dbus-1/system.d/org.btrfs.RemoteBackup1.conf
+    rm -f "$PREFIX"/share/polkit-1/actions/org.btrfs.remotebackup.policy
+    rm -f "$PREFIX"/share/applications/org.btrfs.RemoteBackup.desktop
+    rm -f "$SYSCONFDIR"/xdg/autostart/org.btrfs.RemoteBackup.desktop
+    rm -f "$PREFIX"/share/knotifications6/btrfs-remote-backup.notifyrc
+    pip uninstall -y btrfs-remote-backup 2>/dev/null || true
+    echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
+    echo "state in $STATEDIR were kept; remove them manually if desired."
+    exit 0
+fi
+
+command -v btrfs >/dev/null || die "btrfs-progs is required"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+    || die "Python 3.11 or newer is required"
+
+echo ">> Installing Python package"
+pip install --break-system-packages . 2>/dev/null || pip install .
+
+echo ">> Installing data files"
+install -Dm644 data/systemd/btrfs-remote-backup-daemon.service \
+    "$SYSCONFDIR/systemd/system/btrfs-remote-backup-daemon.service"
+install -Dm644 data/systemd/btrfs-remote-backup.service \
+    "$SYSCONFDIR/systemd/system/btrfs-remote-backup.service"
+install -Dm644 data/systemd/btrfs-remote-backup.timer \
+    "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer"
+install -Dm644 data/dbus/org.btrfs.RemoteBackup1.conf \
+    "$SYSCONFDIR/dbus-1/system.d/org.btrfs.RemoteBackup1.conf"
+install -Dm644 data/polkit/org.btrfs.remotebackup.policy \
+    "$PREFIX/share/polkit-1/actions/org.btrfs.remotebackup.policy"
+install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
+    "$PREFIX/share/applications/org.btrfs.RemoteBackup.desktop"
+install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
+    "$SYSCONFDIR/xdg/autostart/org.btrfs.RemoteBackup.desktop"
+install -Dm644 data/notifyrc/btrfs-remote-backup.notifyrc \
+    "$PREFIX/share/knotifications6/btrfs-remote-backup.notifyrc"
+
+install -dm755 "$STATEDIR"
+
+if [[ ! -f "$SYSCONFDIR/btrfs-remote-backup/config.toml" ]]; then
+    install -Dm640 data/config/config.example.toml \
+        "$SYSCONFDIR/btrfs-remote-backup/config.toml"
+    echo ">> Wrote example config to $SYSCONFDIR/btrfs-remote-backup/config.toml"
+    NEW_CONFIG=1
+fi
+
+echo ">> Reloading system services"
+systemctl daemon-reload
+command -v busctl >/dev/null && systemctl reload dbus 2>/dev/null || true
+
+cat <<MSG
+
+Installed.
+
+Next steps:
+  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml
+  2. btrfs-remote-backup check
+  3. sudo btrfs-remote-backup backup --full        # first, full transfer
+  4. sudo systemctl enable --now btrfs-remote-backup.timer
+  5. sudo systemctl enable --now btrfs-remote-backup-daemon.service
+  6. Log out and back in to start the tray applet (or run
+     btrfs-remote-backup-tray manually).
+
+On the backup destination, install remote/btrfs-remote-backup-helper to
+/usr/local/sbin and restrict the SSH key to it; see README.md.
+MSG
+[[ -n "${NEW_CONFIG:-}" ]] && echo "Remember: the shipped config is an example, not a working setup."
+exit 0

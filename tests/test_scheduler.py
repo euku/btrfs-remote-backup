@@ -1,0 +1,140 @@
+"""Schedule translation and run conditions."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from btrfs_remote_backup.config import (
+    Config,
+    Destination,
+    LocalRetention,
+    RetentionPolicy,
+    Schedule,
+    Source,
+)
+from btrfs_remote_backup.daemon.scheduler import (
+    calendar_expression,
+    network_is_metered,
+    on_ac_power,
+    render_override,
+    should_run_now,
+)
+from btrfs_remote_backup.errors import ConfigError
+
+
+def test_hourly_and_daily_map_to_shorthands():
+    assert calendar_expression(Schedule(mode="hourly")) == "hourly"
+    assert calendar_expression(Schedule(mode="daily")) == "daily"
+
+
+def test_manual_has_no_calendar():
+    assert calendar_expression(Schedule(mode="manual")) is None
+
+
+def test_custom_expression_passes_through():
+    schedule = Schedule(mode="custom", custom="*-*-* 02:00:00")
+    assert calendar_expression(schedule) == "*-*-* 02:00:00"
+
+
+def test_custom_without_expression_is_an_error():
+    with pytest.raises(ConfigError):
+        calendar_expression(Schedule(mode="custom"))
+
+
+def test_override_resets_before_setting():
+    """A drop-in must clear the shipped OnCalendar or the two would stack."""
+    text = render_override(Schedule(mode="daily"))
+    lines = [line for line in text.splitlines() if line.startswith("OnCalendar")]
+    assert lines == ["OnCalendar=", "OnCalendar=daily"]
+    assert "Persistent=true" in text
+
+
+def test_manual_override_leaves_calendar_empty():
+    text = render_override(Schedule(mode="manual"))
+    lines = [line for line in text.splitlines() if line.startswith("OnCalendar")]
+    assert lines == ["OnCalendar="]
+
+
+def _config(**schedule_kwargs) -> Config:
+    return Config(
+        sources=(Source(subvolume=Path("/home"), name="home"),),
+        destination=Destination(type="local", path=Path("/mnt/b")),
+        retention=RetentionPolicy(),
+        local_retention=LocalRetention(),
+        schedule=Schedule(**schedule_kwargs),
+    )
+
+
+def test_runs_when_conditions_are_met(monkeypatch):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.on_ac_power", lambda: True
+    )
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.network_is_metered", lambda: False
+    )
+    allowed, reason = should_run_now(_config())
+    assert allowed and reason == ""
+
+
+def test_skips_on_battery(monkeypatch):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.on_ac_power", lambda: False
+    )
+    allowed, reason = should_run_now(_config(on_ac_only=True))
+    assert not allowed
+    assert "battery" in reason
+
+
+def test_battery_ignored_when_not_configured(monkeypatch):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.on_ac_power", lambda: False
+    )
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.network_is_metered", lambda: False
+    )
+    allowed, _ = should_run_now(_config(on_ac_only=False))
+    assert allowed
+
+
+def test_skips_on_metered_connection(monkeypatch):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.on_ac_power", lambda: True
+    )
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.network_is_metered", lambda: True
+    )
+    allowed, reason = should_run_now(_config(skip_if_metered=True))
+    assert not allowed
+    assert "metered" in reason
+
+
+def test_ac_power_true_without_power_supply_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.Path",
+        lambda *_a, **_k: tmp_path / "absent",
+    )
+    assert on_ac_power() is True
+
+
+def test_ac_power_reads_mains_online(tmp_path, monkeypatch):
+    supply = tmp_path / "AC"
+    supply.mkdir()
+    (supply / "type").write_text("Mains\n")
+    (supply / "online").write_text("0\n")
+
+    import btrfs_remote_backup.daemon.scheduler as scheduler
+
+    monkeypatch.setattr(scheduler, "Path", lambda _p: tmp_path)
+    assert scheduler.on_ac_power() is False
+    (supply / "online").write_text("1\n")
+    assert scheduler.on_ac_power() is True
+
+
+def test_metered_check_survives_missing_nmcli(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise FileNotFoundError("nmcli")
+
+    monkeypatch.setattr("subprocess.run", boom)
+    assert network_is_metered() is False

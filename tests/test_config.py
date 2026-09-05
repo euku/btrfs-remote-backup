@@ -19,8 +19,8 @@ def test_example_config_is_valid():
     with EXAMPLE.open("rb") as handle:
         config = parse_config(tomllib.load(handle))
     assert [s.name for s in config.sources] == ["root", "home"]
-    assert config.destination.host == "192.168.178.100"
-    assert config.destination.port == 33322
+    assert config.destination.host == "backup.example.net"
+    assert config.destination.port == 22022
     assert config.retention.keep_daily == 14
     assert config.behaviour.allow_full_send == "ask"
 

@@ -1,0 +1,131 @@
+"""Client side of ``org.btrfs.RemoteBackup1``.
+
+Wraps the D-Bus proxy so the GUI never touches dbus-fast directly, and so tests
+can substitute a fake client with the same surface.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any, Protocol
+
+log = logging.getLogger(__name__)
+
+BUS_NAME = "org.btrfs.RemoteBackup1"
+OBJECT_PATH = "/org/btrfs/RemoteBackup1"
+INTERFACE = "org.btrfs.RemoteBackup1"
+
+
+class BackupClient(Protocol):
+    """The operations the GUI needs from the daemon."""
+
+    async def get_status(self) -> dict[str, str]: ...
+    async def start_backup(self, sources: list[str], full: bool) -> bool: ...
+    async def cancel_backup(self) -> bool: ...
+    async def pause(self, minutes: int) -> bool: ...
+    async def resume(self) -> bool: ...
+    async def list_snapshots(self, source: str) -> list[dict[str, str]]: ...
+    async def list_runs(self, limit: int) -> list[dict[str, str]]: ...
+    async def browse(self, source: str, name: str, subpath: str) -> list[dict[str, str]]: ...
+    async def restore_paths(
+        self, source: str, name: str, paths: list[str], target: str, overwrite: bool
+    ) -> str: ...
+    async def get_config(self) -> dict[str, str]: ...
+
+
+class DBusBackupClient:
+    """Talks to the daemon over the system bus."""
+
+    def __init__(self, use_session_bus: bool = False) -> None:
+        self.use_session_bus = use_session_bus
+        self._bus: Any = None
+        self._iface: Any = None
+        self._status_handlers: list[Callable[[str], None]] = []
+        self._progress_handlers: list[Callable[[str, str, str, int, int], None]] = []
+
+    async def connect(self) -> None:
+        from dbus_fast import BusType
+        from dbus_fast.aio import MessageBus
+
+        bus_type = BusType.SESSION if self.use_session_bus else BusType.SYSTEM
+        self._bus = await MessageBus(bus_type=bus_type).connect()
+        introspection = await self._bus.introspect(BUS_NAME, OBJECT_PATH)
+        proxy = self._bus.get_proxy_object(BUS_NAME, OBJECT_PATH, introspection)
+        self._iface = proxy.get_interface(INTERFACE)
+        self._iface.on_status_changed(self._dispatch_status)
+        self._iface.on_progress_changed(self._dispatch_progress)
+        log.info("connected to %s", BUS_NAME)
+
+    @property
+    def connected(self) -> bool:
+        return self._iface is not None
+
+    # ---- signals ---------------------------------------------------------
+
+    def on_status_changed(self, handler: Callable[[str], None]) -> None:
+        self._status_handlers.append(handler)
+
+    def on_progress_changed(
+        self, handler: Callable[[str, str, str, int, int], None]
+    ) -> None:
+        self._progress_handlers.append(handler)
+
+    def _dispatch_status(self, state: str) -> None:
+        for handler in self._status_handlers:
+            handler(state)
+
+    def _dispatch_progress(
+        self, source: str, stage: str, message: str, current: int, total: int
+    ) -> None:
+        for handler in self._progress_handlers:
+            handler(source, stage, message, current, total)
+
+    # ---- methods ---------------------------------------------------------
+
+    def _require(self) -> Any:
+        if self._iface is None:
+            raise RuntimeError("not connected to the backup service")
+        return self._iface
+
+    async def get_status(self) -> dict[str, str]:
+        return await self._require().call_get_status()
+
+    async def start_backup(self, sources: list[str] | None = None, full: bool = False) -> bool:
+        return await self._require().call_start_backup(sources or [], full)
+
+    async def cancel_backup(self) -> bool:
+        return await self._require().call_cancel_backup()
+
+    async def pause(self, minutes: int) -> bool:
+        return await self._require().call_pause(minutes)
+
+    async def resume(self) -> bool:
+        return await self._require().call_resume()
+
+    async def list_snapshots(self, source: str) -> list[dict[str, str]]:
+        return await self._require().call_list_snapshots(source)
+
+    async def list_runs(self, limit: int = 20) -> list[dict[str, str]]:
+        return await self._require().call_list_runs(limit)
+
+    async def browse(self, source: str, name: str, subpath: str = "") -> list[dict[str, str]]:
+        return await self._require().call_browse_snapshot(source, name, subpath)
+
+    async def restore_paths(
+        self,
+        source: str,
+        name: str,
+        paths: list[str],
+        target: str = "",
+        overwrite: bool = False,
+    ) -> str:
+        return await self._require().call_restore_paths(
+            source, name, paths, target, overwrite
+        )
+
+    async def get_config(self) -> dict[str, str]:
+        return await self._require().call_get_config()
+
+    async def sources(self) -> list[str]:
+        return await self._require().get_sources()
