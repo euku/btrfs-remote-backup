@@ -1,0 +1,297 @@
+"""Configuration model and TOML loading.
+
+The schema is the one described in ``DESIGN.md`` section 5.  Only the parts
+needed by milestone M0 (sources, destination, retention, behaviour) are
+consumed; the ``[schedule]`` section is parsed and validated so that the M1
+daemon can use it without a config format change.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .errors import ConfigError
+
+DEFAULT_CONFIG_PATH = Path("/etc/btrfs-remote-backup/config.toml")
+DEFAULT_STATE_PATH = Path("/var/lib/btrfs-remote-backup/state.db")
+DEFAULT_SNAPSHOT_BASE = Path("/mnt/btrfs_snapshots")
+DEFAULT_LOCK_PATH = Path("/run/btrfs-remote-backup.lock")
+
+CONFIG_VERSION = 1
+FULL_SEND_MODES = ("ask", "always", "never")
+
+
+@dataclass(frozen=True)
+class Source:
+    """One live subvolume to protect."""
+
+    subvolume: Path
+    name: str
+    enabled: bool = True
+
+    def validate(self) -> None:
+        if not self.name or "/" in self.name:
+            raise ConfigError(f"invalid source name: {self.name!r}")
+        if not self.subvolume.is_absolute():
+            raise ConfigError(f"source subvolume must be absolute: {self.subvolume}")
+
+
+@dataclass(frozen=True)
+class Destination:
+    """Where snapshots are sent."""
+
+    type: str = "ssh"
+    path: Path = Path("/")
+    host: str | None = None
+    port: int = 22
+    user: str | None = None
+    key: Path | None = None
+    helper: str | None = None
+    bandwidth_limit_kbps: int = 0
+    compression: str = "auto"
+
+    @property
+    def is_remote(self) -> bool:
+        return self.type == "ssh"
+
+    def validate(self) -> None:
+        if self.type not in ("ssh", "local"):
+            raise ConfigError(f"unknown destination type: {self.type!r}")
+        if not self.path.is_absolute():
+            raise ConfigError(f"destination path must be absolute: {self.path}")
+        if self.is_remote and not self.host:
+            raise ConfigError("destination type 'ssh' requires a host")
+        if not 0 < self.port < 65536:
+            raise ConfigError(f"invalid port: {self.port}")
+        if self.bandwidth_limit_kbps < 0:
+            raise ConfigError("bandwidth_limit_kbps must be >= 0")
+        if self.compression not in ("auto", "zstd", "none"):
+            raise ConfigError(f"unknown compression: {self.compression!r}")
+
+
+@dataclass(frozen=True)
+class RetentionPolicy:
+    """Tiered retention, expressed the way a user thinks about it.
+
+    ``keep_all_hours`` keeps *every* snapshot taken within that window; the
+    remaining tiers keep the newest snapshot of each period, for N periods.
+    """
+
+    keep_all_hours: int = 24
+    keep_hourly: int = 48
+    keep_daily: int = 14
+    keep_weekly: int = 8
+    keep_monthly: int = 12
+    keep_yearly: int = 3
+
+    def validate(self) -> None:
+        for name in (
+            "keep_all_hours",
+            "keep_hourly",
+            "keep_daily",
+            "keep_weekly",
+            "keep_monthly",
+            "keep_yearly",
+        ):
+            if getattr(self, name) < 0:
+                raise ConfigError(f"retention.{name} must be >= 0")
+
+
+@dataclass(frozen=True)
+class LocalRetention:
+    """How many local snapshots to keep as incremental-send parents."""
+
+    keep_snapshots: int = 2
+
+    def validate(self) -> None:
+        if self.keep_snapshots < 1:
+            raise ConfigError("retention.local.keep_snapshots must be >= 1")
+
+
+@dataclass(frozen=True)
+class Schedule:
+    mode: str = "hourly"
+    custom: str | None = None
+    on_ac_only: bool = True
+    require_network: str = "any"
+    skip_if_metered: bool = True
+
+    def validate(self) -> None:
+        if self.mode not in ("hourly", "daily", "manual", "custom"):
+            raise ConfigError(f"unknown schedule mode: {self.mode!r}")
+        if self.mode == "custom" and not self.custom:
+            raise ConfigError("schedule mode 'custom' requires a 'custom' expression")
+
+
+@dataclass(frozen=True)
+class Behaviour:
+    allow_full_send: str = "ask"
+    notify: str = "errors"
+
+    def validate(self) -> None:
+        if self.allow_full_send not in FULL_SEND_MODES:
+            raise ConfigError(
+                f"behaviour.allow_full_send must be one of {FULL_SEND_MODES}"
+            )
+        if self.notify not in ("all", "errors", "never"):
+            raise ConfigError("behaviour.notify must be one of ('all','errors','never')")
+
+
+@dataclass(frozen=True)
+class Config:
+    version: int = CONFIG_VERSION
+    snapshot_base: Path = DEFAULT_SNAPSHOT_BASE
+    state_path: Path = DEFAULT_STATE_PATH
+    lock_path: Path = DEFAULT_LOCK_PATH
+    sources: tuple[Source, ...] = ()
+    destination: Destination = field(default_factory=Destination)
+    retention: RetentionPolicy = field(default_factory=RetentionPolicy)
+    local_retention: LocalRetention = field(default_factory=LocalRetention)
+    schedule: Schedule = field(default_factory=Schedule)
+    behaviour: Behaviour = field(default_factory=Behaviour)
+
+    def validate(self) -> None:
+        if self.version != CONFIG_VERSION:
+            raise ConfigError(
+                f"unsupported config version {self.version} "
+                f"(this build understands {CONFIG_VERSION})"
+            )
+        if not self.sources:
+            raise ConfigError("no [[source]] entries configured")
+        seen: set[str] = set()
+        for source in self.sources:
+            source.validate()
+            if source.name in seen:
+                raise ConfigError(f"duplicate source name: {source.name}")
+            seen.add(source.name)
+        self.destination.validate()
+        self.retention.validate()
+        self.local_retention.validate()
+        self.schedule.validate()
+        self.behaviour.validate()
+
+    def enabled_sources(self) -> list[Source]:
+        return [s for s in self.sources if s.enabled]
+
+    def source_by_name(self, name: str) -> Source:
+        for source in self.sources:
+            if source.name == name:
+                return source
+        raise ConfigError(f"no such source: {name}")
+
+
+def _path(value: Any, field_name: str) -> Path:
+    if not isinstance(value, str):
+        raise ConfigError(f"{field_name} must be a string path")
+    return Path(value)
+
+
+def parse_config(data: dict[str, Any]) -> Config:
+    """Build a :class:`Config` from an already-decoded TOML mapping."""
+    if not isinstance(data, dict):
+        raise ConfigError("config root must be a table")
+
+    sources: list[Source] = []
+    raw_sources = data.get("source", [])
+    if isinstance(raw_sources, dict):  # tolerate a single [source] table
+        raw_sources = [raw_sources]
+    for entry in raw_sources:
+        if "subvolume" not in entry:
+            raise ConfigError("each [[source]] needs a 'subvolume'")
+        subvolume = _path(entry["subvolume"], "source.subvolume")
+        name = entry.get("name") or _default_source_name(subvolume)
+        sources.append(
+            Source(
+                subvolume=subvolume,
+                name=name,
+                enabled=bool(entry.get("enabled", True)),
+            )
+        )
+
+    dest_raw = data.get("destination", {})
+    destination = Destination(
+        type=dest_raw.get("type", "ssh"),
+        path=_path(dest_raw.get("path", "/"), "destination.path"),
+        host=dest_raw.get("host"),
+        port=int(dest_raw.get("port", 22)),
+        user=dest_raw.get("user"),
+        key=_path(dest_raw["key"], "destination.key") if dest_raw.get("key") else None,
+        helper=dest_raw.get("helper"),
+        bandwidth_limit_kbps=int(dest_raw.get("bandwidth_limit_kbps", 0)),
+        compression=dest_raw.get("compression", "auto"),
+    )
+
+    retention_raw = data.get("retention", {})
+    remote_raw = retention_raw.get("remote", {})
+    local_raw = retention_raw.get("local", {})
+    retention = RetentionPolicy(
+        keep_all_hours=int(remote_raw.get("keep_all_hours", 24)),
+        keep_hourly=int(remote_raw.get("keep_hourly", 48)),
+        keep_daily=int(remote_raw.get("keep_daily", 14)),
+        keep_weekly=int(remote_raw.get("keep_weekly", 8)),
+        keep_monthly=int(remote_raw.get("keep_monthly", 12)),
+        keep_yearly=int(remote_raw.get("keep_yearly", 3)),
+    )
+    local_retention = LocalRetention(
+        keep_snapshots=int(local_raw.get("keep_snapshots", 2))
+    )
+
+    schedule_raw = data.get("schedule", {})
+    schedule = Schedule(
+        mode=schedule_raw.get("mode", "hourly"),
+        custom=schedule_raw.get("custom"),
+        on_ac_only=bool(schedule_raw.get("on_ac_only", True)),
+        require_network=schedule_raw.get("require_network", "any"),
+        skip_if_metered=bool(schedule_raw.get("skip_if_metered", True)),
+    )
+
+    behaviour_raw = data.get("behaviour", {})
+    behaviour = Behaviour(
+        allow_full_send=behaviour_raw.get("allow_full_send", "ask"),
+        notify=behaviour_raw.get("notify", "errors"),
+    )
+
+    paths_raw = data.get("paths", {})
+    config = Config(
+        version=int(data.get("version", CONFIG_VERSION)),
+        snapshot_base=_path(
+            paths_raw.get("snapshot_base", str(DEFAULT_SNAPSHOT_BASE)),
+            "paths.snapshot_base",
+        ),
+        state_path=_path(
+            paths_raw.get("state", str(DEFAULT_STATE_PATH)), "paths.state"
+        ),
+        lock_path=_path(paths_raw.get("lock", str(DEFAULT_LOCK_PATH)), "paths.lock"),
+        sources=tuple(sources),
+        destination=destination,
+        retention=retention,
+        local_retention=local_retention,
+        schedule=schedule,
+        behaviour=behaviour,
+    )
+    config.validate()
+    return config
+
+
+def _default_source_name(subvolume: Path) -> str:
+    name = subvolume.name
+    return name if name else "root"
+
+
+def load_config(path: Path | None = None) -> Config:
+    """Load and validate the TOML configuration file."""
+    path = path or DEFAULT_CONFIG_PATH
+    if not path.exists():
+        raise ConfigError(
+            f"configuration file not found: {path}\n"
+            f"Copy the example from data/config/config.example.toml to get started."
+        )
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: invalid TOML: {exc}") from exc
+    return parse_config(data)
