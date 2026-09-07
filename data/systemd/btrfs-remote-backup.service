@@ -1,0 +1,12 @@
+[Unit]
+Description=Btrfs Remote Backup scheduled run
+Documentation=https://github.com/euku/btrfs-remote-backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/btrfs-remote-backup-daemon --oneshot
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=infinity

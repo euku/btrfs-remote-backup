@@ -1,0 +1,328 @@
+"""Backup job orchestration.
+
+One :class:`BackupJob` run corresponds to one source subvolume and follows the
+stages laid out in ``DESIGN.md`` section 6: preflight, snapshot, resolve parent,
+transfer, finalize, retention, report.
+
+Progress is reported through a callback rather than printed, so the M1 daemon
+can forward the same events over D-Bus without touching this module.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from .config import Config, Source
+from .core.btrfs import Btrfs
+from .core.parents import ParentMatch, explain_no_parent, resolve_parent
+from .core.remote import DestinationBackend
+from .core.retention import plan_local_retention, plan_retention
+from .core.snapshots import Snapshot, format_timestamp
+from .core.transfer import build_pipeline, render_pipeline, run_pipeline
+from .errors import (
+    BtrfsError,
+    FullSendRequired,
+    TransferError,
+)
+from .state import StateStore
+
+log = logging.getLogger(__name__)
+
+ProgressCallback = Callable[[str, str], None]
+
+
+@dataclass
+class JobResult:
+    source: str
+    status: str
+    strategy: str = "unknown"
+    snapshot_name: str | None = None
+    parent_name: str | None = None
+    pruned_remote: tuple[str, ...] = ()
+    pruned_local: tuple[str, ...] = ()
+    message: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "success"
+
+
+@dataclass
+class BackupJob:
+    config: Config
+    source: Source
+    btrfs: Btrfs
+    destination: DestinationBackend
+    state: StateStore
+    timestamp: datetime
+    dry_run: bool = False
+    force_full: bool = False
+    on_progress: ProgressCallback | None = field(default=None, repr=False)
+
+    # ---- helpers ---------------------------------------------------------
+
+    def _progress(self, stage: str, message: str) -> None:
+        log.info("[%s] %s: %s", self.source.name, stage, message)
+        if self.on_progress:
+            self.on_progress(stage, message)
+
+    @property
+    def local_snapshot_dir(self) -> Path:
+        return self.config.snapshot_base / self.source.name
+
+    @property
+    def snapshot_name(self) -> str:
+        return format_timestamp(self.timestamp)
+
+    # ---- stages ----------------------------------------------------------
+
+    def preflight(self) -> None:
+        self._progress("preflight", f"checking {self.destination.describe()}")
+        if not self.source.subvolume.exists():
+            raise BtrfsError(f"source does not exist: {self.source.subvolume}")
+        if not self.dry_run and not self.btrfs.is_subvolume(self.source.subvolume):
+            raise BtrfsError(
+                f"{self.source.subvolume} is not a btrfs subvolume"
+            )
+        self.destination.check_reachable()
+        self.destination.ensure_dirs(self.source.name)
+        self.destination.clean_transfer_dir(self.source.name)
+
+    def local_snapshots(self) -> list[Snapshot]:
+        """Inventory local snapshots, annotating each with its btrfs UUID."""
+        snapshots: list[Snapshot] = []
+        for path in self.btrfs.list_snapshot_dirs(self.local_snapshot_dir):
+            snapshot = Snapshot.from_path(self.source.name, path, location="local")
+            if snapshot is None:
+                continue
+            try:
+                info = self.btrfs.show(path)
+            except Exception:  # noqa: BLE001 - a stray dir is not fatal
+                log.debug("skipping unreadable local snapshot %s", path)
+                continue
+            snapshots.append(
+                Snapshot(
+                    source=snapshot.source,
+                    name=snapshot.name,
+                    created=snapshot.created,
+                    path=snapshot.path,
+                    uuid=info.uuid,
+                    location="local",
+                )
+            )
+        return snapshots
+
+    def create_snapshot(self) -> Path:
+        target = self.local_snapshot_dir / self.snapshot_name
+        self._progress("snapshot", f"creating read-only snapshot {target}")
+        self.btrfs.snapshot_readonly(self.source.subvolume, target)
+        return target
+
+    def choose_parent(
+        self, local: list[Snapshot], remote: list[Snapshot]
+    ) -> ParentMatch | None:
+        if self.force_full:
+            self._progress("parent", "full send forced by --full")
+            return None
+        match = resolve_parent(local, remote)
+        if match is None:
+            reason = explain_no_parent(local, remote)
+            self._progress("parent", f"no incremental parent: {reason}")
+            self._require_full_send_allowed(reason)
+            return None
+        self._progress(
+            "parent",
+            f"incremental parent {match.local.name} (uuid {match.uuid[:8]}…)",
+        )
+        return match
+
+    def _require_full_send_allowed(self, reason: str) -> None:
+        mode = self.config.behaviour.allow_full_send
+        if self.force_full or mode == "always":
+            return
+        raise FullSendRequired(
+            f"a full send is required for '{self.source.name}' because {reason}.\n"
+            f"behaviour.allow_full_send is '{mode}'. Re-run with --full to "
+            f"transfer the whole subvolume, or set allow_full_send = \"always\"."
+        )
+
+    def transfer(self, snapshot_path: Path, parent: ParentMatch | None) -> None:
+        temp_dir = self.destination.transfer_dir(self.source.name)
+        parent_path = parent.local.path if parent else None
+        send_argv = self.btrfs.send_argv(snapshot_path, parent_path)
+        receive_argv = self.destination.receive_argv(temp_dir)
+        stages = build_pipeline(
+            send_argv,
+            receive_argv,
+            compression=self.config.destination.compression,
+            bandwidth_limit_kbps=self.config.destination.bandwidth_limit_kbps,
+            remote=self.config.destination.is_remote,
+        )
+        strategy = "incremental" if parent else "full"
+        self._progress("transfer", f"{strategy} send: {render_pipeline(stages)}")
+
+        result = run_pipeline(stages, self.btrfs.runner)
+        if not result.ok:
+            details = []
+            if result.send_returncode != 0:
+                details.append(
+                    f"btrfs send exited {result.send_returncode}: {result.send_stderr}"
+                )
+            if result.receive_returncode != 0:
+                details.append(
+                    f"btrfs receive exited {result.receive_returncode}: "
+                    f"{result.receive_stderr}"
+                )
+            raise TransferError("; ".join(details))
+        self._progress("transfer", "stream complete")
+
+    def finalize(self) -> None:
+        temp = self.destination.transfer_dir(self.source.name) / self.snapshot_name
+        final = self.destination.source_dir(self.source.name) / self.snapshot_name
+        self._progress("finalize", f"publishing {final}")
+        self.destination.finalize(temp, final)
+
+    def prune_remote(self, protected: set[str]) -> tuple[str, ...]:
+        snapshots = self.destination.list_snapshots(self.source.name)
+        plan = plan_retention(
+            snapshots,
+            self.config.retention,
+            self.timestamp,
+            protected=protected,
+        )
+        for snapshot in plan.delete:
+            self._progress(
+                "retention", f"pruning remote {snapshot.name} ({plan.reasons[snapshot.name]})"
+            )
+            self.destination.delete_snapshot(snapshot.path)
+            self.state.forget_snapshot(self.source.name, snapshot.name, snapshot.location)
+        return tuple(s.name for s in plan.delete)
+
+    def prune_local(self, protected: set[str]) -> tuple[str, ...]:
+        snapshots = self.local_snapshots()
+        plan = plan_local_retention(
+            snapshots,
+            self.config.local_retention.keep_snapshots,
+            protected=protected,
+        )
+        for snapshot in plan.delete:
+            self._progress("retention", f"pruning local {snapshot.name}")
+            self.btrfs.delete(snapshot.path)
+            self.state.forget_snapshot(self.source.name, snapshot.name, "local")
+        return tuple(s.name for s in plan.delete)
+
+    def rollback(self, snapshot_path: Path | None) -> None:
+        """Undo a partial run so the next one starts from a clean state."""
+        temp = self.destination.transfer_dir(self.source.name) / self.snapshot_name
+        result = self.destination.exec(
+            ["btrfs", "subvolume", "delete", str(temp)], check=False
+        )
+        if result.ok and not self.dry_run:
+            log.info("rolled back remote transfer leftover %s", temp)
+        if snapshot_path is not None and snapshot_path.exists():
+            try:
+                self.btrfs.delete(snapshot_path)
+            except Exception:  # noqa: BLE001 - rollback must not mask the cause
+                log.warning("could not remove local snapshot %s", snapshot_path)
+
+    # ---- driver ----------------------------------------------------------
+
+    def run(self) -> JobResult:
+        run_id = self.state.start_run(self.source.name, self.timestamp)
+        snapshot_path: Path | None = None
+        strategy = "unknown"
+        parent_name: str | None = None
+
+        try:
+            self.preflight()
+
+            remote_snapshots = self.destination.list_snapshots(self.source.name)
+            self.state.sync_snapshots(
+                self.source.name,
+                "remote" if self.config.destination.is_remote else "destination",
+                remote_snapshots,
+            )
+
+            snapshot_path = self.create_snapshot()
+            local_snapshots = self.local_snapshots()
+            self.state.sync_snapshots(self.source.name, "local", local_snapshots)
+
+            # The snapshot just created can never be a parent of itself.
+            candidates = [s for s in local_snapshots if s.name != self.snapshot_name]
+            parent = self.choose_parent(candidates, remote_snapshots)
+            strategy = "incremental" if parent else "full"
+            parent_name = parent.local.name if parent else None
+
+            self.transfer(snapshot_path, parent)
+            self.finalize()
+
+            new_snapshot = Snapshot(
+                source=self.source.name,
+                name=self.snapshot_name,
+                created=self.timestamp,
+                path=self.destination.source_dir(self.source.name) / self.snapshot_name,
+                uuid=None,
+                location="remote" if self.config.destination.is_remote else "destination",
+            )
+            self.state.record_snapshot(new_snapshot)
+
+            pruned_remote = self.prune_remote(protected={self.snapshot_name})
+            pruned_local = self.prune_local(protected={self.snapshot_name})
+
+            self.state.finish_run(
+                run_id,
+                status="success",
+                finished=datetime.now(),
+                strategy=strategy,
+                parent_name=parent_name,
+                snapshot=self.snapshot_name,
+            )
+            self._progress("done", f"{self.source.name} backed up ({strategy})")
+            return JobResult(
+                source=self.source.name,
+                status="success",
+                strategy=strategy,
+                snapshot_name=self.snapshot_name,
+                parent_name=parent_name,
+                pruned_remote=pruned_remote,
+                pruned_local=pruned_local,
+            )
+
+        except FullSendRequired as exc:
+            self.rollback(snapshot_path)
+            self.state.finish_run(
+                run_id,
+                status="needs-full-send",
+                finished=datetime.now(),
+                strategy=strategy,
+                message=str(exc),
+            )
+            return JobResult(
+                source=self.source.name,
+                status="needs-full-send",
+                strategy=strategy,
+                message=str(exc),
+            )
+
+        except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+            self.rollback(snapshot_path)
+            self.state.finish_run(
+                run_id,
+                status="failed",
+                finished=datetime.now(),
+                strategy=strategy,
+                parent_name=parent_name,
+                message=str(exc),
+            )
+            log.error("backup of %s failed: %s", self.source.name, exc)
+            return JobResult(
+                source=self.source.name,
+                status="failed",
+                strategy=strategy,
+                parent_name=parent_name,
+                message=str(exc),
+            )

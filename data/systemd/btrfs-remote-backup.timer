@@ -1,0 +1,13 @@
+[Unit]
+Description=Run Btrfs Remote Backup on a schedule
+Documentation=https://github.com/euku/btrfs-remote-backup
+
+[Timer]
+OnCalendar=hourly
+# Catch up after the machine was suspended or switched off.
+Persistent=true
+RandomizedDelaySec=5m
+Unit=btrfs-remote-backup.service
+
+[Install]
+WantedBy=timers.target

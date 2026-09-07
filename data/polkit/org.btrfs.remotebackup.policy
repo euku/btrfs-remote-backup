@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>btrfs-remote-backup</vendor>
+  <vendor_url>https://github.com/euku/btrfs-remote-backup</vendor_url>
+
+  <action id="org.btrfs.remotebackup.backup-now">
+    <description>Start or cancel a backup</description>
+    <message>Authentication is required to control backups</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.btrfs.remotebackup.restore">
+    <description>Restore files from a backup</description>
+    <message>Authentication is required to restore files</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.btrfs.remotebackup.configure">
+    <description>Change backup settings</description>
+    <message>Authentication is required to change backup settings</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

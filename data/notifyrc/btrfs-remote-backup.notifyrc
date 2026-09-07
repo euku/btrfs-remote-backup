@@ -1,0 +1,22 @@
+[Global]
+IconName=document-save
+Comment=Btrfs Remote Backup
+DesktopEntry=org.btrfs.RemoteBackup
+
+[Event/backupFinished]
+Name=Backup complete
+Comment=A scheduled backup finished successfully
+Action=Popup
+IconName=dialog-ok
+
+[Event/backupFailed]
+Name=Backup failed
+Comment=A backup could not be completed
+Action=Popup|Sound
+IconName=dialog-error
+
+[Event/needsAttention]
+Name=Backup needs attention
+Comment=A backup needs a decision, such as approving a full transfer
+Action=Popup
+IconName=dialog-warning

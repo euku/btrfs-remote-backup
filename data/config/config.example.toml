@@ -1,0 +1,55 @@
+# btrfs-remote-backup configuration
+# Install to /etc/btrfs-remote-backup/config.toml
+version = 1
+
+[paths]
+snapshot_base = "/mnt/btrfs_snapshots"
+state         = "/var/lib/btrfs-remote-backup/state.db"
+lock          = "/run/btrfs-remote-backup.lock"
+
+[schedule]
+# Consumed by the M1 daemon; ignored by the M0 CLI (use cron/systemd for now).
+mode            = "hourly"       # hourly | daily | manual | custom
+on_ac_only      = true
+require_network = "any"
+skip_if_metered = true
+
+[[source]]
+subvolume = "/"
+name      = "root"
+enabled   = true
+
+[[source]]
+subvolume = "/home"
+name      = "home"
+enabled   = true
+
+[destination]
+type = "ssh"                     # ssh | local
+host = "backup.example.net"
+port = 22022
+user = "backup"
+key  = "/var/lib/btrfs-remote-backup/id_ed25519"
+path = "/mnt/backup-disk/btrfs-send-laptop"
+
+# Optional: path to the allow-listed remote helper. When unset, privileged
+# remote commands are prefixed with `sudo -n` (the original script's behaviour).
+# helper = "/usr/local/sbin/btrfs-remote-backup-helper"
+
+bandwidth_limit_kbps = 0         # 0 = unlimited (requires `pv` when set)
+compression = "auto"             # auto | zstd | none
+
+[retention.remote]
+keep_all_hours = 24
+keep_hourly    = 48
+keep_daily     = 14
+keep_weekly    = 8
+keep_monthly   = 12
+keep_yearly    = 3
+
+[retention.local]
+keep_snapshots = 2               # kept as incremental-send parents
+
+[behaviour]
+allow_full_send = "ask"          # ask | always | never
+notify          = "errors"       # all | errors | never

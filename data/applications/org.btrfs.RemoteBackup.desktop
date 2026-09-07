@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Btrfs Remote Backup
+GenericName=Backup
+Comment=Incremental Btrfs backups with a restore browser
+Exec=btrfs-remote-backup-tray
+Icon=document-save
+Terminal=false
+Categories=Qt;KDE;System;Archiving;
+Keywords=backup;btrfs;snapshot;restore;
+X-KDE-autostart-phase=2
+X-GNOME-Autostart-enabled=true

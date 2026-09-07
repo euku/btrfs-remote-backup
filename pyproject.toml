@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "btrfs-remote-backup"
+version = "0.1.0"
+description = "Incremental Btrfs backups to a remote or attached Btrfs disk, Time-Machine style"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "euku" }]
+keywords = ["btrfs", "backup", "snapshot", "kde", "send-receive"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.11",
+  "Topic :: System :: Archiving :: Backup",
+]
+dependencies = ["dbus-fast>=2.21"]
+
+[project.optional-dependencies]
+gui = ["PyQt6>=6.5", "qasync>=0.27"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
+
+[project.scripts]
+btrfs-remote-backup = "btrfs_remote_backup.cli.main:main"
+btrfs-remote-backup-daemon = "btrfs_remote_backup.daemon.main:main"
+
+[project.gui-scripts]
+btrfs-remote-backup-tray = "btrfs_remote_backup.gui.tray:main"
+
+[project.urls]
+Homepage = "https://github.com/euku/btrfs-remote-backup"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit-tests"]
+pythonpath = ["src"]
+addopts = "-q"
+asyncio_mode = "auto"
+markers = [
+  "systemtest: end-to-end test needing real btrfs, loopback devices or SSH (not run by default)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# dbus-fast encodes D-Bus type signatures ("s", "as", "a{ss}") as annotations,
+# which are not Python types. The naming of exported methods is dictated by
+# D-Bus convention, not PEP 8.
+"src/btrfs_remote_backup/daemon/dbus_service.py" = ["F722", "F821", "N802"]

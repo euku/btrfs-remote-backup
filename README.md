@@ -1,0 +1,253 @@
+# btrfs-remote-backup
+
+A Time-Machine-like backup tool for KDE Plasma, built on Btrfs.
+
+Read-only snapshots of your subvolumes are sent with `btrfs send | btrfs
+receive` to a remote host over SSH or to a locally attached Btrfs disk. Only
+changed blocks travel after the first backup. Old snapshots are thinned
+automatically — hourly for a day, then daily, weekly, monthly and yearly.
+
+It consists of three parts:
+
+- **a background service** that runs scheduled backups and exposes a D-Bus API;
+- **a system-tray applet** for KDE Plasma showing status and offering one-click
+  backup, restore and pause;
+- **a command-line interface** with full parity, for servers and scripting.
+
+Restoring is a first-class operation: browse any snapshot as a file tree and pull
+back individual files, restore a whole subvolume, or rebuild a machine from a
+live ISO.
+
+Not yet implemented: a first-run setup wizard, translations, and prebuilt
+distribution packages. See [`DESIGN.md`](DESIGN.md) for the roadmap.
+
+## Installation
+
+Requires Python 3.11+ and `btrfs-progs`. Optional: `zstd` (compressed transfer),
+`pv` (bandwidth limiting), `sshfs` (browsing remote snapshots), `rsync`
+(permission-preserving restores).
+
+```bash
+sudo ./install.sh
+```
+
+This installs the Python package, the systemd units, the D-Bus policy, the
+polkit actions and the tray applet's desktop/autostart files, and drops an
+example config at `/etc/btrfs-remote-backup/config.toml`. Uninstall with
+`sudo ./install.sh --uninstall`.
+
+For the CLI only, or for development:
+
+```bash
+pip install .              # CLI + daemon
+pip install '.[gui]'       # also the tray applet (PyQt6)
+pip install -e '.[dev]'    # development, with pytest and ruff
+```
+
+## Configuration
+
+```bash
+sudo mkdir -p /etc/btrfs-remote-backup
+sudo cp data/config/config.example.toml /etc/btrfs-remote-backup/config.toml
+sudo editor /etc/btrfs-remote-backup/config.toml
+```
+
+The example file documents every option. The essentials are the `[[source]]`
+entries (which subvolumes to protect) and the `[destination]` block (where they
+go). See `DESIGN.md` §5 for the full schema.
+
+## Usage
+
+```bash
+btrfs-remote-backup check                 # validate config, test the destination
+btrfs-remote-backup config                # show the effective configuration
+sudo btrfs-remote-backup backup           # back up all enabled sources
+sudo btrfs-remote-backup backup home      # back up one source
+sudo btrfs-remote-backup backup --dry-run # show what would happen, change nothing
+sudo btrfs-remote-backup backup --full    # allow/force a full send
+btrfs-remote-backup list                  # snapshots on both sides
+btrfs-remote-backup status                # recent run history
+sudo btrfs-remote-backup prune            # apply retention without backing up
+```
+
+Exit codes: `0` success, `1` a backup failed, `2` another run holds the lock,
+`3` configuration error.
+
+### Restoring
+
+```bash
+btrfs-remote-backup snapshots home                    # what is available
+btrfs-remote-backup browse home 2026-09-05_12-00-00   # look inside one
+btrfs-remote-backup browse home 2026-09-05_12-00-00 Documents
+btrfs-remote-backup restore home 2026-09-05_12-00-00 Documents/report.txt
+sudo btrfs-remote-backup restore-subvolume home 2026-09-05_12-00-00
+sudo btrfs-remote-backup bootstrap /mnt/new-root      # bare metal, from a live ISO
+```
+
+By default `restore` copies into `~/Restored <snapshot>/` rather than
+overwriting the originals; pass `--target` to choose a location or `--overwrite`
+to restore in place. Most people will use the GUI browser instead.
+
+### Scheduling
+
+The systemd timer does the scheduling:
+
+```bash
+sudo systemctl enable --now btrfs-remote-backup.timer
+systemctl list-timers btrfs-remote-backup.timer
+```
+
+It defaults to hourly with `Persistent=true`, so a run missed while the machine
+was off happens at the next boot. Change the frequency from the GUI, or with
+`[schedule]` in the config file. Runs are skipped on battery or on a metered
+connection unless you turn those conditions off.
+
+### Background service and tray applet
+
+```bash
+sudo systemctl enable --now btrfs-remote-backup-daemon.service
+btrfs-remote-backup-tray     # normally autostarted at login
+```
+
+The daemon owns `org.btrfs.RemoteBackup1` on the system bus; the tray applet is
+a client. Actions are authorised with polkit: starting a backup is allowed for
+any active session, restoring requires admin authentication, and changing
+settings requires admin. Adjust
+`/usr/share/polkit-1/actions/org.btrfs.remotebackup.policy` to taste.
+
+The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
+Restore, History, Settings and Pause, and warns when the last successful backup
+is more than two days old.
+
+### The first backup
+
+There is nothing on the destination yet, so the first run needs a *full* send.
+By default (`allow_full_send = "ask"`) the tool refuses to start one implicitly
+and tells you so — this prevents an unnoticed multi-hundred-gigabyte transfer
+when an incremental parent merely went missing. Start it deliberately:
+
+```bash
+sudo btrfs-remote-backup backup --full
+```
+
+## Remote setup
+
+The destination must be a Btrfs filesystem, and the SSH user needs to run
+`btrfs` as root. Either allow `sudo -n btrfs` for that user, or — strongly
+recommended — install the allow-listed helper:
+
+```bash
+# on the backup host
+sudo install -m755 remote/btrfs-remote-backup-helper /usr/local/sbin/
+sudo sed -i 's|^BACKUP_ROOT=.*|BACKUP_ROOT="/mnt/backup-disk/btrfs-send-laptop"|' \
+    /usr/local/sbin/btrfs-remote-backup-helper
+```
+
+Then lock the backup key to it in `~/.ssh/authorized_keys`:
+
+```
+command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...
+```
+
+and set `helper = "/usr/local/sbin/btrfs-remote-backup-helper"` under
+`[destination]`. The key can then only run a fixed verb set on paths under
+`BACKUP_ROOT` — no shell, even if the laptop is compromised. The helper parses
+`SSH_ORIGINAL_COMMAND` itself rather than with `eval`, and rejects shell
+metacharacters; `tests/unit-tests/test_remote_helper.py` covers those cases.
+
+## Design notes
+
+A few behaviours are deliberate and worth knowing about:
+
+- **Incremental parents are matched by UUID**, comparing a local snapshot's
+  `UUID` against the destination's `Received UUID` — the exact relation
+  `btrfs send -p` requires. Directory names are treated as opaque labels, so
+  recreating, renaming or restoring a snapshot never causes a mismatched parent.
+- **No shell interpolation of paths.** Every command is built as an argument
+  list, and remote commands are shell-quoted exactly once at the SSH boundary.
+- **Retention is a pure function** over parsed timestamps and the SQLite
+  inventory, with tiers from hourly to yearly. Deleting is always the last step,
+  and the snapshot just created is never a candidate.
+- **Send and receive are checked independently**, so a failing sender is
+  distinguishable from a failing receiver in the logs.
+- **`flock` guards concurrent runs**, so the lock disappears with the process —
+  no stale lock files and no PID reuse.
+- **A full send is never implicit.** `allow_full_send` decides whether one may
+  start, so a missing parent cannot silently trigger a multi-hundred-gigabyte
+  transfer.
+- **Finalization is verified.** A received subvolume cannot be renamed without
+  losing `received_uuid`, so it is re-snapshotted read-only and the original
+  deleted; the tool then confirms the UUID survived, because losing it would
+  silently break every future incremental send.
+
+## Building packages
+
+Python artefacts:
+
+```bash
+pip install build
+python -m build            # dist/*.whl and dist/*.tar.gz
+```
+
+Distribution packages are built with [fpm](https://fpm.readthedocs.io), which
+turns the staged tree into a `.deb` or `.rpm` without maintaining two sets of
+packaging metadata:
+
+```bash
+# One-time: fpm is a Ruby gem
+sudo apt install ruby ruby-dev build-essential   # Debian/Ubuntu
+sudo dnf install ruby ruby-devel gcc make        # Fedora
+sudo gem install --no-document fpm
+
+./packaging/build-package.sh deb    # dist/btrfs-remote-backup_0.1.0_all.deb
+./packaging/build-package.sh rpm    # dist/btrfs-remote-backup-0.1.0-1.noarch.rpm
+./packaging/build-package.sh all
+```
+
+The package installs the Python modules, the three entry points, the systemd
+units, the D-Bus and polkit policies, the desktop/autostart files and the
+notification config. Its post-install step creates
+`/etc/btrfs-remote-backup/config.toml` from the example on first install only,
+so upgrades never overwrite a working configuration, and removal disables the
+units.
+
+Install and remove the result with the usual tools:
+
+```bash
+sudo apt install ./dist/btrfs-remote-backup_0.1.0_all.deb
+sudo dnf install ./dist/btrfs-remote-backup-0.1.0-1.noarch.rpm
+```
+
+Note that the GUI dependency (PyQt6) is not expressed as a distribution
+dependency, because the package name differs across distros. Install
+`python3-pyqt6` (Debian/Ubuntu) or `python3-qt6` (Fedora) for the tray applet.
+
+## Development
+
+```bash
+pytest                      # 265 unit tests; no root, btrfs, D-Bus or display
+pytest tests/unit-tests -k retention
+ruff check .
+```
+
+Unit tests fake all subprocess execution, so the full backup flow — including
+rollback, retention and parent selection — runs on any machine. GUI logic is
+kept in Qt-free modules (`gui/presenter.py` and the `format_*` helpers) so it is
+testable without a display; the Qt classes are thin views over them. Likewise
+the daemon's logic lives in `daemon/api.py`, since dbus-fast replaces decorated
+method bodies and they cannot be called in-process.
+
+- [`tests/TEST-SCOPES.md`](tests/TEST-SCOPES.md) — what belongs in which suite
+- [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) — design for end-to-end tests
+  against real Btrfs, real SSH and a real Plasma session
+- [`DESIGN.md`](DESIGN.md) — architecture, D-Bus API and roadmap
+
+CI runs the unit suite on Python 3.11–3.13 plus ruff and shell linting on every
+push.
+
+## Licence
+
+Not yet decided — no licence has been chosen for this project, so default
+copyright applies and there are no usage or redistribution rights. If you intend
+others to use or contribute to it, add a `LICENSE` file and set
+`project.license` in `pyproject.toml`.

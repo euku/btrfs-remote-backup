@@ -1,0 +1,317 @@
+"""Restore operations (milestone M3).
+
+Three tiers, per ``DESIGN.md`` §7:
+
+1. browse a snapshot and restore individual files or folders;
+2. restore a whole subvolume by sending it back from the destination;
+3. bare-metal bootstrap (CLI only, see :mod:`btrfs_remote_backup.restore.bootstrap`).
+
+For a remote destination the snapshot is made readable locally by mounting it
+with ``sshfs``; a locally attached destination is read directly.  Copies use
+``rsync -aHAX`` so permissions, ACLs, xattrs and hardlinks survive.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from ..config import Config
+from ..core.remote import DestinationBackend, make_destination
+from ..core.runner import Runner
+from ..core.snapshots import Snapshot
+from ..errors import BtrfsRemoteBackupError, RemoteError
+from ..state import RunRecord, StateStore
+
+log = logging.getLogger(__name__)
+
+
+class RestoreError(BtrfsRemoteBackupError):
+    """A restore could not be completed."""
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    """One entry in a snapshot's directory listing."""
+
+    name: str
+    path: str
+    is_dir: bool
+    size: int
+    modified: datetime
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "name": self.name,
+            "path": self.path,
+            "type": "dir" if self.is_dir else "file",
+            "size": str(self.size),
+            "modified": self.modified.isoformat(),
+        }
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    destination: Path
+    restored: tuple[str, ...]
+
+    @property
+    def destination_str(self) -> str:
+        return str(self.destination)
+
+
+class SnapshotMount:
+    """A snapshot made readable at a local path.
+
+    Remote snapshots are mounted read-only with sshfs and unmounted on exit;
+    local destinations are used in place, so nothing is mounted or unmounted.
+    """
+
+    def __init__(
+        self,
+        destination: DestinationBackend,
+        snapshot_path: Path,
+        *,
+        runner: Runner | None = None,
+    ) -> None:
+        self.destination = destination
+        self.snapshot_path = snapshot_path
+        self.runner = runner or Runner()
+        self.mountpoint: Path | None = None
+        self._temp: str | None = None
+
+    @property
+    def is_remote(self) -> bool:
+        return self.destination.config.is_remote
+
+    def __enter__(self) -> Path:
+        if not self.is_remote:
+            self.mountpoint = self.snapshot_path
+            return self.mountpoint
+        if shutil.which("sshfs") is None:
+            raise RestoreError(
+                "sshfs is required to browse snapshots on a remote destination; "
+                "install it, or restore the whole subvolume instead"
+            )
+        self._temp = tempfile.mkdtemp(prefix="btrfs-remote-backup-restore-")
+        cfg = self.destination.config
+        target = f"{cfg.user}@{cfg.host}" if cfg.user else str(cfg.host)
+        argv = [
+            "sshfs",
+            "-o", "ro",
+            "-o", f"port={cfg.port}",
+            "-o", "reconnect",
+        ]
+        if cfg.key:
+            argv += ["-o", f"IdentityFile={cfg.key}"]
+        argv += [f"{target}:{self.snapshot_path}", self._temp]
+        self.runner.run(argv)
+        self.mountpoint = Path(self._temp)
+        return self.mountpoint
+
+    def __exit__(self, *exc: object) -> None:
+        if self._temp is None:
+            return
+        self.runner.run(["fusermount3", "-u", self._temp], check=False)
+        try:
+            Path(self._temp).rmdir()
+        except OSError:  # pragma: no cover - mount may linger briefly
+            log.debug("could not remove temporary mountpoint %s", self._temp)
+        self._temp = None
+        self.mountpoint = None
+
+
+class RestoreService:
+    """Snapshot browsing and restoring."""
+
+    def __init__(self, config: Config, runner: Runner | None = None) -> None:
+        self.config = config
+        self.runner = runner or Runner()
+        self.destination = make_destination(config.destination, self.runner)
+
+    # ---- inventory -------------------------------------------------------
+
+    def list_snapshots(self, source: str) -> list[Snapshot]:
+        """Snapshots available for restore, newest first."""
+        snapshots = self.destination.list_snapshots(source)
+        return sorted(snapshots, key=lambda s: s.created, reverse=True)
+
+    def list_runs(self, limit: int = 20) -> list[RunRecord]:
+        try:
+            with StateStore(self.config.state_path) as state:
+                return state.recent_runs(limit=limit)
+        except Exception:  # noqa: BLE001 - history is non-essential
+            return []
+
+    def snapshot_path(self, source: str, name: str) -> Path:
+        """Validate ``name`` and return its path on the destination.
+
+        ``name`` comes from a D-Bus client, so it is checked against the known
+        inventory rather than being trusted as a path component.
+        """
+        available = {s.name for s in self.destination.list_snapshots(source)}
+        if name not in available:
+            raise RestoreError(f"no snapshot {name!r} for source {source!r}")
+        return self.destination.source_dir(source) / name
+
+    # ---- browsing --------------------------------------------------------
+
+    def browse(self, source: str, name: str, subpath: str = "") -> list[FileEntry]:
+        """List one directory inside a snapshot."""
+        snapshot = self.snapshot_path(source, name)
+        with SnapshotMount(self.destination, snapshot, runner=self.runner) as root:
+            target = _safe_join(root, subpath)
+            if not target.is_dir():
+                raise RestoreError(f"not a directory inside the snapshot: {subpath}")
+            entries: list[FileEntry] = []
+            for child in sorted(
+                target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
+            ):
+                try:
+                    stat = child.stat()
+                except OSError:
+                    continue
+                relative = child.relative_to(root)
+                entries.append(
+                    FileEntry(
+                        name=child.name,
+                        path=str(relative),
+                        is_dir=child.is_dir(),
+                        size=stat.st_size,
+                        modified=datetime.fromtimestamp(stat.st_mtime),
+                    )
+                )
+            return entries
+
+    # ---- restoring -------------------------------------------------------
+
+    def restore_paths(
+        self,
+        source: str,
+        name: str,
+        paths: list[str],
+        target: Path | str | None = None,
+        *,
+        overwrite: bool = False,
+    ) -> RestoreResult:
+        """Copy selected paths out of a snapshot.
+
+        By default files land in a timestamped folder rather than overwriting
+        the originals, which is the safe choice and mirrors what users expect
+        from Time Machine's "restore to a new location".
+        """
+        if not paths:
+            raise RestoreError("no paths selected for restore")
+        snapshot = self.snapshot_path(source, name)
+        destination = Path(target) if target else self._default_target(name)
+        if not overwrite:
+            destination.mkdir(parents=True, exist_ok=True)
+
+        restored: list[str] = []
+        with SnapshotMount(self.destination, snapshot, runner=self.runner) as root:
+            for relative in paths:
+                origin = _safe_join(root, relative)
+                if not origin.exists():
+                    raise RestoreError(f"{relative} does not exist in snapshot {name}")
+                out = destination if overwrite else destination / Path(relative).name
+                self._copy(origin, out, overwrite=overwrite)
+                restored.append(relative)
+        return RestoreResult(destination=destination, restored=tuple(restored))
+
+    def _default_target(self, name: str) -> Path:
+        home = Path.home()
+        return home / f"Restored {name}"
+
+    def _copy(self, origin: Path, target: Path, *, overwrite: bool) -> None:
+        if shutil.which("rsync"):
+            source_arg = f"{origin}/" if origin.is_dir() else str(origin)
+            argv = ["rsync", "-aHAX", "--info=progress2"]
+            if not overwrite:
+                argv.append("--ignore-existing")
+            argv += [source_arg, str(target)]
+            self.runner.run(argv)
+            return
+        # Fallback keeps mode/times but not ACLs/xattrs.
+        log.warning("rsync not found; falling back to a plain copy")
+        if origin.is_dir():
+            shutil.copytree(origin, target, dirs_exist_ok=overwrite, symlinks=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, target)
+
+    def restore_subvolume(self, source: str, name: str) -> Path:
+        """Send a whole snapshot back from the destination.
+
+        The result is a new local subvolume next to the snapshot directory; it
+        is never swapped in automatically -- the caller decides when to make it
+        the live one, which for ``/`` means a reboot.
+        """
+        snapshot = self.snapshot_path(source, name)
+        target_dir = self.config.snapshot_base / source
+        target_dir.mkdir(parents=True, exist_ok=True)
+        received = target_dir / f"{name}-restored"
+        if received.exists():
+            raise RestoreError(f"restore target already exists: {received}")
+
+        send_argv = self._remote_send_argv(snapshot)
+        receive_argv = ["btrfs", "receive", str(target_dir)]
+        from ..core.transfer import run_pipeline
+
+        log.info("restoring %s/%s into %s", source, name, target_dir)
+        result = run_pipeline([send_argv, receive_argv], self.runner)
+        if not result.ok:
+            raise RestoreError(
+                f"restore failed: send={result.send_returncode} "
+                f"receive={result.receive_returncode} {result.receive_stderr}"
+            )
+        produced = target_dir / name
+        if produced.exists() and not received.exists():
+            produced.rename(received)
+        return received
+
+    def _remote_send_argv(self, snapshot: Path) -> list[str]:
+        """Argv that emits the snapshot's send stream on stdout."""
+        from ..core.remote import SshDestination
+
+        if isinstance(self.destination, SshDestination):
+            import shlex
+
+            remote = shlex.join(
+                self.destination._wrap(["btrfs", "send", str(snapshot)])
+            )
+            return [*self.destination.ssh_base(), remote]
+        return ["btrfs", "send", str(snapshot)]
+
+    # ---- diagnostics -----------------------------------------------------
+
+    def check(self) -> None:
+        try:
+            self.destination.check_reachable()
+        except RemoteError as exc:
+            raise RestoreError(str(exc)) from exc
+
+
+def _safe_join(root: Path, relative: str) -> Path:
+    """Join ``relative`` under ``root``, refusing to escape it.
+
+    Restore paths arrive over D-Bus, so ``../..`` must not be able to reach the
+    rest of the filesystem.
+    """
+    candidate = (root / relative.lstrip("/")).resolve()
+    root_resolved = root.resolve()
+    if candidate != root_resolved and root_resolved not in candidate.parents:
+        raise RestoreError(f"path escapes the snapshot: {relative}")
+    return candidate
+
+
+def check_subprocess(argv: list[str]) -> bool:  # pragma: no cover - helper
+    try:
+        subprocess.run(argv, check=True, capture_output=True)  # noqa: S603
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False

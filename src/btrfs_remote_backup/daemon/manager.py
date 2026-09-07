@@ -1,0 +1,283 @@
+"""Backup job manager.
+
+Owns the "one job at a time" rule and the daemon's observable state.  It is
+deliberately free of D-Bus so it can be unit-tested directly: the D-Bus layer
+subscribes to it via :meth:`add_listener`.
+
+Jobs run in a worker thread because the underlying work is blocking subprocess
+I/O; the asyncio loop stays responsive for D-Bus calls (including Cancel).
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+
+from ..config import Config
+from ..core.btrfs import Btrfs
+from ..core.lock import RunLock
+from ..core.remote import make_destination
+from ..core.runner import Runner
+from ..errors import LockError
+from ..job import BackupJob, JobResult
+from ..state import StateStore
+
+log = logging.getLogger(__name__)
+
+
+class DaemonState(StrEnum):
+    IDLE = "idle"
+    RUNNING = "running"
+    ERROR = "error"
+    NEEDS_ATTENTION = "needs-attention"
+    PAUSED = "paused"
+
+
+@dataclass
+class Progress:
+    """Snapshot of what the daemon is doing right now."""
+
+    source: str = ""
+    stage: str = ""
+    message: str = ""
+    current: int = 0
+    total: int = 0
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "source": self.source,
+            "stage": self.stage,
+            "message": self.message,
+            "current": str(self.current),
+            "total": str(self.total),
+        }
+
+
+@dataclass
+class Status:
+    """Everything the tray needs to render itself."""
+
+    state: DaemonState = DaemonState.IDLE
+    progress: Progress = field(default_factory=Progress)
+    last_success: datetime | None = None
+    last_error: str = ""
+    paused_until: datetime | None = None
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "state": self.state.value,
+            "source": self.progress.source,
+            "stage": self.progress.stage,
+            "message": self.progress.message,
+            "current": str(self.progress.current),
+            "total": str(self.progress.total),
+            "last_success": self.last_success.isoformat() if self.last_success else "",
+            "last_error": self.last_error,
+            "paused_until": self.paused_until.isoformat() if self.paused_until else "",
+        }
+
+
+Listener = Callable[[Status], None]
+
+
+class JobManager:
+    """Serialises backup runs and publishes status changes."""
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        clock: Callable[[], datetime] = datetime.now,
+    ) -> None:
+        self.config = config
+        self.clock = clock
+        self.status = Status()
+        self._listeners: list[Listener] = []
+        self._thread: threading.Thread | None = None
+        self._active = threading.Event()
+        self._cancel = threading.Event()
+        self._lock = threading.Lock()
+        self._load_last_success()
+
+    # ---- observation -----------------------------------------------------
+
+    def add_listener(self, listener: Listener) -> None:
+        self._listeners.append(listener)
+
+    def _publish(self) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener(self.status)
+            except Exception:  # noqa: BLE001 - a bad listener must not kill a run
+                log.exception("status listener failed")
+
+    def _set_state(self, state: DaemonState) -> None:
+        self.status.state = state
+        self._publish()
+
+    def _load_last_success(self) -> None:
+        try:
+            with StateStore(self.config.state_path) as state:
+                run = state.last_successful_run()
+                if run:
+                    self.status.last_success = run.finished or run.started
+        except Exception:  # noqa: BLE001 - a fresh install has no database yet
+            log.debug("no previous run history available")
+
+    # ---- pause -----------------------------------------------------------
+
+    def pause(self, until: datetime | None) -> None:
+        """Suspend automatic runs. ``None`` pauses indefinitely."""
+        self.status.paused_until = until
+        if self.status.state == DaemonState.IDLE:
+            self._set_state(DaemonState.PAUSED)
+        else:
+            self._publish()
+
+    def resume(self) -> None:
+        self.status.paused_until = None
+        if self.status.state == DaemonState.PAUSED:
+            self._set_state(DaemonState.IDLE)
+        else:
+            self._publish()
+
+    @property
+    def is_paused(self) -> bool:
+        if self.status.state == DaemonState.PAUSED:
+            return True
+        until = self.status.paused_until
+        return until is not None and self.clock() < until
+
+    def clear_expired_pause(self) -> None:
+        until = self.status.paused_until
+        if until is not None and self.clock() >= until:
+            self.resume()
+
+    # ---- running ---------------------------------------------------------
+
+    @property
+    def is_running(self) -> bool:
+        """True while a run is in progress, threaded or synchronous."""
+        return self._active.is_set()
+
+    def cancel(self) -> bool:
+        """Ask the current run to stop after the current source."""
+        if not self.is_running:
+            return False
+        self._cancel.set()
+        return True
+
+    def start(self, sources: Iterable[str] | None = None, *, force_full: bool = False) -> bool:
+        """Kick off a backup in the background. Returns False if already busy."""
+        with self._lock:
+            if self.is_running:
+                return False
+            self._cancel.clear()
+            # Set before the thread starts, so an immediately following start()
+            # cannot slip in before the worker marks itself active.
+            self._active.set()
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(list(sources or []), force_full),
+                name="backup-run",
+                daemon=True,
+            )
+            try:
+                self._thread.start()
+            except BaseException:
+                self._active.clear()
+                raise
+            return True
+
+    def run_sync(
+        self, sources: Iterable[str] | None = None, *, force_full: bool = False
+    ) -> list[JobResult]:
+        """Run in the calling thread -- used by tests and by ``--oneshot``."""
+        return self._run(list(sources or []), force_full)
+
+    def _selected(self, names: list[str]):
+        if not names:
+            return self.config.enabled_sources()
+        return [self.config.source_by_name(name) for name in names]
+
+    def _run(self, names: list[str], force_full: bool) -> list[JobResult]:
+        self._active.set()  # no-op when start() already set it
+        try:
+            return self._run_inner(names, force_full)
+        finally:
+            self._active.clear()
+
+    def _run_inner(self, names: list[str], force_full: bool) -> list[JobResult]:
+        self.status.progress = Progress()
+        self._set_state(DaemonState.RUNNING)
+        results: list[JobResult] = []
+        runner = Runner()
+        btrfs = Btrfs(runner)
+        destination = make_destination(self.config.destination, runner)
+        timestamp = self.clock().replace(microsecond=0)
+
+        try:
+            with RunLock(self.config.lock_path), StateStore(self.config.state_path) as state:
+                for source in self._selected(names):
+                    if self._cancel.is_set():
+                        log.info("run cancelled before %s", source.name)
+                        break
+
+                    def on_progress(stage: str, message: str, name=source.name) -> None:
+                        self.status.progress = Progress(
+                            source=name, stage=stage, message=message
+                        )
+                        self._publish()
+
+                    job = BackupJob(
+                        config=self.config,
+                        source=source,
+                        btrfs=btrfs,
+                        destination=destination,
+                        state=state,
+                        timestamp=timestamp,
+                        force_full=force_full,
+                        on_progress=on_progress,
+                    )
+                    results.append(job.run())
+        except LockError as exc:
+            log.error("%s", exc)
+            self.status.last_error = str(exc)
+            self.status.progress = Progress()
+            self._set_state(DaemonState.ERROR)
+            return results
+
+        self._finish(results)
+        return results
+
+    def _finish(self, results: list[JobResult]) -> None:
+        self.status.progress = Progress()
+        failures = [r for r in results if not r.ok]
+        if not results:
+            self._set_state(DaemonState.PAUSED if self.is_paused else DaemonState.IDLE)
+            return
+        if failures:
+            attention = all(r.status == "needs-full-send" for r in failures)
+            self.status.last_error = "; ".join(
+                f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures
+            )
+            self._set_state(
+                DaemonState.NEEDS_ATTENTION if attention else DaemonState.ERROR
+            )
+        else:
+            self.status.last_error = ""
+            self.status.last_success = self.clock()
+            self._set_state(DaemonState.PAUSED if self.is_paused else DaemonState.IDLE)
+
+    # ---- queries ---------------------------------------------------------
+
+    def staleness_warning(self, max_age_hours: int = 48) -> bool:
+        """True when the last successful backup is uncomfortably old."""
+        if self.status.last_success is None:
+            return True
+        age = self.clock() - self.status.last_success
+        return age.total_seconds() > max_age_hours * 3600

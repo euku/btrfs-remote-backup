@@ -1,0 +1,150 @@
+"""``btrfs-remote-backup-daemon`` entry point.
+
+Runs an asyncio loop owning the system-bus service.  Backup work happens in a
+worker thread (see :class:`JobManager`), so Cancel and status queries stay
+responsive during a multi-hour transfer.
+
+``--oneshot`` runs a single backup and exits; that is what the systemd *timer*
+triggers, while the long-lived service exists for the tray applet.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import sys
+from pathlib import Path
+
+from .. import __version__
+from ..config import load_config
+from ..errors import BtrfsRemoteBackupError
+from .manager import JobManager
+from .notify import notify, should_notify
+from .scheduler import should_run_now
+
+log = logging.getLogger("btrfs-remote-backup-daemon")
+
+
+def setup_logging(verbose: bool) -> None:
+    """Log to stderr; systemd captures it into the journal."""
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="btrfs-remote-backup-daemon",
+        description="Background service for btrfs-remote-backup.",
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("-c", "--config", type=Path, default=None)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument(
+        "--oneshot",
+        action="store_true",
+        help="run one backup and exit (used by the systemd timer)",
+    )
+    parser.add_argument(
+        "--ignore-conditions",
+        action="store_true",
+        help="run even on battery or a metered connection",
+    )
+    parser.add_argument(
+        "--no-polkit",
+        action="store_true",
+        help="skip polkit checks (for systems without polkit)",
+    )
+    parser.add_argument(
+        "--session-bus",
+        action="store_true",
+        help="use the session bus instead of the system bus (development)",
+    )
+    return parser
+
+
+async def serve(args: argparse.Namespace, manager: JobManager) -> int:
+    """Own the bus name and stay alive until signalled."""
+    from dbus_fast import BusType
+    from dbus_fast.aio import MessageBus
+
+    from .authz import PolkitAuthorizer
+    from .dbus_service import BUS_NAME, OBJECT_PATH, RemoteBackupInterface
+
+    bus_type = BusType.SESSION if args.session_bus else BusType.SYSTEM
+    bus = await MessageBus(bus_type=bus_type).connect()
+
+    authorizer = PolkitAuthorizer(bus=bus, enabled=not args.no_polkit)
+    interface = RemoteBackupInterface(manager, authorizer)
+    bus.export(OBJECT_PATH, interface)
+    await bus.request_name(BUS_NAME)
+    log.info("listening on %s (%s bus)", BUS_NAME, "session" if args.session_bus else "system")
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+
+    async def expire_pauses() -> None:
+        while not stop.is_set():
+            manager.clear_expired_pause()
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=60)
+            except TimeoutError:
+                continue
+
+    ticker = asyncio.create_task(expire_pauses())
+    await stop.wait()
+    ticker.cancel()
+    log.info("shutting down")
+    bus.disconnect()
+    return 0
+
+
+def run_oneshot(args: argparse.Namespace, manager: JobManager) -> int:
+    config = manager.config
+    if not args.ignore_conditions:
+        allowed, reason = should_run_now(config)
+        if not allowed:
+            log.info("skipping scheduled run: %s", reason)
+            return 0
+    if manager.is_paused:
+        log.info("skipping scheduled run: backups are paused")
+        return 0
+
+    results = manager.run_sync()
+    failures = [r for r in results if not r.ok]
+    policy = config.behaviour.notify
+    if failures and should_notify(policy, is_error=True):
+        notify(
+            "Backup failed",
+            "; ".join(f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures),
+            is_error=True,
+        )
+    elif not failures and results and should_notify(policy, is_error=False):
+        notify("Backup complete", f"{len(results)} source(s) backed up")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args.verbose)
+    try:
+        config = load_config(args.config)
+        manager = JobManager(config)
+        if args.oneshot:
+            return run_oneshot(args, manager)
+        return asyncio.run(serve(args, manager))
+    except BtrfsRemoteBackupError as exc:
+        log.error("%s", exc)
+        return 1
+    except KeyboardInterrupt:  # pragma: no cover
+        return 130
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
