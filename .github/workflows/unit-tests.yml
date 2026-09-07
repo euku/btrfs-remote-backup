@@ -73,8 +73,6 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
 
-
-
       # The remote helper is the privilege boundary on the backup host, so it is
       # linted as well as tested.
       - name: Syntax check
