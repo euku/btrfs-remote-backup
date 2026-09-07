@@ -26,6 +26,15 @@ echo ">> Staging $NAME $VERSION"
 # Python package into /usr/lib/<name>, with entry points generated below.
 python3 -m pip install --quiet --root "$STAGE" --prefix /usr .
 
+# i18n
+python3 po/compile_mo.py 2>/dev/null || true
+for mo in po/*/LC_MESSAGES/btrfs-remote-backup.mo; do
+    if [[ -f "$mo" ]]; then
+        lang=$(echo "$mo" | cut -d/ -f2)
+        install -Dm644 "$mo" "$STAGE/usr/share/locale/$lang/LC_MESSAGES/btrfs-remote-backup.mo"
+    fi
+done
+
 # Data files.
 install -Dm644 data/systemd/btrfs-remote-backup-daemon.service \
     "$STAGE/usr/lib/systemd/system/btrfs-remote-backup-daemon.service"
@@ -43,6 +52,15 @@ install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
     "$STAGE/etc/xdg/autostart/org.btrfs.RemoteBackup.desktop"
 install -Dm644 data/notifyrc/btrfs-remote-backup.notifyrc \
     "$STAGE/usr/share/knotifications6/btrfs-remote-backup.notifyrc"
+install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
+    "$STAGE/usr/share/kservices5/ServiceMenus/btrfs-remote-backup-restore.desktop"
+install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
+    "$STAGE/usr/share/kio/servicemenus/btrfs-remote-backup-restore.desktop"
+
+mkdir -p "$STAGE/usr/share/plasma/plasmoids/org.btrfs.remotebackup"
+cp -r data/plasma/plasmoids/org.btrfs.remotebackup/* \
+    "$STAGE/usr/share/plasma/plasmoids/org.btrfs.remotebackup/"
+
 install -Dm644 data/config/config.example.toml \
     "$STAGE/usr/share/doc/$NAME/config.example.toml"
 install -Dm755 remote/btrfs-remote-backup-helper \

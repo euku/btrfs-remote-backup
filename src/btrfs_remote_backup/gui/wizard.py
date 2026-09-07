@@ -1,0 +1,349 @@
+"""Qt setup wizard for btrfs-remote-backup (M4 Onboarding).
+
+Provides a step-by-step assistant for first-time setup:
+1. Welcome & introduction
+2. Source subvolume auto-detection & selection
+3. Destination selection (SSH / Local)
+4. SSH key provisioning & remote helper setup instructions
+5. Schedule & retention preset selection
+6. Summary & initial backup launch option
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from typing import Any
+
+from ..core.setup import generate_ssh_key, save_config_toml, test_destination_connection
+from .wizard_presenter import WizardPresenter
+
+log = logging.getLogger(__name__)
+
+
+class WizardWindow:  # pragma: no cover - requires display
+    """Qt Setup Wizard window."""
+
+    def __init__(self, client: Any = None, presenter: WizardPresenter | None = None) -> None:
+        from PyQt6.QtWidgets import (
+            QButtonGroup,
+            QCheckBox,
+            QFormLayout,
+            QGroupBox,
+            QHBoxLayout,
+            QLabel,
+            QLineEdit,
+            QPushButton,
+            QRadioButton,
+            QStackedWidget,
+            QVBoxLayout,
+            QWidget,
+        )
+
+        self.client = client
+        self.presenter = presenter or WizardPresenter()
+
+        self.widget = QWidget()
+        self.widget.setWindowTitle("btrfs-remote-backup — Setup Wizard")
+        self.widget.resize(600, 480)
+
+        self.stack = QStackedWidget()
+
+        # Step 0: Welcome
+        self.page_welcome = QWidget()
+        w_layout = QVBoxLayout(self.page_welcome)
+        title = QLabel("<h2>Welcome to Btrfs Remote Backup</h2>")
+        desc = QLabel(
+            "This wizard will guide you through setting up Time-Machine-like automated "
+            "incremental backups of your Btrfs subvolumes.<br><br>"
+            "<b>Requirements:</b><br>"
+            "• At least one Btrfs subvolume to back up (e.g., / or /home)<br>"
+            "• A remote host running Btrfs over SSH or a locally attached Btrfs disk.<br><br>"
+            "Click <b>Next</b> to begin auto-detecting your subvolumes."
+        )
+        desc.setWordWrap(True)
+        w_layout.addWidget(title)
+        w_layout.addWidget(desc)
+        w_layout.addStretch()
+
+        # Step 1: Choose What
+        self.page_what = QWidget()
+        what_layout = QVBoxLayout(self.page_what)
+        what_layout.addWidget(QLabel("<h3>Step 1: Choose Subvolumes to Back Up</h3>"))
+        self.sources_group = QGroupBox("Detected Btrfs Subvolumes")
+        self.sources_layout = QVBoxLayout(self.sources_group)
+        self.warnings_label = QLabel()
+        self.warnings_label.setStyleSheet("color: #b58900; font-weight: bold;")
+        self.warnings_label.setWordWrap(True)
+        what_layout.addWidget(self.sources_group)
+        what_layout.addWidget(self.warnings_label)
+        what_layout.addStretch()
+
+        # Step 2: Choose Where
+        self.page_where = QWidget()
+        where_layout = QVBoxLayout(self.page_where)
+        where_layout.addWidget(QLabel("<h3>Step 2: Choose Backup Destination</h3>"))
+
+        self.dest_type_group = QGroupBox("Destination Type")
+        dest_type_layout = QHBoxLayout(self.dest_type_group)
+        self.rb_ssh = QRadioButton("Remote host over SSH")
+        self.rb_local = QRadioButton("Locally attached Btrfs disk")
+        self.rb_ssh.setChecked(True)
+        dest_type_layout.addWidget(self.rb_ssh)
+        dest_type_layout.addWidget(self.rb_local)
+
+        self.dest_form_group = QGroupBox("Destination Details")
+        dest_form = QFormLayout(self.dest_form_group)
+        self.edit_host = QLineEdit()
+        self.edit_port = QLineEdit("22")
+        self.edit_user = QLineEdit("backup")
+        self.edit_path = QLineEdit("/mnt/backup-disk/btrfs-remote-backup")
+        dest_form.addRow("Remote Host:", self.edit_host)
+        dest_form.addRow("SSH Port:", self.edit_port)
+        dest_form.addRow("SSH User:", self.edit_user)
+        dest_form.addRow("Destination Path:", self.edit_path)
+
+        self.btn_test = QPushButton("Test Connection")
+        self.btn_test.clicked.connect(self._on_test_connection)
+
+        self.rb_ssh.toggled.connect(self._on_dest_type_changed)
+
+        where_layout.addWidget(self.dest_type_group)
+        where_layout.addWidget(self.dest_form_group)
+        where_layout.addWidget(self.btn_test)
+        where_layout.addStretch()
+
+        # Step 3: Set Up Access
+        self.page_access = QWidget()
+        access_layout = QVBoxLayout(self.page_access)
+        access_layout.addWidget(QLabel("<h3>Step 3: Set Up Remote Access</h3>"))
+
+        self.edit_key_path = QLineEdit("/var/lib/btrfs-remote-backup/id_ed25519")
+        self.edit_one_liner = QLineEdit()
+        self.edit_one_liner.setReadOnly(True)
+
+        access_form = QFormLayout()
+        access_form.addRow("SSH Key Location:", self.edit_key_path)
+        access_form.addRow("Target authorized_keys directive:", self.edit_one_liner)
+
+        btn_gen_key = QPushButton("Generate SSH Key")
+        btn_gen_key.clicked.connect(self._on_generate_key)
+
+        instructions = QLabel(
+            "<b>Instructions for Remote Target:</b><br>"
+            "1. Install helper script to /usr/local/sbin/ on the remote server.<br>"
+            "2. Append directive to ~/.ssh/authorized_keys for the backup user."
+        )
+        instructions.setWordWrap(True)
+
+        access_layout.addLayout(access_form)
+        access_layout.addWidget(btn_gen_key)
+        access_layout.addWidget(instructions)
+        access_layout.addStretch()
+
+        # Step 4: Schedule & Retention
+        self.page_schedule = QWidget()
+        sched_layout = QVBoxLayout(self.page_schedule)
+        sched_layout.addWidget(QLabel("<h3>Step 4: Schedule & Retention Preset</h3>"))
+
+        self.preset_bg = QButtonGroup(self.page_schedule)
+        self.rb_conservative = QRadioButton("Conservative (Hourly, 5 yrs, 3 local)")
+        self.rb_balanced = QRadioButton("Balanced (Hourly, 3 yrs, 2 local)")
+        self.rb_space = QRadioButton("Space-saving (Daily, 1 yr, 1 local)")
+        self.rb_balanced.setChecked(True)
+
+        self.preset_bg.addButton(self.rb_conservative, 1)
+        self.preset_bg.addButton(self.rb_balanced, 2)
+        self.preset_bg.addButton(self.rb_space, 3)
+
+        sched_layout.addWidget(self.rb_conservative)
+        sched_layout.addWidget(self.rb_balanced)
+        sched_layout.addWidget(self.rb_space)
+        sched_layout.addStretch()
+
+        # Step 5: Summary & Finish
+        self.page_summary = QWidget()
+        summary_layout = QVBoxLayout(self.page_summary)
+        summary_layout.addWidget(QLabel("<h3>Step 5: Review & Finish</h3>"))
+
+        self.summary_group = QGroupBox("Configuration Summary")
+        self.summary_form = QFormLayout(self.summary_group)
+        self.chk_first_backup = QCheckBox("Run initial full backup immediately")
+        self.chk_first_backup.setChecked(True)
+
+        summary_layout.addWidget(self.summary_group)
+        summary_layout.addWidget(self.chk_first_backup)
+        summary_layout.addStretch()
+
+        # Add pages to stacked widget
+        self.stack.addWidget(self.page_welcome)
+        self.stack.addWidget(self.page_what)
+        self.stack.addWidget(self.page_where)
+        self.stack.addWidget(self.page_access)
+        self.stack.addWidget(self.page_schedule)
+        self.stack.addWidget(self.page_summary)
+
+        # Bottom navigation buttons
+        nav_layout = QHBoxLayout()
+        self.btn_back = QPushButton("Back")
+        self.btn_next = QPushButton("Next")
+        self.btn_cancel = QPushButton("Cancel")
+
+        self.btn_back.clicked.connect(self._on_prev)
+        self.btn_next.clicked.connect(self._on_next)
+        self.btn_cancel.clicked.connect(self.widget.close)
+
+        nav_layout.addWidget(self.btn_back)
+        nav_layout.addStretch()
+        nav_layout.addWidget(self.btn_cancel)
+        nav_layout.addWidget(self.btn_next)
+
+        main_layout = QVBoxLayout(self.widget)
+        main_layout.addWidget(self.stack)
+        main_layout.addLayout(nav_layout)
+
+        self._refresh_page()
+
+    def show(self) -> None:
+        self.widget.show()
+
+    def raise_(self) -> None:
+        self.widget.raise_()
+        self.widget.activateWindow()
+
+    def _refresh_page(self) -> None:
+        from PyQt6.QtWidgets import QCheckBox, QLabel
+
+        step = self.presenter.current_step()
+        self.stack.setCurrentIndex(step)
+
+        self.btn_back.setEnabled(step > 0)
+        self.btn_next.setText("Finish" if step == WizardPresenter.TOTAL_STEPS - 1 else "Next")
+
+        if step == 1:  # What
+            while self.sources_layout.count():
+                child = self.sources_layout.takeAt(0)
+                if child.widget():
+                    child.widget().deleteLater()
+            for src in self.presenter.state.detected_sources:
+                chk = QCheckBox(f"{src['name']} ({src['subvolume']})")
+                chk.setChecked(bool(src.get("enabled")))
+                chk.toggled.connect(
+                    lambda checked, s=src: s.update({"enabled": checked})
+                )
+                self.sources_layout.addWidget(chk)
+            if self.presenter.state.warnings:
+                self.warnings_label.setText("\n".join(self.presenter.state.warnings))
+            else:
+                self.warnings_label.setText("")
+
+        elif step == 2:  # Where
+            self._sync_where_from_ui()
+
+        elif step == 3:  # Access
+            self.edit_one_liner.setText(self.presenter.get_one_liner())
+
+        elif step == 5:  # Summary
+            while self.summary_form.rowCount():
+                self.summary_form.removeRow(0)
+            for label, val in self.presenter.summary_rows():
+                self.summary_form.addRow(f"{label}:", QLabel(val))
+
+    def _sync_where_from_ui(self) -> None:
+        is_ssh = self.rb_ssh.isChecked()
+        self.presenter.state.dest_type = "ssh" if is_ssh else "local"
+        self.presenter.state.dest_host = self.edit_host.text().strip()
+        try:
+            self.presenter.state.dest_port = int(self.edit_port.text().strip() or "22")
+        except ValueError:
+            self.presenter.state.dest_port = 22
+        self.presenter.state.dest_user = self.edit_user.text().strip()
+        self.presenter.state.dest_path = self.edit_path.text().strip()
+
+    def _on_dest_type_changed(self, is_ssh: bool) -> None:
+        self.edit_host.setEnabled(is_ssh)
+        self.edit_port.setEnabled(is_ssh)
+        self.edit_user.setEnabled(is_ssh)
+
+    def _on_generate_key(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        key_path = Path(self.edit_key_path.text().strip())
+        try:
+            _, pub = generate_ssh_key(key_path)
+            self.presenter.state.ssh_key_path = str(key_path)
+            self.presenter.state.ssh_pub_key = pub
+            self.edit_one_liner.setText(self.presenter.get_one_liner())
+            QMessageBox.information(self.widget, "Key Generated", f"SSH key created at {key_path}")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self.widget, "Key Generation Failed", str(exc))
+
+    def _on_test_connection(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        self._sync_where_from_ui()
+        ok, msg = self.presenter.can_advance()
+        if not ok:
+            QMessageBox.warning(self.widget, "Validation Error", msg)
+            return
+
+        config_dict = self.presenter.build_config_dict()
+        try:
+            from ..config import parse_config
+
+            cfg = parse_config(config_dict)
+            test_destination_connection(cfg.destination)
+            QMessageBox.information(
+                self.widget, "Connection Successful", "Destination is reachable and verified!"
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self.widget, "Connection Failed", str(exc))
+
+    def _on_prev(self) -> None:
+        if self.presenter.prev_step():
+            self._refresh_page()
+
+    def _on_next(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        if self.presenter.current_step() == 2:
+            self._sync_where_from_ui()
+
+        if self.presenter.current_step() == 4:
+            if self.rb_conservative.isChecked():
+                self.presenter.state.selected_preset = "conservative"
+            elif self.rb_space.isChecked():
+                self.presenter.state.selected_preset = "space-saving"
+            else:
+                self.presenter.state.selected_preset = "balanced"
+
+        if self.presenter.current_step() == 5:
+            self.presenter.state.perform_first_backup = self.chk_first_backup.isChecked()
+            self._finish_wizard()
+            return
+
+        ok, msg = self.presenter.can_advance()
+        if not ok:
+            QMessageBox.warning(self.widget, "Cannot Proceed", msg)
+            return
+
+        if self.presenter.next_step():
+            self._refresh_page()
+
+    def _finish_wizard(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        config_dict = self.presenter.build_config_dict()
+        try:
+            save_config_toml(config_dict)
+            QMessageBox.information(
+                self.widget,
+                "Setup Complete",
+                "Configuration saved to /etc/btrfs-remote-backup/config.toml.",
+            )
+            if self.presenter.state.perform_first_backup and self.client:
+                asyncio.get_event_loop().create_task(self.client.start_backup([], full=True))
+            self.widget.close()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self.widget, "Failed to Save Configuration", str(exc))
