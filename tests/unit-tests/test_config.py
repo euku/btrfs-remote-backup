@@ -6,7 +6,7 @@ import pytest
 from btrfs_remote_backup.config import load_config, parse_config
 from btrfs_remote_backup.errors import ConfigError
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "data/config/config.example.toml"
+EXAMPLE = Path(__file__).resolve().parents[2] / "data/config/config.example.toml"
 
 MINIMAL = {
     "version": 1,

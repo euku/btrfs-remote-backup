@@ -1,0 +1,87 @@
+name: Unit tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      # The unit suite fakes every subprocess, so it needs neither root, btrfs,
+      # a D-Bus daemon nor a display. bash is only needed by the remote-helper
+      # tests, and is present on ubuntu-latest.
+      - name: Run unit tests
+        run: pytest tests/unit-tests -v --junit-xml=junit-${{ matrix.python-version }}.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.python-version }}
+          path: junit-${{ matrix.python-version }}.xml
+          if-no-files-found: ignore
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: ruff check
+        run: ruff check .
+
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+
+      # The remote helper is the privilege boundary on the backup host, so it is
+      # linted as well as tested.
+      - name: Syntax check
+        run: |
+          bash -n remote/btrfs-remote-backup-helper
+          bash -n install.sh
+
+      # Advisory: style findings should not block a merge, but they are worth
+      # seeing in the log.
+      - name: shellcheck
+        continue-on-error: true
+        run: shellcheck -S warning remote/btrfs-remote-backup-helper install.sh

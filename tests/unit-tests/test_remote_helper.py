@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-HELPER = Path(__file__).resolve().parents[1] / "remote" / "btrfs-remote-backup-helper"
+HELPER = Path(__file__).resolve().parents[2] / "remote" / "btrfs-remote-backup-helper"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None, reason="bash is required to run the helper"

@@ -1,17 +1,25 @@
 # btrfs-remote-backup
 
-Incremental Btrfs backups to a remote host over SSH, or to a locally attached
-Btrfs disk. Local read-only snapshots are sent with `btrfs send | btrfs receive`,
-and tiered retention thins old snapshots automatically.
+A Time-Machine-like backup tool for KDE Plasma, built on Btrfs.
 
-The long-term goal is a Time-Machine-like experience on KDE Plasma: a background
-service plus a native system-tray applet and a restore browser. See
-[`DESIGN.md`](DESIGN.md) for the full plan.
+Read-only snapshots of your subvolumes are sent with `btrfs send | btrfs
+receive` to a remote host over SSH or to a locally attached Btrfs disk. Only
+changed blocks travel after the first backup. Old snapshots are thinned
+automatically — hourly for a day, then daily, weekly, monthly and yearly.
 
-**Current status: milestones M0–M3 complete** — core library and CLI (M0), the
-background service with a D-Bus API and systemd timers (M1), the KDE tray applet
-(M2), and restore including a snapshot browser (M3). The setup wizard and distro
-packaging (M4–M5) are still to come.
+It consists of three parts:
+
+- **a background service** that runs scheduled backups and exposes a D-Bus API;
+- **a system-tray applet** for KDE Plasma showing status and offering one-click
+  backup, restore and pause;
+- **a command-line interface** with full parity, for servers and scripting.
+
+Restoring is a first-class operation: browse any snapshot as a file tree and pull
+back individual files, restore a whole subvolume, or rebuild a machine from a
+live ISO.
+
+Not yet implemented: a first-run setup wizard, translations, and prebuilt
+distribution packages. See [`DESIGN.md`](DESIGN.md) for the roadmap.
 
 ## Installation
 
@@ -145,53 +153,101 @@ and set `helper = "/usr/local/sbin/btrfs-remote-backup-helper"` under
 `[destination]`. The key can then only run a fixed verb set on paths under
 `BACKUP_ROOT` — no shell, even if the laptop is compromised. The helper parses
 `SSH_ORIGINAL_COMMAND` itself rather than with `eval`, and rejects shell
-metacharacters; `tests/test_remote_helper.py` covers those cases.
+metacharacters; `tests/unit-tests/test_remote_helper.py` covers those cases.
 
-## What changed versus the original shell script
+## Design notes
 
-The behaviour is the same, but several correctness and safety issues were fixed
-during the port:
+A few behaviours are deliberate and worth knowing about:
 
-- **Parents are matched by UUID**, comparing the local subvolume `UUID` against
-  the destination's `Received UUID`. The script compared directory *names*, which
-  breaks silently whenever a snapshot is recreated, restored or renamed — and
-  matching names can refer to completely unrelated subvolumes.
-- **No shell interpolation of paths.** Every command is an argument list, and
-  remote commands are quoted exactly once at the SSH boundary, closing a command
-  injection hole.
-- **Retention is computed from parsed timestamps**, not by re-parsing directory
-  names with `sed`/`date`, and it gained hourly/monthly/yearly tiers. The logic
-  is a pure function, so it is unit-tested.
-- **Both ends of the pipeline are checked separately**, so a failing `send` is
-  distinguishable from a failing `receive`.
-- **`flock` instead of a PID file**, so stale locks, PID reuse and the "kill
-  anything older than 24 h" heuristic all disappear.
-- **Full sends are a policy**, replacing the `is_full_send_enforced` TODO.
-- **Finalization is verified**: after the receive-and-rename dance, the tool
-  confirms `received_uuid` survived, since losing it would silently break every
-  future incremental send.
-- Local disk destinations are supported properly (the script had this as a
-  commented-out `eval`), and a SQLite inventory records snapshots and run history.
+- **Incremental parents are matched by UUID**, comparing a local snapshot's
+  `UUID` against the destination's `Received UUID` — the exact relation
+  `btrfs send -p` requires. Directory names are treated as opaque labels, so
+  recreating, renaming or restoring a snapshot never causes a mismatched parent.
+- **No shell interpolation of paths.** Every command is built as an argument
+  list, and remote commands are shell-quoted exactly once at the SSH boundary.
+- **Retention is a pure function** over parsed timestamps and the SQLite
+  inventory, with tiers from hourly to yearly. Deleting is always the last step,
+  and the snapshot just created is never a candidate.
+- **Send and receive are checked independently**, so a failing sender is
+  distinguishable from a failing receiver in the logs.
+- **`flock` guards concurrent runs**, so the lock disappears with the process —
+  no stale lock files and no PID reuse.
+- **A full send is never implicit.** `allow_full_send` decides whether one may
+  start, so a missing parent cannot silently trigger a multi-hundred-gigabyte
+  transfer.
+- **Finalization is verified.** A received subvolume cannot be renamed without
+  losing `received_uuid`, so it is re-snapshotted read-only and the original
+  deleted; the tool then confirms the UUID survived, because losing it would
+  silently break every future incremental send.
 
-The original script is kept at `btrfs-remote-backup.sh` for reference.
+## Building packages
+
+Python artefacts:
+
+```bash
+pip install build
+python -m build            # dist/*.whl and dist/*.tar.gz
+```
+
+Distribution packages are built with [fpm](https://fpm.readthedocs.io), which
+turns the staged tree into a `.deb` or `.rpm` without maintaining two sets of
+packaging metadata:
+
+```bash
+# One-time: fpm is a Ruby gem
+sudo apt install ruby ruby-dev build-essential   # Debian/Ubuntu
+sudo dnf install ruby ruby-devel gcc make        # Fedora
+sudo gem install --no-document fpm
+
+./packaging/build-package.sh deb    # dist/btrfs-remote-backup_0.1.0_all.deb
+./packaging/build-package.sh rpm    # dist/btrfs-remote-backup-0.1.0-1.noarch.rpm
+./packaging/build-package.sh all
+```
+
+The package installs the Python modules, the three entry points, the systemd
+units, the D-Bus and polkit policies, the desktop/autostart files and the
+notification config. Its post-install step creates
+`/etc/btrfs-remote-backup/config.toml` from the example on first install only,
+so upgrades never overwrite a working configuration, and removal disables the
+units.
+
+Install and remove the result with the usual tools:
+
+```bash
+sudo apt install ./dist/btrfs-remote-backup_0.1.0_all.deb
+sudo dnf install ./dist/btrfs-remote-backup-0.1.0-1.noarch.rpm
+```
+
+Note that the GUI dependency (PyQt6) is not expressed as a distribution
+dependency, because the package name differs across distros. Install
+`python3-pyqt6` (Debian/Ubuntu) or `python3-qt6` (Fedora) for the tray applet.
 
 ## Development
 
 ```bash
-pytest          # 265 tests, no root, btrfs, D-Bus or display required
+pytest                      # 265 unit tests; no root, btrfs, D-Bus or display
+pytest tests/unit-tests -k retention
 ruff check .
 ```
 
-Tests fake all subprocess execution, so the full backup flow — including
+Unit tests fake all subprocess execution, so the full backup flow — including
 rollback, retention and parent selection — runs on any machine. GUI logic is
 kept in Qt-free modules (`gui/presenter.py` and the `format_*` helpers) so it is
 testable without a display; the Qt classes are thin views over them. Likewise
 the daemon's logic lives in `daemon/api.py`, since dbus-fast replaces decorated
 method bodies and they cannot be called in-process.
 
-Architecture, the D-Bus API and the remaining roadmap are described in
-[`DESIGN.md`](DESIGN.md).
+- [`tests/TEST-SCOPES.md`](tests/TEST-SCOPES.md) — what belongs in which suite
+- [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) — design for end-to-end tests
+  against real Btrfs, real SSH and a real Plasma session
+- [`DESIGN.md`](DESIGN.md) — architecture, D-Bus API and roadmap
+
+CI runs the unit suite on Python 3.11–3.13 plus ruff and shell linting on every
+push.
 
 ## Licence
 
-GPL-3.0-or-later.
+Not yet decided — no licence has been chosen for this project, so default
+copyright applies and there are no usage or redistribution rights. If you intend
+others to use or contribute to it, add a `LICENSE` file and set
+`project.license` in `pyproject.toml`.
