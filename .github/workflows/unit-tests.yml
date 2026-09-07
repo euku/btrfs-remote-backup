@@ -20,10 +20,10 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -41,7 +41,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: junit-${{ matrix.python-version }}
           path: junit-${{ matrix.python-version }}.xml
@@ -51,9 +51,9 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -68,10 +68,12 @@ jobs:
     name: Shell scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install shellcheck
         run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+
+
 
       # The remote helper is the privilege boundary on the backup host, so it is
       # linted as well as tested.
@@ -80,8 +82,5 @@ jobs:
           bash -n remote/btrfs-remote-backup-helper
           bash -n install.sh
 
-      # Advisory: style findings should not block a merge, but they are worth
-      # seeing in the log.
       - name: shellcheck
-        continue-on-error: true
         run: shellcheck -S warning remote/btrfs-remote-backup-helper install.sh
