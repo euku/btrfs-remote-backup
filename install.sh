@@ -37,8 +37,8 @@ command -v btrfs >/dev/null || die "btrfs-progs is required"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
     || die "Python 3.11 or newer is required"
 
-echo ">> Installing Python package"
-pip install --break-system-packages . 2>/dev/null || pip install .
+echo ">> Installing Python package (with GUI dependencies)"
+pip install --break-system-packages '.[gui]' 2>/dev/null || pip install '.[gui]'
 
 echo ">> Compiling i18n translations"
 python3 po/compile_mo.py 2>/dev/null || true
