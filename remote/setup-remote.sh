@@ -3,7 +3,7 @@
 #
 # Automates setting up a dedicated backup user, target Btrfs directory,
 # downloading/installing the allow-listed helper script, setting sudoers,
-# and configuring SSH key restrictions.
+# generating SSH keys automatically, and configuring restricted authorized_keys.
 #
 # Usage:
 #   curl -sSL https://raw.githubusercontent.com/euku/btrfs-remote-backup/main/remote/setup-remote.sh | sudo bash
@@ -29,7 +29,7 @@ if [[ -t 0 ]]; then
     read -rp "Backup destination directory (must be on Btrfs) [default: /mnt/backup-disk/btrfs-remote-backup]: " BACKUP_PATH
     BACKUP_PATH="${BACKUP_PATH:-/mnt/backup-disk/btrfs-remote-backup}"
 
-    read -rp "Public SSH key for client (optional, leave empty to set later): " CLIENT_PUB_KEY
+    read -rp "Public SSH key for client (optional, leave empty to generate automatically): " CLIENT_PUB_KEY
 else
     BACKUP_USER="${BACKUP_USER:-backup}"
     BACKUP_PATH="${BACKUP_PATH:-/mnt/backup-disk/btrfs-remote-backup}"
@@ -71,22 +71,29 @@ SUDOERS_FILE="/etc/sudoers.d/btrfs-remote-backup"
 echo "$BACKUP_USER ALL=(root) NOPASSWD: $HELPER_DEST" > "$SUDOERS_FILE"
 chmod 440 "$SUDOERS_FILE"
 
-# 7. Authorized keys setup
+# 7. SSH key generation & authorized_keys setup
 USER_HOME=$(eval echo "~$BACKUP_USER")
 SSH_DIR="$USER_HOME/.ssh"
 AUTH_KEYS="$SSH_DIR/authorized_keys"
+KEY_FILE="$SSH_DIR/id_ed25519"
 
 mkdir -p "$SSH_DIR"
 chmod 700 "$SSH_DIR"
 touch "$AUTH_KEYS"
 chmod 600 "$AUTH_KEYS"
 
-if [[ -n "${CLIENT_PUB_KEY:-}" ]]; then
-    RESTRICTED_ENTRY="command=\"$HELPER_DEST\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $CLIENT_PUB_KEY"
-    if ! grep -qF "$CLIENT_PUB_KEY" "$AUTH_KEYS"; then
-        echo "$RESTRICTED_ENTRY" >> "$AUTH_KEYS"
-        echo ">> Added client SSH public key to $AUTH_KEYS"
+if [[ -z "${CLIENT_PUB_KEY:-}" ]]; then
+    if [[ ! -f "$KEY_FILE" ]]; then
+        echo ">> Automatically generating SSH key pair at $KEY_FILE..."
+        ssh-keygen -t ed25519 -N "" -f "$KEY_FILE" -C "btrfs-remote-backup"
     fi
+    CLIENT_PUB_KEY=$(cat "$KEY_FILE.pub")
+fi
+
+RESTRICTED_ENTRY="command=\"$HELPER_DEST\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $CLIENT_PUB_KEY"
+if ! grep -qF "$CLIENT_PUB_KEY" "$AUTH_KEYS"; then
+    echo "$RESTRICTED_ENTRY" >> "$AUTH_KEYS"
+    echo ">> Added SSH public key to $AUTH_KEYS"
 fi
 
 chown -R "$BACKUP_USER:$BACKUP_USER" "$SSH_DIR"
@@ -98,6 +105,7 @@ cat <<MSG
 Target directory : $BACKUP_PATH
 Helper script    : $HELPER_DEST
 Backup user      : $BACKUP_USER
+SSH Public Key   : $CLIENT_PUB_KEY
 
 Target host is ready to receive backups!
 MSG
