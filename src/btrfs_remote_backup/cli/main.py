@@ -86,6 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    setup_p = sub.add_parser("setup", help="run the onboarding setup wizard")
+    setup_p.add_argument("--gui", action="store_true", help="launch the Qt GUI wizard")
+
     backup = sub.add_parser("backup", help="run a backup of one or all sources")
     backup.add_argument(
         "sources", nargs="*", help="source names (default: all enabled sources)"
@@ -163,6 +166,62 @@ def _selected_sources(config: Config, names: list[str]):
     if not names:
         return config.enabled_sources()
     return [config.source_by_name(name) for name in names]
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    if args.gui:
+        try:
+            from PyQt6.QtWidgets import QApplication
+
+            from ..gui.wizard import WizardWindow
+
+            app = QApplication(sys.argv)
+            wizard = WizardWindow()
+            wizard.show()
+            return app.exec()
+        except ImportError:
+            log.error("PyQt6 is required for the GUI setup wizard")
+            return 1
+
+    from ..core.setup import PRESETS, detect_subvolumes, save_config_toml
+
+    sources, warnings = detect_subvolumes()
+    print("=== Btrfs Remote Backup Setup ===")
+    if warnings:
+        print("\nWarnings:")
+        for w in warnings:
+            print(f"  * {w}")
+    print("\nDetected subvolumes:")
+    for src in sources:
+        print(f"  - {src['name']} ({src['subvolume']})")
+
+    sources_data = [
+        {"subvolume": str(s["subvolume"]), "name": str(s["name"]), "enabled": True}
+        for s in sources
+    ]
+    if not sources_data:
+        sources_data = [{"subvolume": "/", "name": "root", "enabled": True}]
+
+    preset_name = "balanced"
+    data = {
+        "version": 1,
+        "schedule": PRESETS[preset_name]["schedule"],
+        "sources": sources_data,
+        "destination": {
+            "type": "ssh",
+            "host": "backup.example.com",
+            "path": "/mnt/backup-disk/btrfs-remote-backup",
+            "key": "/var/lib/btrfs-remote-backup/id_ed25519",
+        },
+        "retention": PRESETS[preset_name]["retention"],
+        "local_retention": PRESETS[preset_name]["local_retention"],
+        "behaviour": {"allow_full_send": "ask", "notify": "errors"},
+    }
+
+    config_path = args.config or Path("/etc/btrfs-remote-backup/config.toml")
+    save_config_toml(data, config_path)
+    print(f"\nWrote setup configuration to {config_path}")
+    return 0
 
 
 def cmd_backup(args: argparse.Namespace, config: Config) -> int:
@@ -418,6 +477,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     setup_logging(args.verbose, args.quiet)
+
+    if args.command == "setup":
+        return cmd_setup(args)
+
     try:
         config = load(args)
         return COMMANDS[args.command](args, config)
