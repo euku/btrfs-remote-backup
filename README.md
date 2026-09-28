@@ -143,41 +143,24 @@ sudo btrfs-remote-backup backup --full
 
 ## Remote setup
 
-Setting up a dedicated remote user and target directory on the backup server:
+To prepare a remote backup server, run the automated setup wizard on the target machine:
 
-1. **Create a dedicated user** on the backup host (e.g. `backup`):
-   ```bash
-   sudo useradd -r -m -s /bin/bash backup
-   ```
+```bash
+curl -sSL https://raw.githubusercontent.com/euku/btrfs-remote-backup/main/remote/setup-remote.sh | sudo bash
+```
 
-2. **Create the target backup directory** on a Btrfs volume:
-   ```bash
-   sudo mkdir -p /mnt/backup-disk/btrfs-send-laptop
-   sudo chown -R backup:backup /mnt/backup-disk/btrfs-send-laptop
-   ```
+Or run `remote/setup-remote.sh` if you have cloned the repository locally:
 
-3. **Install the allow-listed helper script** on the backup host:
-   ```bash
-   sudo install -m755 remote/btrfs-remote-backup-helper /usr/local/sbin/
-   sudo sed -i 's|^BACKUP_ROOT=.*|BACKUP_ROOT="/mnt/backup-disk/btrfs-send-laptop"|' \
-       /usr/local/sbin/btrfs-remote-backup-helper
-   ```
+```bash
+sudo ./remote/setup-remote.sh
+```
 
-4. **Grant NOPASSWD sudo** for the helper script:
-   ```bash
-   echo "backup ALL=(root) NOPASSWD: /usr/local/sbin/btrfs-remote-backup-helper" | sudo tee /etc/sudoers.d/btrfs-remote-backup
-   ```
-
-5. **Configure SSH key restriction** in `~backup/.ssh/authorized_keys`:
-   ```bash
-   sudo mkdir -p /home/backup/.ssh
-   sudo chmod 700 /home/backup/.ssh
-   echo 'command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...' | sudo tee /home/backup/.ssh/authorized_keys
-   sudo chmod 600 /home/backup/.ssh/authorized_keys
-   sudo chown -R backup:backup /home/backup/.ssh
-   ```
-
-And set `helper = "/usr/local/sbin/btrfs-remote-backup-helper"` under `[destination]` in your `/etc/btrfs-remote-backup/config.toml`. The key can then only run a fixed verb set on paths under `BACKUP_ROOT` — no shell, even if the laptop is compromised. The helper parses `SSH_ORIGINAL_COMMAND` itself rather than with `eval`, and rejects shell metacharacters; `tests/unit-tests/test_remote_helper.py` covers those cases.
+This interactive setup script automatically:
+1. Verifies that `btrfs-progs` is installed on the backup host.
+2. Creates a dedicated system user (default `backup`) and target backup directory on a Btrfs volume.
+3. Downloads and installs the allow-listed `btrfs-remote-backup-helper` script to `/usr/local/sbin/`.
+4. Configures a `/etc/sudoers.d/btrfs-remote-backup` entry allowing the backup user to run the helper script.
+5. Configures `authorized_keys` with command restriction (`command="/usr/local/sbin/btrfs-remote-backup-helper",no-pty...`) for security.
 
 ## Design notes
 
