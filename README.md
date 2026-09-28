@@ -16,10 +16,11 @@ It consists of three parts:
 
 Restoring is a first-class operation: browse any snapshot as a file tree and pull
 back individual files, restore a whole subvolume, or rebuild a machine from a
-live ISO.
+live ISO (see [`docs/bare-metal-restore.md`](docs/bare-metal-restore.md)).
 
-Not yet implemented: a first-run setup wizard, translations, and prebuilt
-distribution packages. See [`DESIGN.md`](DESIGN.md) for the roadmap.
+Includes a first-run setup wizard (`btrfs-remote-backup setup`), KDE Dolphin
+context menu integration ("Restore previous versions…"), Plasma applet variant,
+and i18n support. See [`DESIGN.md`](DESIGN.md) for architecture details.
 
 ## Installation
 
@@ -46,6 +47,15 @@ pip install -e '.[dev]'    # development, with pytest and ruff
 
 ## Configuration
 
+Run the setup wizard interactively:
+
+```bash
+btrfs-remote-backup setup         # CLI mode
+btrfs-remote-backup setup --gui   # GUI mode
+```
+
+Or copy and edit the configuration file manually:
+
 ```bash
 sudo mkdir -p /etc/btrfs-remote-backup
 sudo cp data/config/config.example.toml /etc/btrfs-remote-backup/config.toml
@@ -59,6 +69,7 @@ go). See `DESIGN.md` §5 for the full schema.
 ## Usage
 
 ```bash
+btrfs-remote-backup setup                 # first-run onboarding wizard
 btrfs-remote-backup check                 # validate config, test the destination
 btrfs-remote-backup config                # show the effective configuration
 sudo btrfs-remote-backup backup           # back up all enabled sources
@@ -86,7 +97,7 @@ sudo btrfs-remote-backup bootstrap /mnt/new-root      # bare metal, from a live 
 
 By default `restore` copies into `~/Restored <snapshot>/` rather than
 overwriting the originals; pass `--target` to choose a location or `--overwrite`
-to restore in place. Most people will use the GUI browser instead.
+to restore in place. Most people will use the GUI browser or Dolphin service menu instead.
 
 ### Scheduling
 
@@ -116,7 +127,7 @@ settings requires admin. Adjust
 `/usr/share/polkit-1/actions/org.btrfs.remotebackup.policy` to taste.
 
 The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
-Restore, History, Settings and Pause, and warns when the last successful backup
+Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
 is more than two days old.
 
 ### The first backup
@@ -132,28 +143,24 @@ sudo btrfs-remote-backup backup --full
 
 ## Remote setup
 
-The destination must be a Btrfs filesystem, and the SSH user needs to run
-`btrfs` as root. Either allow `sudo -n btrfs` for that user, or — strongly
-recommended — install the allow-listed helper:
+To prepare a remote backup server, run the automated setup wizard on the target machine:
 
 ```bash
-# on the backup host
-sudo install -m755 remote/btrfs-remote-backup-helper /usr/local/sbin/
-sudo sed -i 's|^BACKUP_ROOT=.*|BACKUP_ROOT="/mnt/backup-disk/btrfs-send-laptop"|' \
-    /usr/local/sbin/btrfs-remote-backup-helper
+curl -sSL https://raw.githubusercontent.com/euku/btrfs-remote-backup/main/remote/setup-remote.sh | sudo bash
 ```
 
-Then lock the backup key to it in `~/.ssh/authorized_keys`:
+Or run `remote/setup-remote.sh` if you have cloned the repository locally:
 
-```
-command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...
+```bash
+sudo ./remote/setup-remote.sh
 ```
 
-and set `helper = "/usr/local/sbin/btrfs-remote-backup-helper"` under
-`[destination]`. The key can then only run a fixed verb set on paths under
-`BACKUP_ROOT` — no shell, even if the laptop is compromised. The helper parses
-`SSH_ORIGINAL_COMMAND` itself rather than with `eval`, and rejects shell
-metacharacters; `tests/unit-tests/test_remote_helper.py` covers those cases.
+This interactive setup script automatically:
+1. Verifies that `btrfs-progs` is installed on the backup host.
+2. Creates a dedicated system user (default `backup`) and target backup directory on a Btrfs volume.
+3. Downloads and installs the allow-listed `btrfs-remote-backup-helper` script to `/usr/local/sbin/`.
+4. Configures a `/etc/sudoers.d/btrfs-remote-backup` entry allowing the backup user to run the helper script.
+5. Configures `authorized_keys` with command restriction (`command="/usr/local/sbin/btrfs-remote-backup-helper",no-pty...`) for security.
 
 ## Design notes
 
@@ -204,7 +211,7 @@ sudo gem install --no-document fpm
 ./packaging/build-package.sh all
 ```
 
-The package installs the Python modules, the three entry points, the systemd
+The package installs the Python modules, the entry points, the systemd
 units, the D-Bus and polkit policies, the desktop/autostart files and the
 notification config. Its post-install step creates
 `/etc/btrfs-remote-backup/config.toml` from the example on first install only,
@@ -225,7 +232,7 @@ dependency, because the package name differs across distros. Install
 ## Development
 
 ```bash
-pytest                      # 265 unit tests; no root, btrfs, D-Bus or display
+pytest                      # 275 unit tests; no root, btrfs, D-Bus or display
 pytest tests/unit-tests -k retention
 ruff check .
 ```

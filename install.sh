@@ -23,6 +23,10 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$PREFIX"/share/applications/org.btrfs.RemoteBackup.desktop
     rm -f "$SYSCONFDIR"/xdg/autostart/org.btrfs.RemoteBackup.desktop
     rm -f "$PREFIX"/share/knotifications6/btrfs-remote-backup.notifyrc
+    rm -f "$PREFIX"/share/kservices5/ServiceMenus/btrfs-remote-backup-restore.desktop
+    rm -f "$PREFIX"/share/kio/servicemenus/btrfs-remote-backup-restore.desktop
+    rm -rf "$PREFIX"/share/plasma/plasmoids/org.btrfs.remotebackup
+    rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
     pip uninstall -y btrfs-remote-backup 2>/dev/null || true
     echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
     echo "state in $STATEDIR were kept; remove them manually if desired."
@@ -33,8 +37,17 @@ command -v btrfs >/dev/null || die "btrfs-progs is required"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
     || die "Python 3.11 or newer is required"
 
-echo ">> Installing Python package"
-pip install --break-system-packages . 2>/dev/null || pip install .
+echo ">> Installing Python package (with GUI dependencies)"
+pip install --break-system-packages '.[gui]' 2>/dev/null || pip install '.[gui]'
+
+echo ">> Compiling i18n translations"
+python3 po/compile_mo.py 2>/dev/null || true
+for mo in po/*/LC_MESSAGES/btrfs-remote-backup.mo; do
+    if [[ -f "$mo" ]]; then
+        lang=$(echo "$mo" | cut -d/ -f2)
+        install -Dm644 "$mo" "$PREFIX/share/locale/$lang/LC_MESSAGES/btrfs-remote-backup.mo"
+    fi
+done
 
 echo ">> Installing data files"
 install -Dm644 data/systemd/btrfs-remote-backup-daemon.service \
@@ -53,6 +66,14 @@ install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
     "$SYSCONFDIR/xdg/autostart/org.btrfs.RemoteBackup.desktop"
 install -Dm644 data/notifyrc/btrfs-remote-backup.notifyrc \
     "$PREFIX/share/knotifications6/btrfs-remote-backup.notifyrc"
+install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
+    "$PREFIX/share/kservices5/ServiceMenus/btrfs-remote-backup-restore.desktop"
+install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
+    "$PREFIX/share/kio/servicemenus/btrfs-remote-backup-restore.desktop"
+
+mkdir -p "$PREFIX/share/plasma/plasmoids/org.btrfs.remotebackup"
+cp -r data/plasma/plasmoids/org.btrfs.remotebackup/* \
+    "$PREFIX/share/plasma/plasmoids/org.btrfs.remotebackup/"
 
 install -dm755 "$STATEDIR"
 
@@ -72,7 +93,7 @@ cat <<MSG
 Installed.
 
 Next steps:
-  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml
+  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml (or run btrfs-remote-backup setup)
   2. btrfs-remote-backup check
   3. sudo btrfs-remote-backup backup --full        # first, full transfer
   4. sudo systemctl enable --now btrfs-remote-backup.timer

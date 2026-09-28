@@ -335,21 +335,23 @@ until the wizard completes.
 btrfs-remote-backup/
 ├── src/btrfs_remote_backup/
 │   ├── core/        btrfs.py  remote.py  snapshots.py  retention.py
-│   │                parents.py  transfer.py  runner.py  lock.py
+│   │                parents.py  transfer.py  runner.py  lock.py  setup.py
 │   ├── daemon/      main.py  api.py  dbus_service.py  authz.py
 │   │                manager.py  scheduler.py  notify.py
 │   ├── restore/     service.py  bootstrap.py
-│   ├── gui/         tray.py  presenter.py  client.py
-│   │                restore_browser.py  settings.py  history.py
+│   ├── gui/         tray.py  presenter.py  client.py  wizard.py
+│   │                restore_browser.py  settings.py  history.py  wizard_presenter.py
 │   ├── cli/         main.py            # btrfs-remote-backup: parity with the GUI
-│   ├── config.py    state.py  job.py  errors.py
+│   ├── config.py    state.py  job.py  errors.py  i18n.py
 ├── remote/          btrfs-remote-backup-helper
+├── po/              btrfs-remote-backup.pot  de.po  compile_mo.py
 ├── data/
 │   ├── systemd/     daemon service + oneshot service + timer
 │   ├── dbus/        org.btrfs.RemoteBackup1.conf
 │   ├── polkit/      org.btrfs.remotebackup.policy
-│   ├── applications/ notifyrc/ config/
-├── tests/           unit (retention, parents, config, presenter, api, helper)
+│   ├── applications/ notifyrc/ config/ servicemenus/ plasma/
+├── docs/            bare-metal-restore.md
+├── tests/           unit (retention, parents, config, presenter, api, helper, setup, wizard)
 │                    plus flow tests with faked subprocesses
 ├── install.sh
 └── DESIGN.md  README.md
@@ -369,8 +371,8 @@ create two loopback Btrfs images and run a real send/receive over `ssh localhost
 | **M1 — Service** | Daemon, D-Bus API, systemd units + timer, polkit, remote helper, hardened unit, notifications. | ✅ done |
 | **M2 — Tray** | KStatusNotifierItem, status/progress, Back Up Now / Cancel, Settings window. | ✅ done |
 | **M3 — Restore** | Snapshot browser, file-level restore, whole-subvolume restore. | ✅ done |
-| **M4 — Onboarding** | Wizard, SSH key provisioning, remote helper auto-install, presets. | todo |
-| **M5 — Polish** | i18n, Dolphin service menu, distro packages, bare-metal docs, Plasma applet variant. | todo |
+| **M4 — Onboarding** | Wizard, SSH key provisioning, remote helper auto-install, presets. | ✅ done |
+| **M5 — Polish** | i18n, Dolphin service menu, distro packages, bare-metal docs, Plasma applet variant. | ✅ done |
 
 ### Deviations from this design, as built
 

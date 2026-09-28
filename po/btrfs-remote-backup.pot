@@ -1,0 +1,45 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the btrfs-remote-backup package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: btrfs-remote-backup 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-09-05 12:00+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Back Up Now"
+msgstr ""
+
+msgid "Cancel Backup"
+msgstr ""
+
+msgid "Restore Files…"
+msgstr ""
+
+msgid "Snapshot History…"
+msgstr ""
+
+msgid "Setup Wizard…"
+msgstr ""
+
+msgid "Settings…"
+msgstr ""
+
+msgid "Resume Automatic Backups"
+msgstr ""
+
+msgid "Pause Automatic Backups"
+msgstr ""
+
+msgid "Quit"
+msgstr ""

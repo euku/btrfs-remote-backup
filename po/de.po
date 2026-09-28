@@ -1,0 +1,43 @@
+# German translations for btrfs-remote-backup package.
+# Copyright (C) 2026 btrfs-remote-backup authors
+# This file is distributed under the same license as the btrfs-remote-backup package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: btrfs-remote-backup 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-09-05 12:00+0000\n"
+"PO-Revision-Date: 2026-09-05 12:00+0000\n"
+"Last-Translator: German <de@li.org>\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Back Up Now"
+msgstr "Jetzt sichern"
+
+msgid "Cancel Backup"
+msgstr "Sicherung abbrechen"
+
+msgid "Restore Files…"
+msgstr "Dateien wiederherstellen…"
+
+msgid "Snapshot History…"
+msgstr "Snapshot-Verlauf…"
+
+msgid "Setup Wizard…"
+msgstr "Einrichtungsassistent…"
+
+msgid "Settings…"
+msgstr "Einstellungen…"
+
+msgid "Resume Automatic Backups"
+msgstr "Automatische Sicherungen fortsetzen"
+
+msgid "Pause Automatic Backups"
+msgstr "Automatische Sicherungen pausieren"
+
+msgid "Quit"
+msgstr "Beenden"
