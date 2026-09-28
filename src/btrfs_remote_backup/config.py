@@ -195,7 +195,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         raise ConfigError("config root must be a table")
 
     sources: list[Source] = []
-    raw_sources = data.get("source", [])
+    raw_sources = data.get("source") or data.get("sources", [])
     if isinstance(raw_sources, dict):  # tolerate a single [source] table
         raw_sources = [raw_sources]
     for entry in raw_sources:
