@@ -143,28 +143,41 @@ sudo btrfs-remote-backup backup --full
 
 ## Remote setup
 
-The destination must be a Btrfs filesystem, and the SSH user needs to run
-`btrfs` as root. Either allow `sudo -n btrfs` for that user, or — strongly
-recommended — install the allow-listed helper:
+Setting up a dedicated remote user and target directory on the backup server:
 
-```bash
-# on the backup host
-sudo install -m755 remote/btrfs-remote-backup-helper /usr/local/sbin/
-sudo sed -i 's|^BACKUP_ROOT=.*|BACKUP_ROOT="/mnt/backup-disk/btrfs-send-laptop"|' \
-    /usr/local/sbin/btrfs-remote-backup-helper
-```
+1. **Create a dedicated user** on the backup host (e.g. `backup`):
+   ```bash
+   sudo useradd -r -m -s /bin/bash backup
+   ```
 
-Then lock the backup key to it in `~/.ssh/authorized_keys`:
+2. **Create the target backup directory** on a Btrfs volume:
+   ```bash
+   sudo mkdir -p /mnt/backup-disk/btrfs-send-laptop
+   sudo chown -R backup:backup /mnt/backup-disk/btrfs-send-laptop
+   ```
 
-```
-command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...
-```
+3. **Install the allow-listed helper script** on the backup host:
+   ```bash
+   sudo install -m755 remote/btrfs-remote-backup-helper /usr/local/sbin/
+   sudo sed -i 's|^BACKUP_ROOT=.*|BACKUP_ROOT="/mnt/backup-disk/btrfs-send-laptop"|' \
+       /usr/local/sbin/btrfs-remote-backup-helper
+   ```
 
-and set `helper = "/usr/local/sbin/btrfs-remote-backup-helper"` under
-`[destination]`. The key can then only run a fixed verb set on paths under
-`BACKUP_ROOT` — no shell, even if the laptop is compromised. The helper parses
-`SSH_ORIGINAL_COMMAND` itself rather than with `eval`, and rejects shell
-metacharacters; `tests/unit-tests/test_remote_helper.py` covers those cases.
+4. **Grant NOPASSWD sudo** for the helper script:
+   ```bash
+   echo "backup ALL=(root) NOPASSWD: /usr/local/sbin/btrfs-remote-backup-helper" | sudo tee /etc/sudoers.d/btrfs-remote-backup
+   ```
+
+5. **Configure SSH key restriction** in `~backup/.ssh/authorized_keys`:
+   ```bash
+   sudo mkdir -p /home/backup/.ssh
+   sudo chmod 700 /home/backup/.ssh
+   echo 'command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...' | sudo tee /home/backup/.ssh/authorized_keys
+   sudo chmod 600 /home/backup/.ssh/authorized_keys
+   sudo chown -R backup:backup /home/backup/.ssh
+   ```
+
+And set `helper = "/usr/local/sbin/btrfs-remote-backup-helper"` under `[destination]` in your `/etc/btrfs-remote-backup/config.toml`. The key can then only run a fixed verb set on paths under `BACKUP_ROOT` — no shell, even if the laptop is compromised. The helper parses `SSH_ORIGINAL_COMMAND` itself rather than with `eval`, and rejects shell metacharacters; `tests/unit-tests/test_remote_helper.py` covers those cases.
 
 ## Design notes
 
@@ -236,7 +249,7 @@ dependency, because the package name differs across distros. Install
 ## Development
 
 ```bash
-pytest                      # 276 unit tests; no root, btrfs, D-Bus or display
+pytest                      # 275 unit tests; no root, btrfs, D-Bus or display
 pytest tests/unit-tests -k retention
 ruff check .
 ```
