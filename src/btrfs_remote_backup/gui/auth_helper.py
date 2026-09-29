@@ -1,54 +1,406 @@
-"""Privileged file execution helper with caching."""
+"""Privileged file writes with a 5-minute authorization cache.
+
+A privileged change is authorized once with ``pkexec``.  Instead of exiting
+after a single write, the authorized process stays alive as a narrowly
+scoped helper that can only perform atomic file writes, holding the root
+privilege for ``AUTH_CACHE_SECONDS`` (5 minutes).  Further changes inside
+that window are served by the already-running helper, so the user is not
+prompted again until the window closes.
+
+Security properties:
+
+* The helper never exposes a shell or an arbitrary command interface: it
+  understands a single length-limited ``write`` request whose path and
+  content are base64-encoded, so request data can never be interpreted as
+  commands or options.
+* The helper enforces the 5-minute deadline itself, independently of the
+  client, and exits when it expires, when its stdin closes (GUI gone or
+  crashed) or when it sees input that does not follow the protocol.
+* Paths must be absolute; writes are atomic (temp file + ``os.replace``)
+  and never follow a symlink at the target path.  Existing file modes are
+  preserved.
+* ``pkexec`` is invoked with absolute paths only, the helper runs with
+  ``cwd=/`` and ``python -P`` so it never imports modules from an
+  untrusted working directory, and the module is loaded from the package
+  location of the process that requested authorization.
+"""
 
 from __future__ import annotations
 
+import atexit
+import base64
+import binascii
+import contextlib
 import logging
+import os
+import select
+import shutil
+import stat
 import subprocess
+import sys
+import tempfile
+import threading
 import time
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-_LAST_AUTH_TIME: float = 0.0
 AUTH_CACHE_SECONDS: float = 300.0  # 5 minutes
+MAX_CONTENT_BYTES: int = 1_048_576  # largest payload accepted per request (1 MiB)
+MAX_PATH_BYTES: int = 4096
+
+_REQUEST_VERB = "write"
+
+_LAST_AUTH_TIME: float = 0.0
+_HELPER: subprocess.Popen[str] | None = None
+_LOCK = threading.Lock()
+
+
+class _TransportError(Exception):
+    """The privileged helper is gone or failed to answer."""
+
+
+# ---- client side --------------------------------------------------------
 
 
 def is_auth_valid(now: float | None = None) -> bool:
-    """True if elevated privileges were granted within the last 5 minutes."""
-    now = now or time.time()
-    return (now - _LAST_AUTH_TIME) < AUTH_CACHE_SECONDS
+    """True while elevated privileges are cached.
+
+    That means authorization was granted less than ``AUTH_CACHE_SECONDS``
+    ago *and* the helper process still holding the root privileges is
+    alive.
+    """
+    if _LAST_AUTH_TIME <= 0.0:
+        return False
+    now = time.time() if now is None else now
+    if (now - _LAST_AUTH_TIME) >= AUTH_CACHE_SECONDS:
+        return False
+    return _HELPER is not None and _HELPER.poll() is None
 
 
 def write_file_privileged(path_str: str, content: str) -> None:
-    """Write content to path_str using pkexec or sudo tee.
+    """Write ``content`` to ``path_str``, prompting for admin rights at most
+    once per ``AUTH_CACHE_SECONDS`` window.
 
-    Refreshes authorization cache on success for 5 minutes.
+    A direct (non-elevated) write is attempted first; when root is actually
+    required the cached authorization is reused, and only when nothing is
+    cached does ``pkexec`` prompt the user.  A successful prompt keeps the
+    privileges alive for 5 minutes via a long-lived helper process.
     """
-    global _LAST_AUTH_TIME  # noqa: PLW0603
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
-    # Check if we can write without elevation (e.g. running as root)
-    try:
-        from pathlib import Path
+    request = _encode_request(path_str, content)
 
-        p = Path(path_str)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(content, encoding="utf-8")
-        import os
-
-        os.replace(tmp, p)
-        _LAST_AUTH_TIME = time.time()
+    if _direct_write(path_str, content):
         return
-    except PermissionError:
-        pass
 
-    cmd = ["pkexec", "tee", path_str]
-    res = subprocess.run(
-        cmd, input=content, text=True, capture_output=True, check=False
-    )
-    if res.returncode != 0:
-        err_msg = res.stderr.strip() or "Authorization failed"
+    with _LOCK:
+        helper = _HELPER
+        if is_auth_valid() and helper is not None:
+            try:
+                _request_write(helper, request, path_str)
+                return
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+
+        _stop_helper()  # drop any stale state before re-authorizing
+        helper = _spawn_helper()  # one pkexec prompt
+        _HELPER = helper
+        try:
+            _request_write(helper, request, path_str)
+        except _TransportError as exc:
+            _stop_helper()
+            raise PermissionError(
+                f"Could not write {path_str} with administrator privileges: {exc}"
+            ) from exc
+        except PermissionError:
+            # Authorization did succeed; the helper refused the request
+            # itself, so keep the cached privileges for the next attempt.
+            _LAST_AUTH_TIME = time.time()
+            raise
+        _LAST_AUTH_TIME = time.time()
+        log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+
+
+def _encode_request(path_str: str, content: str) -> str:
+    """Frame one write request as a single protocol line."""
+    data = content.encode("utf-8")
+    if len(data) > MAX_CONTENT_BYTES:
+        raise ValueError(
+            f"content too large: {len(data)} bytes exceeds {MAX_CONTENT_BYTES}"
+        )
+    path_bytes = path_str.encode("utf-8")
+    if len(path_bytes) > MAX_PATH_BYTES:
+        raise ValueError(f"path too long: {len(path_bytes)} bytes")
+    path_token = base64.b64encode(path_bytes).decode("ascii")
+    body = base64.b64encode(data).decode("ascii")
+    return f"{_REQUEST_VERB} {path_token} {body}\n"
+
+
+def _direct_write(path_str: str, content: str) -> bool:
+    """Write without elevation when permissions allow it; False if root is
+    required."""
+    try:
+        _atomic_write(path_str, content.encode("utf-8"))
+        return True
+    except PermissionError:
+        return False
+
+
+def _worker_command() -> list[str]:
+    """Build the ``pkexec`` command that starts the privileged helper."""
+    pkexec = shutil.which("pkexec")
+    if not pkexec:
         raise PermissionError(
-            f"Could not write {path_str} with administrator privileges: {err_msg}"
+            "pkexec not found; Polkit is required for administrator privileges"
+        )
+    env_bin = shutil.which("env") or "/usr/bin/env"
+    python = sys.executable or shutil.which("python3") or "/usr/bin/python3"
+    package_root = Path(__file__).resolve().parents[2]
+    return [
+        pkexec,
+        env_bin,
+        f"PYTHONPATH={package_root}",  # load *this* package, not whatever is on disk
+        python,
+        "-P",  # never prepend the (untrusted) working directory to sys.path
+        "-m",
+        "btrfs_remote_backup.gui.auth_helper",
+        "--worker",
+    ]
+
+
+def _spawn_helper() -> subprocess.Popen[str]:
+    """Prompt once via pkexec and start the long-lived helper process."""
+    cmd = _worker_command()
+    log.debug("requesting privileged helper: %s", cmd)
+    try:
+        return subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=os.sep,  # never import the helper from an untrusted cwd
+        )
+    except FileNotFoundError as exc:
+        raise PermissionError(
+            f"Cannot launch the privileged helper: {exc}"
+        ) from exc
+
+
+def _request_write(helper: subprocess.Popen[str], request: str, path_str: str) -> None:
+    """Send one write request to the helper and validate its response."""
+    if helper.stdin is None or helper.stdout is None:
+        raise _TransportError("helper has no pipes")
+    try:
+        helper.stdin.write(request)
+        helper.stdin.flush()
+    except (BrokenPipeError, ValueError, OSError) as exc:
+        raise _TransportError(f"privileged helper is gone ({exc})") from exc
+    line = helper.stdout.readline()
+    if not line:
+        raise _TransportError(_helper_error(helper))
+    status, _, message = line.rstrip("\n").partition(" ")
+    if status != "ok":
+        raise PermissionError(
+            f"Could not write {path_str} with administrator privileges: "
+            f"{message or 'authorization failed'}"
         )
 
-    _LAST_AUTH_TIME = time.time()
+
+def _helper_error(helper: subprocess.Popen[str]) -> str:
+    """Best-effort diagnostics from a helper that exited without answering."""
+    try:
+        helper.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            helper.kill()
+    detail = ""
+    if helper.stderr is not None:
+        with contextlib.suppress(OSError, ValueError):
+            detail = helper.stderr.read().strip()
+    return detail or "administrator authorization failed or helper exited unexpectedly"
+
+
+def _stop_helper() -> None:
+    """Terminate the privileged helper and forget cached authorization."""
+    global _HELPER, _LAST_AUTH_TIME  # noqa: PLW0603
+    helper, _HELPER = _HELPER, None
+    _LAST_AUTH_TIME = 0.0
+    if helper is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        if helper.stdin is not None:
+            helper.stdin.close()  # EOF lets the helper exit on its own
+    if helper.poll() is None:
+        with contextlib.suppress(OSError):
+            helper.terminate()
+        try:
+            helper.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                helper.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                helper.wait(timeout=2)
+    for stream in (helper.stdin, helper.stdout, helper.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+
+atexit.register(_stop_helper)
+
+
+# ---- privileged worker side ---------------------------------------------
+
+
+def _atomic_write(path_str: str, data: bytes) -> None:
+    """Atomically replace ``path_str`` with ``data``.
+
+    The replacement happens via a temporary file in the same directory and
+    ``os.replace``: readers never observe partial content, and a symlink at
+    the target path is replaced rather than followed.  Existing file modes
+    are preserved.
+    """
+    directory = os.path.dirname(path_str) or os.curdir
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".btrfs-remote-backup-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, _target_mode(path_str))
+        os.replace(tmp_path, path_str)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
+def _target_mode(path_str: str) -> int:
+    """Keep the mode of an existing regular file; 0644 for new files."""
+    try:
+        st = os.stat(path_str, follow_symlinks=False)
+    except OSError:
+        return 0o644
+    if stat.S_ISREG(st.st_mode):
+        return stat.S_IMODE(st.st_mode)
+    return 0o644
+
+
+def _worker_main(argv: list[str] | None = None) -> int:
+    """Entry point for the pkexec-spawned privileged helper."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv != ["--worker"]:
+        sys.stderr.write("usage: btrfs_remote_backup.gui.auth_helper --worker\n")
+        return 2
+    if os.geteuid() != 0:
+        sys.stderr.write("auth helper refused: not running as root\n")
+        return 1
+    try:
+        stdin_fd = sys.stdin.fileno()
+        stdout_fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        sys.stderr.write("auth helper: stdio file descriptors unavailable\n")
+        return 1
+    deadline = time.time() + AUTH_CACHE_SECONDS
+    return _serve(stdin_fd, stdout_fd, deadline)
+
+
+def _serve(stdin_fd: int, stdout_fd: int, deadline: float) -> int:
+    """Serve write requests from ``stdin_fd`` until the deadline passes, the
+    client disconnects or a protocol violation occurs.  Returns the exit
+    code for the worker."""
+    buffer = b""
+    max_line = _max_line_bytes()
+    while True:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return 0
+        try:
+            readable, _, _ = select.select([stdin_fd], [], [], remaining)
+        except InterruptedError:
+            continue
+        except OSError:
+            return 1
+        if not readable:
+            return 0  # the 5-minute authorization window has passed
+        try:
+            chunk = os.read(stdin_fd, 65536)
+        except OSError:
+            return 1
+        if not chunk:
+            return 0  # client is gone; stop holding root privileges
+        buffer += chunk
+        if b"\n" not in buffer and len(buffer) > max_line:
+            _respond(stdout_fd, "err request too large")
+            return 1
+        while b"\n" in buffer:
+            raw, buffer = buffer.split(b"\n", 1)
+            if len(raw) > max_line:
+                _respond(stdout_fd, "err request too large")
+                return 1
+            if not _handle_request(raw, stdout_fd):
+                return 1
+            if time.time() >= deadline:
+                return 0  # never accept a request past the deadline
+
+
+def _handle_request(raw: bytes, stdout_fd: int) -> bool:
+    """Handle one request line; False means protocol violation (exit)."""
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        _respond(stdout_fd, "err protocol: request is not ASCII")
+        return False
+    parts = text.split(" ")
+    if len(parts) != 3 or parts[0] != _REQUEST_VERB:
+        _respond(stdout_fd, "err protocol: unsupported request")
+        return False
+    try:
+        path_str = base64.b64decode(parts[1], validate=True).decode("utf-8")
+        data = base64.b64decode(parts[2], validate=True)
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        _respond(stdout_fd, "err protocol: invalid encoding")
+        return False
+    if (
+        not os.path.isabs(path_str)
+        or "\0" in path_str
+        or len(path_str.encode("utf-8")) > MAX_PATH_BYTES
+    ):
+        _respond(stdout_fd, "err invalid path")
+        return True
+    if len(data) > MAX_CONTENT_BYTES:
+        _respond(stdout_fd, "err content too large")
+        return True
+    try:
+        _atomic_write(path_str, data)
+    except OSError as exc:
+        _respond(stdout_fd, f"err write failed: {exc}")
+        return True
+    _respond(stdout_fd, "ok")
+    return True
+
+
+def _max_line_bytes() -> int:
+    """Upper bound for one protocol line, derived from the payload caps."""
+    return 2 * (MAX_CONTENT_BYTES + MAX_PATH_BYTES) + 64
+
+
+def _respond(stdout_fd: int, message: str) -> None:
+    """Write one response line without ever blocking forever."""
+    data = (message + "\n").encode("utf-8", "replace")
+    while data:
+        try:
+            written = os.write(stdout_fd, data)
+        except OSError:
+            return  # client is gone
+        data = data[written:]
+
+
+if __name__ == "__main__":
+    sys.exit(_worker_main())
