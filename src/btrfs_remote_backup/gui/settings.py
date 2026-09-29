@@ -496,7 +496,11 @@ class SettingsWindow:  # pragma: no cover - requires a display
             row = self.sources_table.rowCount()
             self.sources_table.insertRow(row)
             self.sources_table.setItem(row, 0, QTableWidgetItem(src.name))
-            self.sources_table.setItem(row, 1, QTableWidgetItem(str(src.subvolume)))
+            path_item = QTableWidgetItem(str(src.subvolume))
+            from PyQt6.QtCore import Qt
+
+            path_item.setFlags(path_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.sources_table.setItem(row, 1, path_item)
             chk = QCheckBox()
             chk.setChecked(src.enabled)
             self.sources_table.setCellWidget(row, 2, chk)
