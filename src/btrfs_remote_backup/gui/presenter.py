@@ -115,6 +115,16 @@ def build_view(status: dict[str, str], now: datetime | None = None) -> TrayView:
 
     if state == "error":
         first = last_error.splitlines()[0] if last_error else "Unknown error"
+        ever_ran = last_success is not None or status.get("ever_ran") == "true"
+        if not ever_ran:
+            # A failed setup or a first run that never completed is not a
+            # "failed backup" -- nothing has actually run yet.
+            return TrayView(
+                icon=ICON_WARNING,
+                status=SNI_NEEDS_ATTENTION,
+                title="Backup has never run",
+                tooltip=f"Backup has never run: {first}",
+            )
         return TrayView(
             icon=ICON_ERROR,
             status=SNI_NEEDS_ATTENTION,

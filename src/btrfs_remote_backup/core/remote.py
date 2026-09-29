@@ -56,12 +56,33 @@ class DestinationBackend(ABC):
 
     # ---- shared, backend-independent operations -------------------------
 
-    def check_reachable(self) -> None:
+    def validate_setup(self) -> list[str]:
+        """Validate the locally checkable destination parameters.
+
+        Returns non-fatal warnings; raises :class:`RemoteError` describing
+        *all* problems when the configuration cannot possibly work.  Backends
+        override this -- the base class has nothing local to check.
+        """
+        return []
+
+    def test_command_line(self) -> str:
+        """The shell command equivalent to the connection check.
+
+        Shown to the user so the connection can be verified externally.
+        """
+        return "true"
+
+    def check_reachable(self) -> list[str]:
+        """Validate setup and reachability; returns non-fatal warnings."""
+        warnings = self.validate_setup()
+        for warning in warnings:
+            log.warning("destination: %s", warning)
         result = self.exec(["true"], check=False, mutating=False)
         if not result.ok:
             raise RemoteError(
                 f"destination not reachable: {self.describe()}\n{result.stderr.strip()}"
             )
+        return warnings
 
     def describe(self) -> str:
         if self.config.is_remote:
@@ -188,6 +209,21 @@ class LocalDestination(DestinationBackend):
     def receive_argv(self, target: Path) -> list[str]:
         return ["btrfs", "receive", str(target)]
 
+    def validate_setup(self) -> list[str]:
+        path = self.config.path
+        if not path.exists():
+            raise RemoteError(
+                "destination configuration is invalid:\n"
+                f"- Destination Path does not exist: {path}\n"
+                "  Is the target filesystem mounted?"
+            )
+        if not path.is_dir():
+            raise RemoteError(
+                "destination configuration is invalid:\n"
+                f"- Destination Path is not a directory: {path}"
+            )
+        return []
+
 
 class SshDestination(DestinationBackend):
     """A remote Btrfs destination reached over SSH."""
@@ -212,12 +248,19 @@ class SshDestination(DestinationBackend):
     def _wrap(self, argv: list[str]) -> list[str]:
         """Wrap a remote argv for execution on the destination host.
 
-        When a helper is configured the remote key is expected to be locked to
-        it, and we pass the verb through; otherwise we fall back to ``sudo`` in
-        front of privileged btrfs commands, matching the script's behaviour.
+        When a helper is configured the backup key is expected to be locked to
+        it (``command="…/btrfs-remote-backup-helper"`` in ``authorized_keys``,
+        exactly as ``remote/setup-remote.sh`` provisions it).  sshd then runs
+        the helper itself and hands it our command line via
+        ``SSH_ORIGINAL_COMMAND`` -- so the command we send must be the bare
+        verb set the helper understands.  Prepending the helper path here
+        would make the helper reject its own path as an unsupported verb.
+
+        Without a helper we fall back to ``sudo`` in front of privileged
+        btrfs commands, matching the script's behaviour.
         """
         if self.config.helper:
-            return [self.config.helper, *argv]
+            return argv
         if argv and argv[0] in ("btrfs", "mkdir", "rm"):
             return ["sudo", "-n", *argv]
         return argv
@@ -233,6 +276,55 @@ class SshDestination(DestinationBackend):
     def receive_argv(self, target: Path) -> list[str]:
         remote = shlex.join(self._wrap(["btrfs", "receive", str(target)]))
         return [*self.ssh_base(), remote]
+
+    def test_command_line(self) -> str:
+        remote = shlex.join(self._wrap(["true"]))
+        return shlex.join([*self.ssh_base(), remote])
+
+    def validate_setup(self) -> list[str]:
+        """Validate every locally checkable parameter of the destination.
+
+        Raises :class:`RemoteError` listing all problems at once, so the user
+        fixes them in one pass instead of discovering them one by one.  The
+        remote path and helper location cannot be checked from here -- that
+        is what the reachability check is for.
+        """
+        cfg = self.config
+        problems: list[str] = []
+        warnings: list[str] = []
+
+        if not cfg.host:
+            problems.append("Remote Host is not set")
+        if not 0 < cfg.port < 65536:
+            problems.append(f"SSH Port is invalid: {cfg.port}")
+        if not cfg.user and not cfg.key:
+            problems.append(
+                "SSH User and SSH Key Path are both empty -- the connection "
+                "would silently fall back to the local username and default "
+                "identities, which cannot be the intended backup account"
+            )
+        if cfg.key is not None:
+            key = cfg.key.expanduser()
+            if not key.exists():
+                problems.append(f"SSH Key Path does not exist: {key}")
+            elif not key.is_file():
+                problems.append(f"SSH Key Path is not a file: {key}")
+            elif not key.with_name(key.name + ".pub").exists():
+                warnings.append(
+                    f"public key {key}.pub not found -- it is needed to set "
+                    "up the remote authorized_keys entry"
+                )
+        if cfg.helper and not Path(cfg.helper).is_absolute():
+            problems.append(
+                f"Remote Helper Path must be an absolute path: {cfg.helper}"
+            )
+
+        if problems:
+            raise RemoteError(
+                "destination configuration is invalid:\n"
+                + "\n".join(f"- {problem}" for problem in problems)
+            )
+        return warnings
 
 
 def make_destination(config: Destination, runner: Runner) -> DestinationBackend:

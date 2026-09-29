@@ -236,3 +236,33 @@ def test_status_as_dict_is_all_strings(manager):
     data = manager.status.as_dict()
     assert all(isinstance(v, str) for v in data.values())
     assert data["state"] == "idle"
+
+
+# ---- ever_ran: distinguishing "never ran" from "failed" --------------------
+
+
+def test_ever_ran_false_on_fresh_install(manager):
+    assert manager.status.ever_ran is False
+    assert manager.status.as_dict()["ever_ran"] == "false"
+
+
+def test_ever_ran_loaded_from_existing_history(config):
+    from btrfs_remote_backup.state import StateStore
+
+    with StateStore(config.state_path) as state:
+        run_id = state.start_run("home", NOW)
+        state.finish_run(run_id, status="failed", finished=NOW, message="boom")
+
+    manager = JobManager(config, clock=lambda: NOW)
+    assert manager.status.ever_ran is True
+    assert manager.status.as_dict()["ever_ran"] == "true"
+
+
+def test_ever_ran_set_after_a_run(manager, monkeypatch):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.manager.BackupJob.run",
+        lambda self: JobResult(source=self.source.name, status="success"),
+    )
+    results = manager.run_sync(["home"])
+    assert results  # a run happened (ok or failed, doesn't matter)
+    assert manager.status.ever_ran is True

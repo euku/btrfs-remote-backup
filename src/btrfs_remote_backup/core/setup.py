@@ -103,39 +103,71 @@ def detect_subvolumes(runner: Runner | None = None) -> tuple[list[dict[str, obje
                     }
                 )
 
-    # Detect callouts / warnings
+    # Detect callouts / warnings, scoped to the detected subvolumes.
     warnings: list[str] = []
-    if Path("/var/lib/docker").exists():
+    for source in sources:
+        for warning in check_subvolume_warnings(Path(str(source["subvolume"]))):
+            if warning not in warnings:
+                warnings.append(warning)
+
+    return sources, warnings
+
+
+def check_subvolume_warnings(
+    subvolume: Path, swaps_path: Path = Path("/proc/swaps")
+) -> list[str]:
+    """Run the setup warning checks against one subvolume.
+
+    These are the same callouts the CLI ``setup`` wizard prints, but scoped to
+    the given subvolume so they make sense for any source path: Docker/libvirt
+    storage that would inflate every snapshot, and active swapfiles that need
+    special NOCOW handling on Btrfs.
+    """
+    if not subvolume.exists():
+        return [f"Path does not exist: {subvolume}"]
+
+    warnings: list[str] = []
+    if (subvolume / "var/lib/docker").exists():
         warnings.append(
             "/var/lib/docker detected. Consider excluding Docker storage to save space."
         )
-    if Path("/var/lib/libvirt").exists():
+    if (subvolume / "var/lib/libvirt").exists():
         warnings.append(
             "/var/lib/libvirt detected. VM disk images may cause large incremental snapshots."
         )
-    if Path("/swapfile").exists() or _has_active_swapfile():
-        warnings.append(
-            "Active swapfile detected on root subvolume. "
-            "Swapfiles on Btrfs subvolumes require special NOCOW setup."
-        )
+    for swapfile in active_swapfiles(swaps_path):
+        try:
+            inside = swapfile.is_relative_to(subvolume)
+        except ValueError:  # pragma: no cover - different drives on Windows
+            inside = False
+        if inside:
+            warnings.append(
+                f"Active swapfile detected on this subvolume ({swapfile}). "
+                "Swapfiles on Btrfs subvolumes require special NOCOW setup."
+            )
+            break
+    return warnings
 
-    return sources, warnings
+
+def active_swapfiles(swaps_path: Path = Path("/proc/swaps")) -> list[Path]:
+    """Currently active swap *files* (partitions are ignored)."""
+    if not swaps_path.exists():
+        return []
+    try:
+        lines = swaps_path.read_text().splitlines()[1:]
+    except OSError:  # pragma: no cover
+        return []
+    swapfiles: list[Path] = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "file":
+            swapfiles.append(Path(parts[0]))
+    return swapfiles
 
 
 def _check_is_btrfs(path: Path, runner: Runner) -> bool:
     res = runner.run(["stat", "-f", "-c", "%T", str(path)], check=False)
     return res.ok and "btrfs" in res.stdout.lower()
-
-
-def _has_active_swapfile() -> bool:
-    swaps = Path("/proc/swaps")
-    if swaps.exists():
-        try:
-            lines = swaps.read_text().splitlines()
-            return len(lines) > 1
-        except OSError:  # pragma: no cover
-            pass
-    return False
 
 
 def generate_ssh_key(
@@ -190,11 +222,17 @@ def get_remote_setup_one_liner(
 
 def test_destination_connection(
     destination: Destination, runner: Runner | None = None
-) -> None:
-    """Validate destination reachability."""
+) -> tuple[list[str], str]:
+    """Validate the destination configuration and its reachability.
+
+    Returns ``(warnings, command_line)`` where ``command_line`` is the shell
+    command equivalent to the check, so the user can verify the connection
+    externally.  Raises on any configuration or reachability problem.
+    """
     runner = runner or Runner()
     dest = make_destination(destination, runner)
-    dest.check_reachable()
+    warnings = dest.check_reachable()
+    return warnings, dest.test_command_line()
 
 
 def render_config_toml(data: dict[str, object]) -> str:

@@ -60,10 +60,52 @@ def test_running_with_byte_progress():
 
 
 def test_error_state_needs_attention():
-    view = build_view({"state": "error", "last_error": "transfer aborted\ndetail"}, NOW)
+    view = build_view(
+        {
+            "state": "error",
+            "last_error": "transfer aborted\ndetail",
+            "ever_ran": "true",
+        },
+        NOW,
+    )
     assert view.icon == ICON_ERROR
     assert view.status == SNI_NEEDS_ATTENTION
     assert view.tooltip == "Backup failed: transfer aborted"
+
+
+def test_error_after_previous_success_is_a_failed_backup():
+    view = build_view(
+        {
+            "state": "error",
+            "last_error": "transfer aborted",
+            "last_success": (NOW - timedelta(hours=2)).isoformat(),
+        },
+        NOW,
+    )
+    assert view.icon == ICON_ERROR
+    assert view.title == "Backup failed"
+
+
+def test_error_without_any_run_is_not_reported_as_failed_backup():
+    """A missing config or a first failed attempt is 'never ran', not
+    'Backup failed' -- nothing has actually run yet."""
+    view = build_view(
+        {
+            "state": "error",
+            "last_error": "configuration file not found: /etc/btrfs-remote-backup/config.toml",
+            "ever_ran": "false",
+        },
+        NOW,
+    )
+    assert view.icon == ICON_WARNING
+    assert view.status == SNI_NEEDS_ATTENTION
+    assert view.title == "Backup has never run"
+    assert view.tooltip.startswith("Backup has never run: configuration file not found")
+
+
+def test_error_without_history_defaults_to_never_ran():
+    view = build_view({"state": "error", "last_error": "service unknown"}, NOW)
+    assert view.title == "Backup has never run"
 
 
 def test_needs_attention_state():

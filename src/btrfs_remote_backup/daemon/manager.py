@@ -66,6 +66,7 @@ class Status:
     last_success: datetime | None = None
     last_error: str = ""
     paused_until: datetime | None = None
+    ever_ran: bool = False
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -78,6 +79,7 @@ class Status:
             "last_success": self.last_success.isoformat() if self.last_success else "",
             "last_error": self.last_error,
             "paused_until": self.paused_until.isoformat() if self.paused_until else "",
+            "ever_ran": "true" if self.ever_ran else "false",
         }
 
 
@@ -125,6 +127,7 @@ class JobManager:
                 run = state.last_successful_run()
                 if run:
                     self.status.last_success = run.finished or run.started
+                self.status.ever_ran = bool(state.recent_runs(limit=1))
         except Exception:  # noqa: BLE001 - a fresh install has no database yet
             log.debug("no previous run history available")
 
@@ -256,6 +259,8 @@ class JobManager:
 
     def _finish(self, results: list[JobResult]) -> None:
         self.status.progress = Progress()
+        if results:
+            self.status.ever_ran = True
         failures = [r for r in results if not r.ok]
         if not results:
             self._set_state(DaemonState.PAUSED if self.is_paused else DaemonState.IDLE)
