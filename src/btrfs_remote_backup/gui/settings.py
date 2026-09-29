@@ -463,6 +463,20 @@ class SettingsWindow:  # pragma: no cover - requires a display
             )
             return
 
+        # Check if the path is the root of a Btrfs subvolume (inode 256)
+        try:
+            is_subvol_root = (p.stat().st_ino == 256)
+        except OSError:
+            is_subvol_root = False
+
+        if not is_subvol_root and p != Path("/"):
+            QMessageBox.warning(
+                self.widget,
+                "Invalid Subvolume Root",
+                f"The selected path '{dir_path}' is not the root of a Btrfs subvolume.",
+            )
+            return
+
         source_name = "root" if p == Path("/") else p.name
         row = self.sources_table.rowCount()
         self.sources_table.insertRow(row)
