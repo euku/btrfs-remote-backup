@@ -10,7 +10,7 @@ follows the user's Breeze/Papirus/whatever theme automatically.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 # KStatusNotifierItem statuses.
@@ -38,9 +38,23 @@ class TrayView:
     can_backup: bool = True
     can_cancel: bool = False
     is_paused: bool = False
+    #: Human-readable destination health line ("" while unchecked).
+    destination_info: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {"icon": self.icon, "status": self.status, "tooltip": self.tooltip}
+
+
+def destination_info(status: dict[str, str]) -> str:
+    """Render the daemon's destination health check for display."""
+    check = status.get("destination_check", "")
+    if check == "reachable":
+        return "Destination: reachable"
+    if check == "failed":
+        error = status.get("destination_error", "")
+        first = error.splitlines()[0] if error else "unknown error"
+        return f"Destination check failed: {first}"
+    return ""
 
 
 def humanize_age(moment: datetime | None, now: datetime) -> str:
@@ -89,7 +103,17 @@ def humanize_duration(seconds: float) -> str:
 
 def build_view(status: dict[str, str], now: datetime | None = None) -> TrayView:
     """Map a ``GetStatus`` dictionary onto tray presentation."""
-    now = now or datetime.now()
+    view = _build_view(status, now or datetime.now())
+    info = destination_info(status)
+    if not info:
+        return view
+    tooltip = view.tooltip
+    if status.get("destination_check") == "failed" and info not in tooltip:
+        tooltip = f"{tooltip}\n{info}"
+    return replace(view, tooltip=tooltip, destination_info=info)
+
+
+def _build_view(status: dict[str, str], now: datetime) -> TrayView:
     state = status.get("state", "idle")
     last_success = _parse(status.get("last_success", ""))
     paused_until = _parse(status.get("paused_until", ""))

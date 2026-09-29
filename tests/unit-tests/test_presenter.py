@@ -17,6 +17,7 @@ from btrfs_remote_backup.gui.presenter import (
     SNI_PASSIVE,
     build_menu,
     build_view,
+    destination_info,
     humanize_age,
     humanize_bytes,
     humanize_duration,
@@ -221,3 +222,46 @@ def test_menu_header_is_disabled():
     assert action_id == "header"
     assert enabled is False
     assert label.startswith("Last backup:")
+
+
+# ---- destination health display ---------------------------------------------
+
+
+def test_destination_info_states():
+    assert destination_info({}) == ""
+    assert destination_info({"destination_check": "pending"}) == ""
+    assert destination_info({"destination_check": "reachable"}) == "Destination: reachable"
+    info = destination_info(
+        {
+            "destination_check": "failed",
+            "destination_error": "destination not reachable: ssh://x\nPermission denied",
+        }
+    )
+    assert info == "Destination check failed: destination not reachable: ssh://x"
+
+
+def test_build_view_appends_failed_destination_to_tooltip():
+    view = build_view(
+        {
+            "state": "idle",
+            "last_success": (NOW - timedelta(minutes=5)).isoformat(),
+            "destination_check": "failed",
+            "destination_error": "Permission denied (publickey).",
+        },
+        NOW,
+    )
+    assert view.destination_info == "Destination check failed: Permission denied (publickey)."
+    assert view.tooltip.endswith("Destination check failed: Permission denied (publickey).")
+
+
+def test_build_view_keeps_tooltip_clean_when_reachable():
+    view = build_view(
+        {
+            "state": "idle",
+            "last_success": (NOW - timedelta(minutes=5)).isoformat(),
+            "destination_check": "reachable",
+        },
+        NOW,
+    )
+    assert view.destination_info == "Destination: reachable"
+    assert "Destination" not in view.tooltip

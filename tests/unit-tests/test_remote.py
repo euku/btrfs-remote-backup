@@ -181,12 +181,13 @@ def test_validate_setup_accepts_complete_config(tmp_path, runner):
     assert dest.validate_setup() == []
 
 
-def test_validate_setup_warns_about_missing_public_key(tmp_path, runner):
+def test_validate_setup_no_public_key_is_not_a_problem(tmp_path, runner):
+    """Only the private key matters for the connection check; the .pub file
+    is an onboarding-time concern, so it must not produce warnings here."""
     config = _ssh_config_with(tmp_path)
     config.key.with_name(config.key.name + ".pub").unlink()
     dest = SshDestination(config, runner)
-    warnings = dest.validate_setup()
-    assert any(".pub" in warning for warning in warnings)
+    assert dest.validate_setup() == []
 
 
 def test_validate_setup_missing_key_file(tmp_path, runner):

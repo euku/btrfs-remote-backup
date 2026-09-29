@@ -364,8 +364,11 @@ class SettingsWindow:  # pragma: no cover - requires a display
         # the connection check instead.
         self.edit_dest_path.textChanged.connect(lambda _t: self._validate_dest_path())
         self.edit_dest_key.textChanged.connect(lambda _t: self._validate_key_path())
+        # The snapshot base must exist (it should live on a mounted disk);
+        # state DB and lock file are created by the daemon on first use, so
+        # they only need an existing parent directory.
         self.edit_snapshot_base.textChanged.connect(
-            lambda _t: self._validate_field(self.edit_snapshot_base, "dir", must_exist=False)
+            lambda _t: self._validate_field(self.edit_snapshot_base, "dir", must_exist=True)
         )
         self.edit_state_path.textChanged.connect(
             lambda _t: self._validate_field(self.edit_state_path, "file", must_exist=False)
@@ -469,7 +472,10 @@ class SettingsWindow:  # pragma: no cover - requires a display
         item = QTableWidgetItem()
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
         if warnings:
-            item.setText(f"⚠ {len(warnings)} warning(s)")
+            # The warning text goes straight into the cell so it is visible
+            # without hovering; the tooltip repeats it for long lines.
+            text = "; ".join(warnings)
+            item.setText(f"⚠ {text}")
             item.setToolTip("\n".join(f"• {warning}" for warning in warnings))
         else:
             item.setText("OK")
@@ -491,6 +497,8 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def _recheck_source_warnings(self) -> None:
         for row in range(self.sources_table.rowCount()):
             self._fill_source_warnings(row)
+        # Give the (possibly long) warning texts room to be read.
+        self.sources_table.resizeRowsToContents()
 
     def _on_browse_dest_path(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
@@ -647,6 +655,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
             chk.setChecked(src.enabled)
             self.sources_table.setCellWidget(row, 2, chk)
             self._fill_source_warnings(row)
+        self.sources_table.resizeRowsToContents()
 
         # Populate Destination
         dest = config.destination
@@ -698,7 +707,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         # value actually changed).
         self._validate_dest_path()
         self._validate_key_path()
-        self._validate_field(self.edit_snapshot_base, "dir", must_exist=False)
+        self._validate_field(self.edit_snapshot_base, "dir", must_exist=True)
         self._validate_field(self.edit_state_path, "file", must_exist=False)
         self._validate_field(self.edit_lock_path, "file", must_exist=False)
 

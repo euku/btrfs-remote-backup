@@ -78,12 +78,18 @@ def test_render_and_save_config_toml(tmp_path):
         },
         "local_retention": {"keep_snapshots": 2},
         "behaviour": {"allow_full_send": "ask", "notify": "errors"},
+        "paths": {
+            "snapshot_base": str(tmp_path / "snaps"),
+            "state": str(tmp_path / "state.db"),
+            "lock": str(tmp_path / "run.lock"),
+        },
     }
 
     toml_text = render_config_toml(data)
     assert "[schedule]" in toml_text
     assert "[[source]]" in toml_text
     assert "[destination]" in toml_text
+    assert "[paths]" in toml_text
 
     (tmp_path / "root").mkdir()
     (tmp_path / "home").mkdir()
@@ -92,6 +98,10 @@ def test_render_and_save_config_toml(tmp_path):
     assert cfg_file.exists()
     assert config_obj.destination.host == "backup.example.com"
     assert len(config_obj.sources) == 2
+    # Regression: the Paths & Advanced tab used to be dropped on save.
+    assert config_obj.snapshot_base == tmp_path / "snaps"
+    assert config_obj.state_path == tmp_path / "state.db"
+    assert config_obj.lock_path == tmp_path / "run.lock"
 
 
 # ---- per-subvolume warning checks (shared by CLI setup and GUI) -----------

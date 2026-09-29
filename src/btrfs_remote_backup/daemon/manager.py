@@ -67,6 +67,9 @@ class Status:
     last_error: str = ""
     paused_until: datetime | None = None
     ever_ran: bool = False
+    #: "" (not checked yet), "pending", "reachable" or "failed"
+    destination_check: str = ""
+    destination_error: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -80,6 +83,8 @@ class Status:
             "last_error": self.last_error,
             "paused_until": self.paused_until.isoformat() if self.paused_until else "",
             "ever_ran": "true" if self.ever_ran else "false",
+            "destination_check": self.destination_check,
+            "destination_error": self.destination_error,
         }
 
 
@@ -103,6 +108,7 @@ class JobManager:
         self._active = threading.Event()
         self._cancel = threading.Event()
         self._lock = threading.Lock()
+        self._destination_check_enabled = False
         self._load_last_success()
 
     # ---- observation -----------------------------------------------------
@@ -130,6 +136,32 @@ class JobManager:
                 self.status.ever_ran = bool(state.recent_runs(limit=1))
         except Exception:  # noqa: BLE001 - a fresh install has no database yet
             log.debug("no previous run history available")
+
+    # ---- destination health check -----------------------------------------
+
+    def start_destination_check(self) -> None:
+        """Check destination reachability in the background.
+
+        The result is published in :attr:`Status.destination_check` so the
+        tray and the status window can show setup problems (bad key, wrong
+        permissions, unreachable host) even when no backup has run yet.
+        """
+        self._destination_check_enabled = True
+        self.status.destination_check = "pending"
+        threading.Thread(
+            target=self._check_destination, name="destination-check", daemon=True
+        ).start()
+
+    def _check_destination(self) -> None:
+        try:
+            destination = make_destination(self.config.destination, Runner())
+            destination.check_reachable()
+            self.status.destination_check = "reachable"
+            self.status.destination_error = ""
+        except Exception as exc:  # noqa: BLE001 - any failure is worth showing
+            self.status.destination_check = "failed"
+            self.status.destination_error = str(exc)
+        self._publish()
 
     # ---- pause -----------------------------------------------------------
 
@@ -261,6 +293,9 @@ class JobManager:
         self.status.progress = Progress()
         if results:
             self.status.ever_ran = True
+            if self._destination_check_enabled:
+                # Keep the published health info fresh after every run.
+                self.start_destination_check()
         failures = [r for r in results if not r.ok]
         if not results:
             self._set_state(DaemonState.PAUSED if self.is_paused else DaemonState.IDLE)

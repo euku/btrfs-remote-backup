@@ -43,9 +43,14 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_title.setStyleSheet("font-size: 14pt; font-weight: bold;")
         self.lbl_detail = QLabel()
         self.lbl_detail.setWordWrap(True)
+        # Destination health (from the daemon's own check, run as root with
+        # the real backup credentials -- visible even before any backup ran).
+        self.lbl_destination = QLabel()
+        self.lbl_destination.setWordWrap(True)
 
         status_layout.addWidget(self.lbl_title)
         status_layout.addWidget(self.lbl_detail)
+        status_layout.addWidget(self.lbl_destination)
 
         # Quick Actions Layout
         btn_layout = QHBoxLayout()
@@ -127,6 +132,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         view = build_view(status)
         self.lbl_title.setText(view.title)
         self.lbl_detail.setText(view.tooltip)
+        self.lbl_destination.setText(view.destination_info)
+        self.lbl_destination.setVisible(bool(view.destination_info))
 
         self.btn_backup.setVisible(view.can_backup)
         self.btn_cancel.setVisible(view.can_cancel)

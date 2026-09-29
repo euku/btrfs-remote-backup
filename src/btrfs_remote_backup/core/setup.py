@@ -306,6 +306,18 @@ def render_config_toml(data: dict[str, object]) -> str:
         lines.append(f'keep_snapshots = {local_ret.get("keep_snapshots", 2)}')
         lines.append("")
 
+    # [paths]
+    paths = data.get("paths", {})
+    if isinstance(paths, dict) and paths:
+        lines.append("[paths]")
+        if paths.get("snapshot_base"):
+            lines.append(f'snapshot_base = "{paths.get("snapshot_base")}"')
+        if paths.get("state"):
+            lines.append(f'state = "{paths.get("state")}"')
+        if paths.get("lock"):
+            lines.append(f'lock = "{paths.get("lock")}"')
+        lines.append("")
+
     # [behaviour]
     beh = data.get("behaviour", {})
     if isinstance(beh, dict):

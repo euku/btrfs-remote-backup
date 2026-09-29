@@ -309,11 +309,6 @@ class SshDestination(DestinationBackend):
                 problems.append(f"SSH Key Path does not exist: {key}")
             elif not key.is_file():
                 problems.append(f"SSH Key Path is not a file: {key}")
-            elif not key.with_name(key.name + ".pub").exists():
-                warnings.append(
-                    f"public key {key}.pub not found -- it is needed to set "
-                    "up the remote authorized_keys entry"
-                )
         if cfg.helper and not Path(cfg.helper).is_absolute():
             problems.append(
                 f"Remote Helper Path must be an absolute path: {cfg.helper}"

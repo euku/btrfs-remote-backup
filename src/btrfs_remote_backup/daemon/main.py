@@ -138,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
         manager = JobManager(config)
         if args.oneshot:
             return run_oneshot(args, manager)
+        # Publish destination health so the tray/status window can show setup
+        # problems even before the first backup run.
+        manager.start_destination_check()
         return asyncio.run(serve(args, manager))
     except BtrfsRemoteBackupError as exc:
         log.error("%s", exc)
