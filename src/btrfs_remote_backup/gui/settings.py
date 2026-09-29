@@ -75,9 +75,11 @@ class SettingsWindow:  # pragma: no cover - requires a display
         from PyQt6.QtWidgets import (
             QCheckBox,
             QComboBox,
+            QDoubleSpinBox,
             QFormLayout,
             QGroupBox,
             QHBoxLayout,
+            QLabel,
             QLineEdit,
             QPushButton,
             QSpinBox,
@@ -126,6 +128,12 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.combo_dest_type.currentTextChanged.connect(self._on_dest_type_changed)
 
         self.edit_dest_path = QLineEdit()
+        self.btn_browse_dest_path = QPushButton("Browse…")
+        self.btn_browse_dest_path.clicked.connect(self._on_browse_dest_path)
+        dest_path_box = QHBoxLayout()
+        dest_path_box.addWidget(self.edit_dest_path)
+        dest_path_box.addWidget(self.btn_browse_dest_path)
+
         self.edit_dest_host = QLineEdit()
         self.spin_dest_port = QSpinBox()
         self.spin_dest_port.setRange(1, 65535)
@@ -133,24 +141,38 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         self.edit_dest_user = QLineEdit()
         self.edit_dest_key = QLineEdit()
+        self.btn_browse_key = QPushButton("Browse…")
+        self.btn_browse_key.clicked.connect(self._on_browse_key_path)
+        key_box = QHBoxLayout()
+        key_box.addWidget(self.edit_dest_key)
+        key_box.addWidget(self.btn_browse_key)
+
         self.edit_dest_helper = QLineEdit()
 
-        self.spin_bandwidth = QSpinBox()
-        self.spin_bandwidth.setRange(0, 10000000)
-        self.spin_bandwidth.setSuffix(" kbps (0 = unlimited)")
+        self.spin_bandwidth = QDoubleSpinBox()
+        self.spin_bandwidth.setRange(0.0, 10000.0)
+        self.spin_bandwidth.setSingleStep(0.5)
+        self.spin_bandwidth.setSuffix(" MB/s (0 = unlimited)")
+
+        self.lbl_bandwidth_hint = QLabel(
+            "Limits transfer speed using 'pv'. Entered in MB/s, stored internally as kbps."
+        )
+        self.lbl_bandwidth_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
         self.combo_compression = QComboBox()
         self.combo_compression.addItems([label for label, _ in COMPRESSION_CHOICES])
+        self.lbl_compression = QLabel("Compression:")
 
         dest_form.addRow("Type:", self.combo_dest_type)
-        dest_form.addRow("Destination Path:", self.edit_dest_path)
+        dest_form.addRow("Destination Path:", dest_path_box)
         dest_form.addRow("Remote Host:", self.edit_dest_host)
         dest_form.addRow("SSH Port:", self.spin_dest_port)
         dest_form.addRow("SSH User:", self.edit_dest_user)
-        dest_form.addRow("SSH Key Path:", self.edit_dest_key)
+        dest_form.addRow("SSH Key Path:", key_box)
         dest_form.addRow("Remote Helper Path:", self.edit_dest_helper)
         dest_form.addRow("Bandwidth Limit:", self.spin_bandwidth)
-        dest_form.addRow("Compression:", self.combo_compression)
+        dest_form.addRow("", self.lbl_bandwidth_hint)
+        dest_form.addRow(self.lbl_compression, self.combo_compression)
 
         self.btn_test_conn = QPushButton("Check Connection & Remote Setup")
         self.btn_test_conn.clicked.connect(self._on_test_connection)
@@ -174,14 +196,26 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_custom_schedule.setPlaceholderText("e.g. *-*-* 02,14:00:00")
         self.edit_custom_schedule.setEnabled(False)
 
+        self.lbl_custom_hint = QLabel(
+            "systemd OnCalendar format (e.g. *-*-* 02,14:00:00 or Mon,Fri 03:00)"
+        )
+        self.lbl_custom_hint.setStyleSheet("font-size: 8pt; color: gray;")
+
         self.chk_on_ac = QCheckBox("Run backups on AC power only")
         self.edit_require_network = QLineEdit("any")
+        self.lbl_network_hint = QLabel(
+            "Network requirement: 'any' (connected), 'offline' (allowed offline), or SSID name."
+        )
+        self.lbl_network_hint.setStyleSheet("font-size: 8pt; color: gray;")
+
         self.chk_skip_metered = QCheckBox("Skip backups on metered connections")
 
         sched_form.addRow("Mode:", self.combo_schedule)
         sched_form.addRow("Custom Expression:", self.edit_custom_schedule)
+        sched_form.addRow("", self.lbl_custom_hint)
         sched_form.addRow("", self.chk_on_ac)
         sched_form.addRow("Required Network:", self.edit_require_network)
+        sched_form.addRow("", self.lbl_network_hint)
         sched_form.addRow("", self.chk_skip_metered)
 
         beh_group = QGroupBox("Behaviour")
@@ -190,10 +224,17 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.combo_allow_full_send = QComboBox()
         self.combo_allow_full_send.addItems([label for label, _ in ALLOW_FULL_SEND_CHOICES])
 
+        self.lbl_full_send_hint = QLabel(
+            "Strategy when parent snapshot is missing: "
+            "'ask' prompts user, 'always' falls back to full send, 'never' aborts."
+        )
+        self.lbl_full_send_hint.setStyleSheet("font-size: 8pt; color: gray;")
+
         self.combo_notify = QComboBox()
         self.combo_notify.addItems([label for label, _ in NOTIFY_CHOICES])
 
         beh_form.addRow("Full Send Strategy:", self.combo_allow_full_send)
+        beh_form.addRow("", self.lbl_full_send_hint)
         beh_form.addRow("Notifications:", self.combo_notify)
 
         sched_layout.addWidget(sched_group)
@@ -243,12 +284,29 @@ class SettingsWindow:  # pragma: no cover - requires a display
         paths_form = QFormLayout()
 
         self.edit_snapshot_base = QLineEdit()
-        self.edit_state_path = QLineEdit()
-        self.edit_lock_path = QLineEdit()
+        self.btn_browse_snapshot_base = QPushButton("Browse…")
+        self.btn_browse_snapshot_base.clicked.connect(self._on_browse_snapshot_base)
+        snapshot_box = QHBoxLayout()
+        snapshot_box.addWidget(self.edit_snapshot_base)
+        snapshot_box.addWidget(self.btn_browse_snapshot_base)
 
-        paths_form.addRow("Snapshot Base Path:", self.edit_snapshot_base)
-        paths_form.addRow("State Database Path:", self.edit_state_path)
-        paths_form.addRow("Lock File Path:", self.edit_lock_path)
+        self.edit_state_path = QLineEdit()
+        self.btn_browse_state_path = QPushButton("Browse…")
+        self.btn_browse_state_path.clicked.connect(self._on_browse_state_path)
+        state_box = QHBoxLayout()
+        state_box.addWidget(self.edit_state_path)
+        state_box.addWidget(self.btn_browse_state_path)
+
+        self.edit_lock_path = QLineEdit()
+        self.btn_browse_lock_path = QPushButton("Browse…")
+        self.btn_browse_lock_path.clicked.connect(self._on_browse_lock_path)
+        lock_box = QHBoxLayout()
+        lock_box.addWidget(self.edit_lock_path)
+        lock_box.addWidget(self.btn_browse_lock_path)
+
+        paths_form.addRow("Snapshot Base Path:", snapshot_box)
+        paths_form.addRow("State Database Path:", state_box)
+        paths_form.addRow("Lock File Path:", lock_box)
 
         paths_layout.addLayout(paths_form)
         paths_layout.addStretch()
@@ -295,7 +353,46 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.spin_dest_port.setEnabled(is_ssh)
         self.edit_dest_user.setEnabled(is_ssh)
         self.edit_dest_key.setEnabled(is_ssh)
+        self.btn_browse_key.setEnabled(is_ssh)
         self.edit_dest_helper.setEnabled(is_ssh)
+        self.combo_compression.setEnabled(is_ssh)
+        self.lbl_compression.setEnabled(is_ssh)
+
+    def _on_browse_dest_path(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        if self.combo_dest_type.currentText() == "local":
+            dir_path = QFileDialog.getExistingDirectory(self.widget, "Select Destination Directory")
+            if dir_path:
+                self.edit_dest_path.setText(dir_path)
+
+    def _on_browse_key_path(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        file_path, _ = QFileDialog.getOpenFileName(self.widget, "Select SSH Key File")
+        if file_path:
+            self.edit_dest_key.setText(file_path)
+
+    def _on_browse_snapshot_base(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        dir_path = QFileDialog.getExistingDirectory(self.widget, "Select Snapshot Base Directory")
+        if dir_path:
+            self.edit_snapshot_base.setText(dir_path)
+
+    def _on_browse_state_path(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        file_path, _ = QFileDialog.getSaveFileName(self.widget, "Select State Database File")
+        if file_path:
+            self.edit_state_path.setText(file_path)
+
+    def _on_browse_lock_path(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        file_path, _ = QFileDialog.getSaveFileName(self.widget, "Select Lock File")
+        if file_path:
+            self.edit_lock_path.setText(file_path)
 
     def _on_schedule_changed(self, index: int) -> None:
         _label, mode = SCHEDULE_CHOICES[index]
@@ -350,7 +447,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_dest_user.setText(dest.user or "")
         self.edit_dest_key.setText(str(dest.key) if dest.key else "")
         self.edit_dest_helper.setText(dest.helper or "")
-        self.spin_bandwidth.setValue(dest.bandwidth_limit_kbps)
+        self.spin_bandwidth.setValue(round(dest.bandwidth_limit_kbps / 1024.0, 2))
         self.combo_compression.setCurrentIndex(combo_index(COMPRESSION_CHOICES, dest.compression))
         self._on_dest_type_changed(dest.type)
 
@@ -418,7 +515,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
             "user": user_val if dest_type == "ssh" and user_val else None,
             "key": key_val if dest_type == "ssh" and key_val else None,
             "helper": helper_val if dest_type == "ssh" and helper_val else None,
-            "bandwidth_limit_kbps": self.spin_bandwidth.value(),
+            "bandwidth_limit_kbps": int(round(self.spin_bandwidth.value() * 1024.0)),
             "compression": COMPRESSION_CHOICES[self.combo_compression.currentIndex()][1],
         }
 
