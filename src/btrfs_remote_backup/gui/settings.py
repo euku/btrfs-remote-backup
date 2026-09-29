@@ -439,12 +439,35 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_custom_schedule.setEnabled(mode == "custom")
 
     def _on_add_source(self) -> None:
-        from PyQt6.QtWidgets import QCheckBox, QTableWidgetItem
+        from PyQt6.QtWidgets import QCheckBox, QFileDialog, QMessageBox, QTableWidgetItem
 
+        dir_path = QFileDialog.getExistingDirectory(
+            self.widget, "Select Btrfs Subvolume Directory for Source"
+        )
+        if not dir_path:
+            return
+
+        from pathlib import Path
+
+        p = Path(dir_path)
+
+        # Validate that path is Btrfs subvolume / filesystem
+        from ..core.runner import Runner
+        from ..core.setup import _check_is_btrfs
+
+        if not _check_is_btrfs(p, Runner()):
+            QMessageBox.warning(
+                self.widget,
+                "Invalid Subvolume",
+                f"The selected path '{dir_path}' is not on a Btrfs filesystem.",
+            )
+            return
+
+        source_name = "root" if p == Path("/") else p.name
         row = self.sources_table.rowCount()
         self.sources_table.insertRow(row)
-        self.sources_table.setItem(row, 0, QTableWidgetItem(f"source{row + 1}"))
-        self.sources_table.setItem(row, 1, QTableWidgetItem("/"))
+        self.sources_table.setItem(row, 0, QTableWidgetItem(source_name))
+        self.sources_table.setItem(row, 1, QTableWidgetItem(str(p)))
         chk = QCheckBox()
         chk.setChecked(True)
         self.sources_table.setCellWidget(row, 2, chk)
@@ -625,27 +648,14 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def _on_save(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
-        from ..core.setup import render_config_toml, save_config_toml
+        from ..core.setup import render_config_toml
+        from .auth_helper import write_file_privileged
 
         config_dict = self.build_config_dict()
         try:
             parse_config(config_dict)
-            try:
-                save_config_toml(config_dict, config_path=self.config_path)
-            except PermissionError as perm_err:
-                # Try saving via pkexec
-                import subprocess
-
-                toml_str = render_config_toml(config_dict)
-                cmd = ["pkexec", "tee", str(self.config_path)]
-                res = subprocess.run(
-                    cmd, input=toml_str, text=True, capture_output=True, check=False
-                )
-                if res.returncode != 0:
-                    err_msg = res.stderr.strip() or "Authorization failed"
-                    raise PermissionError(
-                        f"Could not save configuration with administrator privileges: {err_msg}"
-                    ) from perm_err
+            toml_str = render_config_toml(config_dict)
+            write_file_privileged(str(self.config_path), toml_str)
 
             if self.client and self.client.connected:
                 mode = config_dict["schedule"]["mode"]
