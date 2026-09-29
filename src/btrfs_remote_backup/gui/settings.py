@@ -155,7 +155,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.spin_bandwidth.setSuffix(" MB/s (0 = unlimited)")
 
         self.lbl_bandwidth_hint = QLabel(
-            "Limits transfer speed using 'pv'. Entered in MB/s, stored internally as kbps."
+            "Limits transfer speed using 'pv' (0 = unlimited)."
         )
         self.lbl_bandwidth_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
@@ -202,7 +202,14 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.lbl_custom_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
         self.chk_on_ac = QCheckBox("Run backups on AC power only")
+
         self.edit_require_network = QLineEdit("any")
+        self.btn_select_network = QPushButton("Select Network…")
+        self.btn_select_network.clicked.connect(self._on_select_network)
+        network_box = QHBoxLayout()
+        network_box.addWidget(self.edit_require_network)
+        network_box.addWidget(self.btn_select_network)
+
         self.lbl_network_hint = QLabel(
             "Network requirement: 'any' (connected), 'offline' (allowed offline), or SSID name."
         )
@@ -214,7 +221,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         sched_form.addRow("Custom Expression:", self.edit_custom_schedule)
         sched_form.addRow("", self.lbl_custom_hint)
         sched_form.addRow("", self.chk_on_ac)
-        sched_form.addRow("Required Network:", self.edit_require_network)
+        sched_form.addRow("Required Network:", network_box)
         sched_form.addRow("", self.lbl_network_hint)
         sched_form.addRow("", self.chk_skip_metered)
 
@@ -393,6 +400,39 @@ class SettingsWindow:  # pragma: no cover - requires a display
         file_path, _ = QFileDialog.getSaveFileName(self.widget, "Select Lock File")
         if file_path:
             self.edit_lock_path.setText(file_path)
+
+    def _on_select_network(self) -> None:
+        from PyQt6.QtWidgets import QInputDialog
+
+        items = ["any", "offline"]
+        # Attempt to scan or list available SSIDs using nmcli / iwgetid
+        try:
+            import subprocess
+
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "SSID", "dev", "wifi"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0:
+                ssids = [s.strip() for s in res.stdout.splitlines() if s.strip()]
+                for ssid in ssids:
+                    if ssid not in items:
+                        items.append(ssid)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("could not scan SSIDs via nmcli: %s", exc)
+
+        item, ok = QInputDialog.getItem(
+            self.widget,
+            "Select Required Network",
+            "Choose 'any', 'offline', or a specific Wi-Fi SSID:",
+            items,
+            0,
+            True,
+        )
+        if ok and item.strip():
+            self.edit_require_network.setText(item.strip())
 
     def _on_schedule_changed(self, index: int) -> None:
         _label, mode = SCHEDULE_CHOICES[index]
@@ -585,12 +625,28 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def _on_save(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
-        from ..core.setup import save_config_toml
+        from ..core.setup import render_config_toml, save_config_toml
 
         config_dict = self.build_config_dict()
         try:
             parse_config(config_dict)
-            save_config_toml(config_dict, config_path=self.config_path)
+            try:
+                save_config_toml(config_dict, config_path=self.config_path)
+            except PermissionError as perm_err:
+                # Try saving via pkexec
+                import subprocess
+
+                toml_str = render_config_toml(config_dict)
+                cmd = ["pkexec", "tee", str(self.config_path)]
+                res = subprocess.run(
+                    cmd, input=toml_str, text=True, capture_output=True, check=False
+                )
+                if res.returncode != 0:
+                    err_msg = res.stderr.strip() or "Authorization failed"
+                    raise PermissionError(
+                        f"Could not save configuration with administrator privileges: {err_msg}"
+                    ) from perm_err
+
             if self.client and self.client.connected:
                 mode = config_dict["schedule"]["mode"]
                 custom = config_dict["schedule"].get("custom") or ""
