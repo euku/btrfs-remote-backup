@@ -72,6 +72,7 @@ class TrayApplet:
         model = build_menu(self._status, now)
         self.menu.clear()
         handlers = {
+            "status": self.action_status,
             "backup": self.action_backup,
             "cancel": self.action_cancel,
             "restore": self.action_restore,
@@ -150,6 +151,16 @@ class TrayApplet:
         await self.client.resume()
         await self.refresh()
 
+    def action_status(self) -> None:
+        from .status import StatusWindow
+
+        window = self._windows.get("status")
+        if window is None:
+            window = StatusWindow(self.client, applet=self)
+            self._windows["status"] = window
+        window.show()
+        window.raise_()
+
     def action_restore(self) -> None:
         from .restore_browser import RestoreBrowser
 
@@ -188,7 +199,7 @@ class TrayApplet:
         from PyQt6.QtWidgets import QSystemTrayIcon
 
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self.action_restore()
+            self.action_status()
 
     def notify(self, summary: str, body: str = "", *, error: bool = False) -> None:
         from PyQt6.QtWidgets import QSystemTrayIcon

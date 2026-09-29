@@ -177,6 +177,7 @@ class MenuModel:
         """``(action_id, label, enabled)`` triples in display order."""
         items: list[tuple[str, str, bool]] = [
             ("header", self.last_backup_label, False),
+            ("status", "Status & Overview…", True),
             ("backup", "Back Up Now", self.can_backup),
         ]
         if self.can_cancel:

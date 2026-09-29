@@ -127,7 +127,7 @@ def test_format_run_tolerates_missing_fields():
 
 
 @pytest.mark.parametrize(
-    "mode,index", [("hourly", 0), ("daily", 1), ("manual", 2), ("custom", 0)]
+    "mode,index", [("hourly", 0), ("daily", 1), ("manual", 2), ("custom", 3)]
 )
 def test_schedule_index(mode, index):
     assert schedule_index(mode) == index
