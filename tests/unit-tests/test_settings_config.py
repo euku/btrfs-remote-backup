@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from btrfs_remote_backup.config import parse_config
+from btrfs_remote_backup.gui.settings import path_problem
 
 
 def test_build_config_dict_schema():
@@ -58,3 +59,53 @@ def test_build_config_dict_schema():
     assert parsed.sources[0].name == "root"
     assert parsed.destination.host == "backup.example.com"
     assert parsed.schedule.mode == "hourly"
+
+
+# ---- on-the-fly path validation used by the settings window ----------------
+
+
+def test_path_problem_accepts_existing_dir(tmp_path):
+    assert path_problem(str(tmp_path), "dir") is None
+
+
+def test_path_problem_missing_path(tmp_path):
+    problem = path_problem(str(tmp_path / "nope"), "dir")
+    assert problem is not None and "does not exist" in problem
+
+
+def test_path_problem_wrong_type(tmp_path):
+    (tmp_path / "file").write_text("x")
+    assert "Not a directory" in path_problem(str(tmp_path / "file"), "dir")
+    assert "Not a file" in path_problem(str(tmp_path), "file")
+
+
+def test_path_problem_relative_is_rejected():
+    assert path_problem("relative/path", "dir") == "Path must be absolute."
+
+
+def test_path_problem_empty_is_neutral():
+    assert path_problem("", "dir") is None
+    assert path_problem("   ", "file") is None
+
+
+def test_path_problem_creatable_file(tmp_path):
+    # State database / lock file don't exist yet: fine if the parent does...
+    assert path_problem(str(tmp_path / "state.db"), "file", must_exist=False) is None
+    # ...but not if the parent directory is missing.
+    problem = path_problem(str(tmp_path / "missing" / "state.db"), "file", must_exist=False)
+    assert problem is not None and "Parent directory" in problem
+
+
+def test_path_problem_creatable_file_existing_wrong_type(tmp_path):
+    (tmp_path / "somedir").mkdir()
+    problem = path_problem(str(tmp_path / "somedir"), "file", must_exist=False)
+    assert problem is not None and "Not a file" in problem
+
+
+def test_path_problem_expands_tilde(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "id_backup").write_text("key")
+    assert path_problem("~/.ssh/id_backup", "file") is None
+    problem = path_problem("~/.ssh/missing", "file")
+    assert problem is not None and "does not exist" in problem

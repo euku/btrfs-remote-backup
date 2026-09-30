@@ -17,6 +17,7 @@ from btrfs_remote_backup.gui.presenter import (
     SNI_PASSIVE,
     build_menu,
     build_view,
+    destination_info,
     humanize_age,
     humanize_bytes,
     humanize_duration,
@@ -60,10 +61,52 @@ def test_running_with_byte_progress():
 
 
 def test_error_state_needs_attention():
-    view = build_view({"state": "error", "last_error": "transfer aborted\ndetail"}, NOW)
+    view = build_view(
+        {
+            "state": "error",
+            "last_error": "transfer aborted\ndetail",
+            "ever_ran": "true",
+        },
+        NOW,
+    )
     assert view.icon == ICON_ERROR
     assert view.status == SNI_NEEDS_ATTENTION
     assert view.tooltip == "Backup failed: transfer aborted"
+
+
+def test_error_after_previous_success_is_a_failed_backup():
+    view = build_view(
+        {
+            "state": "error",
+            "last_error": "transfer aborted",
+            "last_success": (NOW - timedelta(hours=2)).isoformat(),
+        },
+        NOW,
+    )
+    assert view.icon == ICON_ERROR
+    assert view.title == "Backup failed"
+
+
+def test_error_without_any_run_is_not_reported_as_failed_backup():
+    """A missing config or a first failed attempt is 'never ran', not
+    'Backup failed' -- nothing has actually run yet."""
+    view = build_view(
+        {
+            "state": "error",
+            "last_error": "configuration file not found: /etc/btrfs-remote-backup/config.toml",
+            "ever_ran": "false",
+        },
+        NOW,
+    )
+    assert view.icon == ICON_WARNING
+    assert view.status == SNI_NEEDS_ATTENTION
+    assert view.title == "Backup has never run"
+    assert view.tooltip.startswith("Backup has never run: configuration file not found")
+
+
+def test_error_without_history_defaults_to_never_ran():
+    view = build_view({"state": "error", "last_error": "service unknown"}, NOW)
+    assert view.title == "Backup has never run"
 
 
 def test_needs_attention_state():
@@ -179,3 +222,46 @@ def test_menu_header_is_disabled():
     assert action_id == "header"
     assert enabled is False
     assert label.startswith("Last backup:")
+
+
+# ---- destination health display ---------------------------------------------
+
+
+def test_destination_info_states():
+    assert destination_info({}) == ""
+    assert destination_info({"destination_check": "pending"}) == ""
+    assert destination_info({"destination_check": "reachable"}) == "Destination: reachable"
+    info = destination_info(
+        {
+            "destination_check": "failed",
+            "destination_error": "destination not reachable: ssh://x\nPermission denied",
+        }
+    )
+    assert info == "Destination check failed: destination not reachable: ssh://x"
+
+
+def test_build_view_appends_failed_destination_to_tooltip():
+    view = build_view(
+        {
+            "state": "idle",
+            "last_success": (NOW - timedelta(minutes=5)).isoformat(),
+            "destination_check": "failed",
+            "destination_error": "Permission denied (publickey).",
+        },
+        NOW,
+    )
+    assert view.destination_info == "Destination check failed: Permission denied (publickey)."
+    assert view.tooltip.endswith("Destination check failed: Permission denied (publickey).")
+
+
+def test_build_view_keeps_tooltip_clean_when_reachable():
+    view = build_view(
+        {
+            "state": "idle",
+            "last_success": (NOW - timedelta(minutes=5)).isoformat(),
+            "destination_check": "reachable",
+        },
+        NOW,
+    )
+    assert view.destination_info == "Destination: reachable"
+    assert "Destination" not in view.tooltip

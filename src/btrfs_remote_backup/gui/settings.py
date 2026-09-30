@@ -12,10 +12,45 @@ from pathlib import Path
 from typing import Any
 
 from ..config import DEFAULT_CONFIG_PATH, Config, load_config, parse_config
-from ..core.setup import test_destination_connection
+from ..core.setup import check_subvolume_warnings, test_destination_connection
 from .client import DBusBackupClient
 
 log = logging.getLogger(__name__)
+
+#: Red mark for path fields that fail on-the-fly validation.
+PATH_INVALID_STYLE = (
+    "border: 1px solid #da4453; background-color: rgba(218, 68, 83, 0.12);"
+)
+
+
+def path_problem(text: str, kind: str, must_exist: bool = True) -> str | None:
+    """Validate a local path field, returning a human-readable problem or None.
+
+    ``kind`` is ``"dir"`` or ``"file"``.  With ``must_exist=False`` (state
+    database, lock file) a not-yet-existing path is fine as long as its
+    parent directory exists, because the daemon creates it on first use.
+    """
+    text = text.strip()
+    if not text:
+        return None
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        return "Path must be absolute."
+    if path.exists():
+        if kind == "dir" and not path.is_dir():
+            return f"Not a directory: {text}"
+        if kind == "file" and not path.is_file():
+            return f"Not a file: {text}"
+        return None
+    if must_exist:
+        return f"Path does not exist: {text}"
+    parent = path.parent
+    if not parent.exists():
+        return f"Parent directory does not exist: {parent}"
+    if not parent.is_dir():
+        return f"Parent path is not a directory: {parent}"
+        return None
+
 
 SCHEDULE_CHOICES = (
     ("Every hour", "hourly"),
@@ -101,15 +136,19 @@ class SettingsWindow:  # pragma: no cover - requires a display
         # ---- Tab 1: Sources ----
         self.tab_sources = QWidget()
         sources_layout = QVBoxLayout(self.tab_sources)
-        self.sources_table = QTableWidget(0, 3)
-        self.sources_table.setHorizontalHeaderLabels(["Name", "Subvolume Path", "Enabled"])
+        self.sources_table = QTableWidget(0, 4)
+        self.sources_table.setHorizontalHeaderLabels(
+            ["Name", "Subvolume Path", "Enabled", "Warnings"]
+        )
         self.sources_table.horizontalHeader().setStretchLastSection(True)
 
         sources_btn_layout = QHBoxLayout()
         self.btn_add_source = QPushButton("Add Source")
         self.btn_remove_source = QPushButton("Remove Source")
+        self.btn_recheck_sources = QPushButton("Recheck Warnings")
         sources_btn_layout.addWidget(self.btn_add_source)
         sources_btn_layout.addWidget(self.btn_remove_source)
+        sources_btn_layout.addWidget(self.btn_recheck_sources)
         sources_btn_layout.addStretch()
 
         sources_layout.addWidget(self.sources_table)
@@ -117,6 +156,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         self.btn_add_source.clicked.connect(self._on_add_source)
         self.btn_remove_source.clicked.connect(self._on_remove_source)
+        self.btn_recheck_sources.clicked.connect(self._recheck_source_warnings)
 
         # ---- Tab 2: Destination ----
         self.tab_dest = QWidget()
@@ -318,6 +358,25 @@ class SettingsWindow:  # pragma: no cover - requires a display
         paths_layout.addLayout(paths_form)
         paths_layout.addStretch()
 
+        # ---- On-the-fly validation of local paths ----
+        # Fields holding remote paths (Destination Path with type "ssh",
+        # Remote Helper Path) cannot be checked locally; they are verified by
+        # the connection check instead.
+        self.edit_dest_path.textChanged.connect(lambda _t: self._validate_dest_path())
+        self.edit_dest_key.textChanged.connect(lambda _t: self._validate_key_path())
+        # The snapshot base must exist (it should live on a mounted disk);
+        # state DB and lock file are created by the daemon on first use, so
+        # they only need an existing parent directory.
+        self.edit_snapshot_base.textChanged.connect(
+            lambda _t: self._validate_field(self.edit_snapshot_base, "dir", must_exist=True)
+        )
+        self.edit_state_path.textChanged.connect(
+            lambda _t: self._validate_field(self.edit_state_path, "file", must_exist=False)
+        )
+        self.edit_lock_path.textChanged.connect(
+            lambda _t: self._validate_field(self.edit_lock_path, "file", must_exist=False)
+        )
+
         # Add tabs
         self.tab_widget.addTab(self.tab_sources, "Sources")
         self.tab_widget.addTab(self.tab_dest, "Destination")
@@ -364,6 +423,82 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_dest_helper.setEnabled(is_ssh)
         self.combo_compression.setEnabled(is_ssh)
         self.lbl_compression.setEnabled(is_ssh)
+        # Local validation rules change with the destination type.
+        self._validate_dest_path()
+        self._validate_key_path()
+
+    # ---- on-the-fly path validation --------------------------------------
+
+    def _mark_path_field(self, edit: Any, problem: str | None) -> None:
+        if problem:
+            edit.setStyleSheet(PATH_INVALID_STYLE)
+            edit.setToolTip(problem)
+        else:
+            edit.setStyleSheet("")
+            edit.setToolTip("")
+
+    def _validate_field(self, edit: Any, kind: str, must_exist: bool = True) -> None:
+        self._mark_path_field(edit, path_problem(edit.text(), kind, must_exist))
+
+    def _validate_dest_path(self) -> None:
+        if self.combo_dest_type.currentText() != "local":
+            # Remote path: validated by the connection check, not locally.
+            self._mark_path_field(self.edit_dest_path, None)
+            return
+        self._validate_field(self.edit_dest_path, "dir", must_exist=True)
+
+    def _validate_key_path(self) -> None:
+        if self.combo_dest_type.currentText() != "ssh":
+            self._mark_path_field(self.edit_dest_key, None)
+            return
+        self._validate_field(self.edit_dest_key, "file", must_exist=True)
+
+    # ---- source warning checks -------------------------------------------
+
+    def _fill_source_warnings(self, row: int) -> None:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QTableWidgetItem
+
+        path_item = self.sources_table.item(row, 1)
+        text = path_item.text().strip() if path_item else ""
+        if text:
+            try:
+                warnings = check_subvolume_warnings(Path(text))
+            except Exception as exc:  # noqa: BLE001 - a check must never crash the GUI
+                warnings = [f"Could not run checks: {exc}"]
+        else:
+            warnings = ["Subvolume path is empty."]
+
+        item = QTableWidgetItem()
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        if warnings:
+            # The warning text goes straight into the cell so it is visible
+            # without hovering; the tooltip repeats it for long lines.
+            text = "; ".join(warnings)
+            item.setText(f"⚠ {text}")
+            item.setToolTip("\n".join(f"• {warning}" for warning in warnings))
+        else:
+            item.setText("OK")
+            item.setToolTip("No warnings for this subvolume.")
+        self.sources_table.setItem(row, 3, item)
+
+        # A missing subvolume path is also marked red in the path column.
+        if path_item is not None:
+            problem = path_problem(text, "dir", must_exist=True)
+            if problem:
+                from PyQt6.QtGui import QColor
+
+                path_item.setToolTip(problem)
+                path_item.setForeground(QColor("#da4453"))
+            else:
+                path_item.setToolTip("")
+                path_item.setData(Qt.ItemDataRole.ForegroundRole, None)
+
+    def _recheck_source_warnings(self) -> None:
+        for row in range(self.sources_table.rowCount()):
+            self._fill_source_warnings(row)
+        # Give the (possibly long) warning texts room to be read.
+        self.sources_table.resizeRowsToContents()
 
     def _on_browse_dest_path(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
@@ -485,6 +620,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         chk = QCheckBox()
         chk.setChecked(True)
         self.sources_table.setCellWidget(row, 2, chk)
+        self._fill_source_warnings(row)
 
     def _on_remove_source(self) -> None:
         row = self.sources_table.currentRow()
@@ -518,6 +654,8 @@ class SettingsWindow:  # pragma: no cover - requires a display
             chk = QCheckBox()
             chk.setChecked(src.enabled)
             self.sources_table.setCellWidget(row, 2, chk)
+            self._fill_source_warnings(row)
+        self.sources_table.resizeRowsToContents()
 
         # Populate Destination
         dest = config.destination
@@ -564,6 +702,14 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_lock_path.setText(str(config.lock_path))
 
         self._loading = False
+
+        # Re-run path validation (setText only emits textChanged when the
+        # value actually changed).
+        self._validate_dest_path()
+        self._validate_key_path()
+        self._validate_field(self.edit_snapshot_base, "dir", must_exist=True)
+        self._validate_field(self.edit_state_path, "file", must_exist=False)
+        self._validate_field(self.edit_lock_path, "file", must_exist=False)
 
     def build_config_dict(self) -> dict[str, Any]:
         from PyQt6.QtWidgets import QCheckBox
@@ -649,18 +795,39 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def _on_test_connection(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
+        from ..core.remote import make_destination
+        from ..core.runner import Runner
+
         config_dict = self.build_config_dict()
         try:
             cfg = parse_config(config_dict)
-            test_destination_connection(cfg.destination)
-            QMessageBox.information(
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(
                 self.widget,
-                "Connection Successful",
-                "Destination is reachable and remote setup is verified!",
+                "Connection Check Failed",
+                f"Invalid configuration:\n{exc}",
+            )
+            return
+
+        # The command is shown in both dialogs so the user can always verify
+        # the connection externally.
+        command = make_destination(cfg.destination, Runner()).test_command_line()
+        try:
+            warnings, _ = test_destination_connection(cfg.destination)
+            message = "Destination is reachable and remote setup is verified!"
+            if warnings:
+                message += "\n\nWarnings:\n" + "\n".join(
+                    f"• {warning}" for warning in warnings
+                )
+            message += f"\n\nEquivalent shell command:\n{command}"
+            QMessageBox.information(
+                self.widget, "Connection Successful", message
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
-                self.widget, "Connection Check Failed", str(exc)
+                self.widget,
+                "Connection Check Failed",
+                f"{exc}\n\nEquivalent shell command:\n{command}",
             )
 
     def _on_save(self) -> None:

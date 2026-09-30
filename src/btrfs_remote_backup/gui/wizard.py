@@ -293,10 +293,14 @@ class WizardWindow:  # pragma: no cover - requires display
             from ..config import parse_config
 
             cfg = parse_config(config_dict)
-            test_destination_connection(cfg.destination)
-            QMessageBox.information(
-                self.widget, "Connection Successful", "Destination is reachable and verified!"
-            )
+            warnings, command = test_destination_connection(cfg.destination)
+            message = "Destination is reachable and verified!"
+            if warnings:
+                message += "\n\nWarnings:\n" + "\n".join(
+                    f"• {warning}" for warning in warnings
+                )
+            message += f"\n\nEquivalent shell command:\n{command}"
+            QMessageBox.information(self.widget, "Connection Successful", message)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self.widget, "Connection Failed", str(exc))
 

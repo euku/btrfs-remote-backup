@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from btrfs_remote_backup.core.setup import (
     PRESETS,
     detect_subvolumes,
@@ -76,12 +78,18 @@ def test_render_and_save_config_toml(tmp_path):
         },
         "local_retention": {"keep_snapshots": 2},
         "behaviour": {"allow_full_send": "ask", "notify": "errors"},
+        "paths": {
+            "snapshot_base": str(tmp_path / "snaps"),
+            "state": str(tmp_path / "state.db"),
+            "lock": str(tmp_path / "run.lock"),
+        },
     }
 
     toml_text = render_config_toml(data)
     assert "[schedule]" in toml_text
     assert "[[source]]" in toml_text
     assert "[destination]" in toml_text
+    assert "[paths]" in toml_text
 
     (tmp_path / "root").mkdir()
     (tmp_path / "home").mkdir()
@@ -90,3 +98,85 @@ def test_render_and_save_config_toml(tmp_path):
     assert cfg_file.exists()
     assert config_obj.destination.host == "backup.example.com"
     assert len(config_obj.sources) == 2
+    # Regression: the Paths & Advanced tab used to be dropped on save.
+    assert config_obj.snapshot_base == tmp_path / "snaps"
+    assert config_obj.state_path == tmp_path / "state.db"
+    assert config_obj.lock_path == tmp_path / "run.lock"
+
+
+# ---- per-subvolume warning checks (shared by CLI setup and GUI) -----------
+
+
+def test_check_subvolume_warnings_clean(tmp_path):
+    from btrfs_remote_backup.core.setup import check_subvolume_warnings
+
+    assert check_subvolume_warnings(tmp_path) == []
+
+
+def test_check_subvolume_warnings_missing_path(tmp_path):
+    from btrfs_remote_backup.core.setup import check_subvolume_warnings
+
+    warnings = check_subvolume_warnings(tmp_path / "nope")
+    assert any("does not exist" in w for w in warnings)
+
+
+def test_check_subvolume_warnings_docker_and_libvirt(tmp_path):
+    from btrfs_remote_backup.core.setup import check_subvolume_warnings
+
+    (tmp_path / "var/lib/docker").mkdir(parents=True)
+    (tmp_path / "var/lib/libvirt").mkdir(parents=True)
+    warnings = check_subvolume_warnings(tmp_path)
+    assert any("Docker" in w for w in warnings)
+    assert any("libvirt" in w for w in warnings)
+
+
+def test_check_subvolume_warnings_scoped_to_subvolume(tmp_path):
+    from btrfs_remote_backup.core.setup import check_subvolume_warnings
+
+    (tmp_path / "root" / "var/lib/docker").mkdir(parents=True)
+    (tmp_path / "home").mkdir()
+    assert any(
+        "Docker" in w for w in check_subvolume_warnings(tmp_path / "root")
+    )
+    assert check_subvolume_warnings(tmp_path / "home") == []
+
+
+def test_check_subvolume_warnings_active_swapfile(tmp_path):
+    from btrfs_remote_backup.core.setup import check_subvolume_warnings
+
+    swaps = tmp_path / "swaps"
+    swaps.write_text(
+        "Filename                                Type      Size     Used Priority\n"
+        f"{tmp_path}/swapfile                       file      2097148  0    -2\n"
+    )
+    warnings = check_subvolume_warnings(tmp_path, swaps_path=swaps)
+    assert any("swapfile" in w.lower() for w in warnings)
+
+
+def test_check_subvolume_warnings_swap_partition_is_ignored(tmp_path):
+    from btrfs_remote_backup.core.setup import check_subvolume_warnings
+
+    swaps = tmp_path / "swaps"
+    swaps.write_text(
+        "Filename                                Type      Size     Used Priority\n"
+        "/dev/sda2                               partition 2097148  0    -2\n"
+    )
+    assert check_subvolume_warnings(tmp_path, swaps_path=swaps) == []
+
+
+def test_active_swapfiles_parses_only_files(tmp_path):
+    from btrfs_remote_backup.core.setup import active_swapfiles
+
+    swaps = tmp_path / "swaps"
+    swaps.write_text(
+        "Filename                                Type      Size     Used Priority\n"
+        "/swapfile                               file      2097148  0    -2\n"
+        "/dev/sda2                               partition 2097148  0    -2\n"
+    )
+    assert active_swapfiles(swaps) == [Path("/swapfile")]
+
+
+def test_active_swapfiles_missing_proc(tmp_path):
+    from btrfs_remote_backup.core.setup import active_swapfiles
+
+    assert active_swapfiles(tmp_path / "missing") == []
