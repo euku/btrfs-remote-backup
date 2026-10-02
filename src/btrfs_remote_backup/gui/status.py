@@ -243,11 +243,13 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_cancel = QPushButton("Cancel Backup")
         self.btn_pause = QPushButton("Pause")
         self.btn_resume = QPushButton("Resume")
+        self.btn_refresh = QPushButton("Refresh")
 
         btn_layout.addWidget(self.btn_backup)
         btn_layout.addWidget(self.btn_cancel)
         btn_layout.addWidget(self.btn_pause)
         btn_layout.addWidget(self.btn_resume)
+        btn_layout.addWidget(self.btn_refresh)
         btn_layout.addStretch()
 
         status_layout.addLayout(btn_layout)
@@ -290,6 +292,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_cancel.clicked.connect(self._on_cancel)
         self.btn_pause.clicked.connect(self._on_pause)
         self.btn_resume.clicked.connect(self._on_resume)
+        self.btn_refresh.clicked.connect(self._on_refresh)
 
         self.btn_nav_restore.clicked.connect(self._on_nav_restore)
         self.btn_nav_history.clicked.connect(self._on_nav_history)
@@ -371,7 +374,9 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_destination.setText(view.destination_info)
         self.lbl_destination.setVisible(bool(view.destination_info))
 
+        has_error = False
         if connection_error:
+            has_error = True
             self._set_warning_html(
                 "<b>Backup service unreachable</b><br><br>"
                 + _html_escape(connection_error).replace("\n", "<br>")
@@ -382,9 +387,11 @@ class StatusWindow:  # pragma: no cover - requires a display
             dest_err = status.get("destination_error", "")
             last_error = status.get("last_error", "")
             if state == "error" and last_error:
+                has_error = True
                 first = last_error.splitlines()[0]
                 self._set_warning_html(f"<b>Backup error</b><br>{_html_escape(first)}")
             elif dest_check == "failed" and dest_err:
+                has_error = True
                 self._set_warning_html(
                     "<b>Destination check failed</b><br>"
                     + _html_escape(dest_err.splitlines()[0])
@@ -400,6 +407,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_resume.setVisible(
             view.is_paused and not view.can_cancel and connection_error is None
         )
+        self.btn_refresh.setVisible(has_error)
 
         # Show progress UI if a transfer is currently running.
         is_running = status.get("state") == "running" and connection_error is None
@@ -481,6 +489,9 @@ class StatusWindow:  # pragma: no cover - requires a display
         if self.applet:
             self.applet.action_resume()
             asyncio.get_event_loop().create_task(self.reload())
+
+    def _on_refresh(self) -> None:
+        asyncio.get_event_loop().create_task(self.reload())
 
     def _on_nav_restore(self) -> None:
         if self.applet:

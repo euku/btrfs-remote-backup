@@ -73,7 +73,7 @@ class RemoteBackupInterface(ServiceInterface):
         bytes_sent: x,
         speed_bps: x,
         elapsed: x,  # noqa: F821
-    ) -> sssxxxxxx:  # noqa: F821
+    ) -> sssxxxxx:  # noqa: F821
         return [source, stage, message, current, total, bytes_sent, speed_bps, elapsed]
 
     @signal()

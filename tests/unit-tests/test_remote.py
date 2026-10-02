@@ -66,8 +66,8 @@ def test_helper_via_sudo(runner, tmp_path):
 
 
 def test_helper_in_bare_mode(runner, tmp_path):
-    """Key-locked setup: authorized_keys command= runs sudo+helper for us,
-    so we must send bare verbs only."""
+    """Key-locked setup: authorized_keys command= runs sudo+helper for us.
+    We send env BTRFS_REMOTE_BACKUP_ROOT=... followed by bare verbs."""
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
     runner.expect(
@@ -79,7 +79,10 @@ def test_helper_in_bare_mode(runner, tmp_path):
     assert dest._helper_mode == "bare-helper"
     dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
     remote_arg = runner.calls[-1][-1]
-    assert remote_arg == "btrfs subvolume delete /mnt/backup-disk/backup/home/x"
+    assert remote_arg == (
+        "env BTRFS_REMOTE_BACKUP_ROOT=/mnt/backup-disk/backup "
+        "btrfs subvolume delete /mnt/backup-disk/backup/home/x"
+    )
     assert "/usr/local/sbin/helper" not in remote_arg
     assert "sudo" not in remote_arg
 
@@ -323,7 +326,7 @@ def test_test_command_line_with_helper_bare_mode(tmp_path, runner):
     )
     runner.expect("true", returncode=0)
     dest.check_reachable()
-    assert dest.test_command_line().endswith("true")
+    assert dest.test_command_line().endswith("true'")
 
 
 def test_local_test_command_line(runner):
@@ -356,7 +359,7 @@ def test_helper_compressed_receive_via_sudo(tmp_path, runner):
 
 
 def test_helper_compressed_receive_bare_mode(tmp_path, runner):
-    """In bare mode the helper is already running (locked key); send plain verb."""
+    """In bare mode the helper is already running (locked key); send env and plain verb."""
     import shlex
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
@@ -370,7 +373,9 @@ def test_helper_compressed_receive_bare_mode(tmp_path, runner):
         Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
     )
     parsed = shlex.split(argv[-1])
-    assert parsed[0] == "receive-zstd"
+    assert parsed[0] == "env"
+    assert parsed[1].startswith("BTRFS_REMOTE_BACKUP_ROOT=")
+    assert parsed[2] == "receive-zstd"
     assert "sudo" not in parsed
     assert parsed[-1].endswith("/home/transfer")
 

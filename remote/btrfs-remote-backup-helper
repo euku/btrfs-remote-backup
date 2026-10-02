@@ -97,6 +97,21 @@ fi
 
 verb=$1; shift
 
+if [[ "$verb" == "env" ]]; then
+    [[ $# -ge 1 ]] || die "no verb given after env"
+    verb=$1; shift
+fi
+
+while [[ "$verb" == *"="* ]]; do
+    var_name="${verb%%=*}"
+    var_value="${verb#*=}"
+    if [[ "$var_name" == "BTRFS_REMOTE_BACKUP_ROOT" ]]; then
+        BACKUP_ROOT="$var_value"
+    fi
+    [[ $# -ge 1 ]] || die "no verb given after env assignment"
+    verb=$1; shift
+done
+
 # The daemon sends real btrfs command lines; accept them and map to verbs.
 if [[ "$verb" == "btrfs" ]]; then
     sub=${1:-}; shift || true
@@ -123,16 +138,21 @@ case "$verb" in
         ;;
 
     mkdir)
-        # Tolerate a leading -p from the caller.
-        [[ "${1:-}" == "-p" ]] && shift
+        # Tolerate leading option flags (e.g. -p) from caller.
+        while [[ "${1:-}" == -* ]]; do
+            shift
+        done
         [[ $# -ge 1 ]] || die "mkdir needs at least one path"
         for path in "$@"; do
-            mkdir -p -- "$(check_path "$path")"
+            target=$(check_path "$path")
+            mkdir -p -- "$target"
         done
         ;;
 
     ls)
-        [[ "${1:-}" == "-1" ]] && shift
+        while [[ "${1:-}" == -* ]]; do
+            shift
+        done
         [[ $# -eq 1 ]] || die "ls needs exactly one path"
         target=$(check_path "$1")
         [[ -d "$target" ]] || exit 0
@@ -141,32 +161,42 @@ case "$verb" in
 
     show)
         [[ $# -eq 1 ]] || die "show needs exactly one path"
-        btrfs subvolume show -- "$(check_path "$1")"
+        target=$(check_path "$1")
+        btrfs subvolume show -- "$target"
         ;;
 
     list-subvolumes)
-        [[ "${1:-}" == "-o" ]] && shift
+        while [[ "${1:-}" == -* ]]; do
+            shift
+        done
         [[ $# -eq 1 ]] || die "list needs exactly one path"
-        btrfs subvolume list -o -- "$(check_path "$1")"
+        target=$(check_path "$1")
+        btrfs subvolume list -o -- "$target"
         ;;
 
     snapshot)
         # Only read-only snapshots; that is all the finalize step needs.
-        [[ "${1:-}" == "-r" ]] && shift
+        while [[ "${1:-}" == -* ]]; do
+            shift
+        done
         [[ $# -eq 2 ]] || die "snapshot needs a source and a target"
-        btrfs subvolume snapshot -r -- "$(check_path "$1")" "$(check_path "$2")"
+        src=$(check_path "$1")
+        dst=$(check_path "$2")
+        btrfs subvolume snapshot -r -- "$src" "$dst"
         ;;
 
     delete)
         [[ $# -ge 1 ]] || die "delete needs at least one path"
         for path in "$@"; do
-            btrfs subvolume delete -- "$(check_path "$path")"
+            target=$(check_path "$path")
+            btrfs subvolume delete -- "$target"
         done
         ;;
 
     receive)
         [[ $# -eq 1 ]] || die "receive needs exactly one path"
-        btrfs receive -- "$(check_path "$1")"
+        target=$(check_path "$1")
+        btrfs receive -- "$target"
         ;;
 
     receive-zstd)
@@ -175,8 +205,9 @@ case "$verb" in
         # ("zstd -d -c | btrfs receive ...") -- the helper's command parser
         # rejects shell metacharacters like '|' by design.
         [[ $# -eq 1 ]] || die "receive-zstd needs exactly one path"
+        target=$(check_path "$1")
         if command -v zstd >/dev/null 2>&1; then
-            zstd -d -c | btrfs receive -- "$(check_path "$1")"
+            zstd -d -c | btrfs receive -- "$target"
         else
             die "zstd is not installed on the destination"
         fi
@@ -184,12 +215,15 @@ case "$verb" in
 
     send)
         [[ $# -eq 1 ]] || die "send needs exactly one path"
-        btrfs send -- "$(check_path "$1")"
+        target=$(check_path "$1")
+        btrfs send -- "$target"
         ;;
 
     rm)
         # Only used to clear stale non-subvolume leftovers in transfer dirs.
-        [[ "${1:-}" == "-rf" ]] && shift
+        while [[ "${1:-}" == -* ]]; do
+            shift
+        done
         [[ $# -ge 1 ]] || die "rm needs at least one path"
         for path in "$@"; do
             resolved=$(check_path "$path")

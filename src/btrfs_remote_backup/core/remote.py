@@ -379,9 +379,11 @@ class SshDestination(DestinationBackend):
         mode = self._helper_mode or "sudo-helper"
         if mode == "bare-helper":
             # Locked-key mode: command="BTRFS_REMOTE_BACKUP_ROOT=<path> sudo -n
-            # <helper>" in authorized_keys is responsible for setting the env
-            # var and launching the helper as root; we send only bare verbs.
-            return argv
+            # <helper>" in authorized_keys launches the helper as root.
+            # We prepend "env BTRFS_REMOTE_BACKUP_ROOT=..." so the helper can update
+            # BACKUP_ROOT dynamically if the key's command= line uses an old default.
+            env_assign = f"BTRFS_REMOTE_BACKUP_ROOT={self.config.path}"
+            return ["env", env_assign, *argv]
         # sudo-helper (unlocked key, NOPASSWD sudoers rule): invoke the helper
         # through sudo -n with BTRFS_REMOTE_BACKUP_ROOT set inline, so the
         # helper's path sandbox uses the configured destination root even if
