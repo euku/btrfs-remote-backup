@@ -205,8 +205,8 @@ case "$verb" in
         # ("zstd -d -c | btrfs receive ...") -- the helper's command parser
         # rejects shell metacharacters like '|' by design.
         [[ $# -eq 1 ]] || die "receive-zstd needs exactly one path"
-        target=$(check_path "$1")
         if command -v zstd >/dev/null 2>&1; then
+            target=$(check_path "$1")
             zstd -d -c | btrfs receive -- "$target"
         else
             die "zstd is not installed on the destination"
