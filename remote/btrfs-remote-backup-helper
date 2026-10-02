@@ -17,6 +17,8 @@ set -euo pipefail
 
 # ================= CONFIGURATION =================
 # Every path argument must live under this directory.
+# setup-remote.sh rewrites the default on this next line via sed -- keep
+# the BACKUP_ROOT="..." pattern intact if you edit it by hand.
 BACKUP_ROOT="${BTRFS_REMOTE_BACKUP_ROOT:-/mnt/backup-disk/btrfs-send-laptop}"
 # =================================================
 
@@ -165,6 +167,19 @@ case "$verb" in
     receive)
         [[ $# -eq 1 ]] || die "receive needs exactly one path"
         btrfs receive -- "$(check_path "$1")"
+        ;;
+
+    receive-zstd)
+        # Receive a zstd-compressed send stream on stdin.  Provided so the
+        # client can enable compression without sending a shell pipeline
+        # ("zstd -d -c | btrfs receive ...") -- the helper's command parser
+        # rejects shell metacharacters like '|' by design.
+        [[ $# -eq 1 ]] || die "receive-zstd needs exactly one path"
+        if command -v zstd >/dev/null 2>&1; then
+            zstd -d -c | btrfs receive -- "$(check_path "$1")"
+        else
+            die "zstd is not installed on the destination"
+        fi
         ;;
 
     send)

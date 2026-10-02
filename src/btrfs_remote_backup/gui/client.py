@@ -42,7 +42,9 @@ class DBusBackupClient:
         self._bus: Any = None
         self._iface: Any = None
         self._status_handlers: list[Callable[[str], None]] = []
-        self._progress_handlers: list[Callable[[str, str, str, int, int], None]] = []
+        self._progress_handlers: list[
+            Callable[[str, str, str, int, int, int, int, int], None]
+        ] = []
 
     async def connect(self) -> None:
         from dbus_fast import BusType
@@ -67,7 +69,7 @@ class DBusBackupClient:
         self._status_handlers.append(handler)
 
     def on_progress_changed(
-        self, handler: Callable[[str, str, str, int, int], None]
+        self, handler: Callable[[str, str, str, int, int, int, int, int], None]
     ) -> None:
         self._progress_handlers.append(handler)
 
@@ -76,10 +78,18 @@ class DBusBackupClient:
             handler(state)
 
     def _dispatch_progress(
-        self, source: str, stage: str, message: str, current: int, total: int
+        self,
+        source: str,
+        stage: str,
+        message: str,
+        current: int,
+        total: int,
+        bytes_sent: int = 0,
+        speed_bps: int = 0,
+        elapsed: int = 0,
     ) -> None:
         for handler in self._progress_handlers:
-            handler(source, stage, message, current, total)
+            handler(source, stage, message, current, total, bytes_sent, speed_bps, elapsed)
 
     # ---- methods ---------------------------------------------------------
 

@@ -56,9 +56,51 @@ class TrayApplet:
 
         self._status: dict[str, str] = {"state": "idle"}
         self._windows: dict[str, object] = {}
+        self._needs_full_send: bool = False
 
         client.on_status_changed(lambda _state: self.schedule_refresh())
-        client.on_progress_changed(lambda *_args: self.schedule_refresh())
+        # Transient progress state stored so the status window can read it.
+        self._progress = {
+            "source": "", "stage": "", "message": "",
+            "current": 0, "total": 0,
+            "bytes_sent": 0, "speed_bps": 0, "elapsed": 0,
+            "speed_history": [],  # [(timestamp, bps)] for the last 60 seconds
+        }
+
+        def _on_progress(source, stage, message, current, total,
+                         bytes_sent, speed_bps, elapsed):
+            import time as _time
+            p = self._progress
+            p.update({
+                "source": source, "stage": stage, "message": message,
+                "current": current, "total": total,
+                "bytes_sent": bytes_sent, "speed_bps": speed_bps,
+                "elapsed": elapsed,
+            })
+            history = p["speed_history"]
+            now = _time.monotonic()
+            history.append((now, speed_bps))
+            cutoff = now - 60
+            while history and history[0][0] < cutoff:
+                history.pop(0)
+            self.schedule_refresh()
+            window = self._windows.get("status")
+            if window is not None:
+                try:
+                    window.update_progress(p)
+                except Exception:  # noqa: BLE001
+                    log.exception("status window update failed")
+
+        def _on_status(state):
+            # Clear progress when the run ends.
+            if state in ("idle", "error", "needs-attention", "paused"):
+                self._progress["stage"] = ""
+                self._progress["source"] = ""
+                self._progress["speed_history"].clear()
+            self.schedule_refresh()
+
+        client.on_status_changed(_on_status)
+        client.on_progress_changed(_on_progress)
 
     # ---- rendering -------------------------------------------------------
 
@@ -70,6 +112,7 @@ class TrayApplet:
 
     def _rebuild_menu(self, now: datetime | None = None) -> None:
         model = build_menu(self._status, now)
+        self._needs_full_send = model.needs_full_send
         self.menu.clear()
         handlers = {
             "status": self.action_status,
@@ -123,11 +166,72 @@ class TrayApplet:
     def action_backup(self) -> None:
         self._run(self._start_backup())
 
-    async def _start_backup(self) -> None:
+    def _confirm_full_send(self, reason: str) -> bool:
+        """Ask the user to confirm a full send; returns True if they agreed."""
+        from PyQt6.QtWidgets import QMessageBox
+
+        first_line = reason.splitlines()[0] if reason else (
+            "A full send is required because no snapshot exists on the destination yet."
+        )
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Full send required")
+        box.setText(
+            "The first backup to this destination must send the entire subvolume. "
+            "This can take a long time and use a lot of network bandwidth."
+        )
+        box.setInformativeText(first_line)
+        box.setDetailedText(reason)
+        full_btn = box.addButton("Start Full Backup", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(full_btn)
+        box.exec()
+        return box.clickedButton() is full_btn
+
+    def _connection_help(self) -> str:
+        from ..core.sysd import daemon_diagnostic
+        help_text = (
+            "The btrfs-remote-backup daemon is not running or not reachable.\n\n"
+            "Try starting it:\n"
+            "  sudo systemctl start btrfs-remote-backup-daemon\n"
+            "  sudo systemctl enable --now btrfs-remote-backup-daemon\n"
+            "  systemctl status btrfs-remote-backup-daemon\n"
+        )
         try:
-            await self.client.start_backup([], False)
+            diag = daemon_diagnostic()
+            if diag:
+                log.warning("daemon diagnostics:\n%s", diag)
+                help_text += "\nDiagnostics:\n" + diag
+        except Exception as diag_exc:  # noqa: BLE001
+            help_text += f"\n(could not collect diagnostics: {diag_exc})"
+        return help_text
+
+    async def _start_backup(self) -> None:
+        if not self.client.connected:
+            self.notify("Could not start backup", self._connection_help(), error=True)
+            return
+
+        force_full = False
+        needs_full = bool(getattr(self, "_needs_full_send", False))
+        if needs_full:
+            # Prompt on the GUI thread.
+            from PyQt6.QtWidgets import QApplication
+            QApplication.processEvents()
+            reason = self._status.get("last_error", "")
+            confirmed = await asyncio.get_event_loop().run_in_executor(
+                None, self._confirm_full_send, reason
+            )
+            if not confirmed:
+                return
+            force_full = True
+
+        try:
+            await self.client.start_backup([], force_full)
         except Exception as exc:  # noqa: BLE001
-            self.notify("Could not start backup", str(exc), error=True)
+            message = str(exc)
+            if "not connected" in message.lower():
+                message = self._connection_help()
+            self.notify("Could not start backup", message, error=True)
         await self.refresh()
 
     def action_cancel(self) -> None:
@@ -156,7 +260,7 @@ class TrayApplet:
 
         window = self._windows.get("status")
         if window is None:
-            window = StatusWindow(self.client, applet=self)
+            window = StatusWindow(self.client, applet=self, progress=self._progress)
             self._windows["status"] = window
         window.show()
         window.raise_()

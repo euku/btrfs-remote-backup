@@ -23,9 +23,15 @@ class FakeRunner:
     default: CompletedCommand | None = None
     calls: list[list[str]] = field(default_factory=list)
 
-    def expect(self, pattern: str, stdout: str = "", returncode: int = 0) -> None:
+    def expect(
+        self,
+        pattern: str,
+        stdout: str = "",
+        returncode: int = 0,
+        stderr: str = "",
+    ) -> None:
         """Register a response for any command containing ``pattern``."""
-        self.responses[pattern] = CompletedCommand([], returncode, stdout, "")
+        self.responses[pattern] = CompletedCommand([], returncode, stdout, stderr)
 
     def run(self, argv, *, check=True, input_text=None, mutating=True):
         self.calls.append(list(argv))

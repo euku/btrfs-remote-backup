@@ -153,3 +153,46 @@ def test_btrfs_subvolume_action_allowlist(root):
     result = run(root, "btrfs", "subvolume", "sync", str(root / "home"))
     assert result.returncode != 0
     assert "unsupported btrfs subvolume action" in result.stderr
+
+
+def test_receive_zstd_reports_missing_zstd(root):
+    # Run with PATH pointing only to bash's directory so zstd cannot be found,
+    # but bash itself can still be re-exec'd if needed.
+    env = dict(
+        os.environ,
+        BTRFS_REMOTE_BACKUP_ROOT=str(root),
+        PATH="/usr/bin:/bin",
+    )
+    # Pick a PATH that definitely does not contain zstd: /nonexistent.
+    # We need sh in PATH for pipe handling, but not zstd.
+    import shutil as _shutil
+    if _shutil.which("zstd", path=env["PATH"]) is not None:
+        # zstd is actually in /usr/bin; point PATH somewhere empty of it.
+        env["PATH"] = ""
+    # Use absolute bash path so an empty PATH still works.
+    result = subprocess.run(
+        ["/usr/bin/bash", str(HELPER), "receive-zstd", str(root / "home" / "transfer")],
+        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+    )
+    assert result.returncode != 0
+    assert "zstd is not installed" in result.stderr
+
+
+def test_receive_zstd_via_ssh_original_command(root):
+    """Regression guard: the receive-zstd verb must be invocable through
+    SSH_ORIGINAL_COMMAND without triggering the shell-metacharacter filter.
+    """
+    cmd = f"receive-zstd {root / 'home' / 'transfer'}"
+    # We don't require zstd on the test host; if zstd is absent the helper
+    # exits non-zero *after* argument parsing, which is what we care about.
+    result = run(root, ssh_command=cmd)
+    # Must not be rejected by the metacharacter guard (which prints
+    # "refusing command with shell metacharacters").
+    assert "refusing command with shell metacharacters" not in result.stderr
+
+
+def test_receive_zstd_refuses_pipes_in_ssh_command(root):
+    cmd = "receive-zstd /x | touch /tmp/pwn"
+    result = run(root, ssh_command=cmd)
+    assert result.returncode != 0
+    assert "refusing command with shell metacharacters" in result.stderr

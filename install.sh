@@ -50,8 +50,54 @@ for mo in po/*/LC_MESSAGES/btrfs-remote-backup.mo; do
 done
 
 echo ">> Installing data files"
-install -Dm644 data/systemd/btrfs-remote-backup-daemon.service \
-    "$SYSCONFDIR/systemd/system/btrfs-remote-backup-daemon.service"
+
+# Resolve where pip actually placed the console_script, because on Debian/
+# Ubuntu --break-system-packages installs into /usr/local/bin while the
+# unit template hardcodes /usr/bin.  Substitute the real path into the
+# unit file before installing it so ExecStart always points at an
+# existing binary (the status=203/EXEC footgun).
+DAEMON_BIN="$(command -v btrfs-remote-backup-daemon || true)"
+if [[ -z "$DAEMON_BIN" ]]; then
+    die "could not locate btrfs-remote-backup-daemon on PATH after pip install"
+fi
+echo ">> Daemon binary: $DAEMON_BIN"
+
+install -Dm644 /dev/stdin "$SYSCONFDIR/systemd/system/btrfs-remote-backup-daemon.service" <<EOF
+[Unit]
+Description=Btrfs Remote Backup service
+Documentation=https://github.com/euku/btrfs-remote-backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$DAEMON_BIN
+Restart=on-failure
+RestartSec=10
+
+# Hardening. btrfs send/receive and snapshot creation need CAP_SYS_ADMIN, and
+# reading every file to snapshot needs CAP_DAC_READ_SEARCH; nothing else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 install -Dm644 data/systemd/btrfs-remote-backup.service \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.service"
 install -Dm644 data/systemd/btrfs-remote-backup.timer \

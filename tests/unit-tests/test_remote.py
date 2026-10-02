@@ -42,17 +42,41 @@ def test_privileged_commands_get_sudo(runner):
     assert runner.called_with("sudo -n btrfs subvolume delete")
 
 
-def test_helper_commands_are_sent_bare(runner):
-    """With a helper, the key is locked to it via authorized_keys.
-
-    sshd runs the helper itself and passes our command through
-    SSH_ORIGINAL_COMMAND, so the client must send the bare verb command and
-    must NOT prepend the helper path -- otherwise the helper rejects its own
-    path as an unsupported verb (regression test for the "unsupported verb:
-    /…/btrfs-remote-backup-helper" failure).
+def test_helper_via_sudo(runner, tmp_path):
+    """Default helper mode (unlocked-key setup from setup-remote.sh):
+    we invoke the helper via sudo -n with BTRFS_REMOTE_BACKUP_ROOT passed
+    inline so the helper's sandbox matches the configured destination.
     """
-    config = Destination(**{**SSH_CONFIG.__dict__, "helper": "/usr/local/sbin/helper"})
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
+    # Order matters: FakeRunner returns the FIRST matching pattern, and
+    # "true" is a substring of the env-prefixed command too, so register
+    # the more specific pattern first.
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1, stderr="bash: true: command not found")
+    dest.check_reachable()
+    assert dest._helper_mode == "sudo-helper"
+    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
+    remote_arg = runner.calls[-1][-1]
+    assert remote_arg.startswith("sudo -n BTRFS_REMOTE_BACKUP_ROOT=")
+    assert "/usr/local/sbin/helper" in remote_arg
+    assert "btrfs subvolume delete" in remote_arg
+    assert "| " not in remote_arg  # no shell pipe
+
+
+def test_helper_in_bare_mode(runner, tmp_path):
+    """Key-locked setup: authorized_keys command= runs sudo+helper for us,
+    so we must send bare verbs only."""
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    dest = SshDestination(config, runner)
+    runner.expect(
+        "sudo -n /usr/local/sbin/helper true",
+        returncode=1, stderr="sudo: a password is required",
+    )
+    runner.expect("true", returncode=0)
+    dest.check_reachable()
+    assert dest._helper_mode == "bare-helper"
     dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
     remote_arg = runner.calls[-1][-1]
     assert remote_arg == "btrfs subvolume delete /mnt/backup-disk/backup/home/x"
@@ -60,11 +84,16 @@ def test_helper_commands_are_sent_bare(runner):
     assert "sudo" not in remote_arg
 
 
-def test_helper_ping_is_bare_true(runner):
-    config = Destination(**{**SSH_CONFIG.__dict__, "helper": "/usr/local/sbin/helper"})
+def test_helper_ping_via_sudo(runner, tmp_path):
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1)
+    dest.check_reachable()
     dest.exec(["true"], check=False, mutating=False)
-    assert runner.calls[-1][-1] == "true"
+    assert runner.called_with("/usr/local/sbin/helper true")
+    assert runner.called_with("BTRFS_REMOTE_BACKUP_ROOT=")
 
 
 def test_paths_with_spaces_are_quoted_not_split(runner):
@@ -257,7 +286,9 @@ def test_local_destination_requires_existing_path(tmp_path, runner):
 
     (tmp_path / "nowhere").unlink()
     (tmp_path / "nowhere").mkdir()
-    assert dest.check_reachable() == []
+    warnings = dest.check_reachable()
+    # zstd may be absent in the test environment; that's a non-fatal warning.
+    assert all("zstd" in w or "uncompressed" in w for w in warnings)
 
 
 def test_test_command_line_matches_ssh_invocation(tmp_path, runner):
@@ -269,11 +300,149 @@ def test_test_command_line_matches_ssh_invocation(tmp_path, runner):
     assert command.endswith("true")
 
 
-def test_test_command_line_with_helper_sends_bare_verb(tmp_path, runner):
+def test_test_command_line_with_helper_sudo_mode(tmp_path, runner):
+    """test_command_line should reflect the probed sudo-helper mode (with
+    BTRFS_REMOTE_BACKUP_ROOT passed inline)."""
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
-    assert dest.test_command_line().endswith("backup.example.net true")
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1)
+    dest.check_reachable()
+    cmd = dest.test_command_line()
+    assert "/usr/local/sbin/helper true" in cmd
+    assert "BTRFS_REMOTE_BACKUP_ROOT=" in cmd
+
+
+def test_test_command_line_with_helper_bare_mode(tmp_path, runner):
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    dest = SshDestination(config, runner)
+    runner.expect(
+        "sudo -n /usr/local/sbin/helper true",
+        returncode=1, stderr="sudo: a password is required",
+    )
+    runner.expect("true", returncode=0)
+    dest.check_reachable()
+    assert dest.test_command_line().endswith("true")
 
 
 def test_local_test_command_line(runner):
     assert LocalDestination(LOCAL_CONFIG, runner).test_command_line() == "true"
+
+
+def test_helper_compressed_receive_via_sudo(tmp_path, runner):
+    """In sudo-helper mode we send: sudo -n BTRFS_REMOTE_BACKUP_ROOT=<path>
+    <helper> receive-zstd <path>. No shell metacharacters (|) appear."""
+    import shlex
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    dest = SshDestination(config, runner)
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1)
+    dest.check_reachable()
+    argv = dest.receive_argv(
+        Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
+    )
+    assert argv[0] == "ssh"
+    remote_cmd = argv[-1]
+    for bad in ("|", ";", "&", "$(", "`"):
+        assert bad not in remote_cmd, f"'{bad}' found in: {remote_cmd}"
+    parsed = shlex.split(remote_cmd)
+    assert parsed[:2] == ["sudo", "-n"]
+    assert parsed[2].startswith("BTRFS_REMOTE_BACKUP_ROOT=")
+    assert parsed[3] == "/usr/local/sbin/helper"
+    assert parsed[4] == "receive-zstd"
+    assert parsed[-1].endswith("/home/transfer")
+
+
+def test_helper_compressed_receive_bare_mode(tmp_path, runner):
+    """In bare mode the helper is already running (locked key); send plain verb."""
+    import shlex
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    dest = SshDestination(config, runner)
+    runner.expect(
+        "sudo -n /usr/local/sbin/helper true",
+        returncode=1, stderr="sudo: a password is required",
+    )
+    runner.expect("true", returncode=0)
+    dest.check_reachable()
+    argv = dest.receive_argv(
+        Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
+    )
+    parsed = shlex.split(argv[-1])
+    assert parsed[0] == "receive-zstd"
+    assert "sudo" not in parsed
+    assert parsed[-1].endswith("/home/transfer")
+
+
+def test_helper_plain_receive_uses_sudo_helper(tmp_path, runner):
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    dest = SshDestination(config, runner)
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1)
+    dest.check_reachable()
+    argv = dest.receive_argv(
+        Path("/mnt/backup-disk/backup/home/transfer"), compressed=False
+    )
+    import shlex
+    parsed = shlex.split(argv[-1])
+    assert parsed[:2] == ["sudo", "-n"]
+    assert parsed[2].startswith("BTRFS_REMOTE_BACKUP_ROOT=")
+    assert parsed[3] == "/usr/local/sbin/helper"
+    assert parsed[4] == "btrfs"
+    assert "receive" in parsed
+
+
+def test_sudo_ssh_compressed_receive_still_uses_pipe(runner, tmp_path):
+    """Without a helper we delegate the pipe to the remote shell."""
+    config = _ssh_config_with(tmp_path, helper=None)
+    dest = SshDestination(config, runner)
+    runner.expect("true", returncode=0)
+    runner.expect("sudo -n true", returncode=0)
+    dest.check_reachable()
+    argv = dest.receive_argv(
+        Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
+    )
+    assert "zstd -d -c | " in argv[-1]
+
+
+def test_probe_compression_detects_old_helper(runner, tmp_path):
+    """A helper that prints 'unsupported verb' must be flagged as not supporting zstd."""
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1)
+    dest = SshDestination(config, runner)
+    dest.check_reachable()
+    # The probe command also goes through _wrap() so it is prefixed with
+    # BTRFS_REMOTE_BACKUP_ROOT=… — register a specific probe response AFTER
+    # check_reachable() so the existing BTRFS expect is consumed by the
+    # check_reachable() exec(true) call.
+    runner.expect(
+        "receive-zstd",
+        returncode=1,
+        stderr="helper: unsupported verb: receive-zstd",
+    )
+    # Consume the existing BTRFS= response for check_reachable then
+    # re-add a more specific probe expectation by overriding the responses
+    # dict: replace the BTRFS entry with one keyed on receive-zstd.
+    runner.responses.pop("BTRFS_REMOTE_BACKUP_ROOT=", None)
+    assert dest.probe_compression() is False
+
+
+def test_probe_compression_detects_new_helper(runner, tmp_path):
+    """A new helper says 'receive-zstd needs exactly one path'."""
+    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
+    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
+    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
+    runner.expect("true", returncode=1)
+    dest = SshDestination(config, runner)
+    dest.check_reachable()
+    runner.responses.pop("BTRFS_REMOTE_BACKUP_ROOT=", None)
+    runner.expect(
+        "receive-zstd",
+        returncode=1,
+        stderr="helper: receive-zstd needs exactly one path",
+    )
+    assert dest.probe_compression() is True

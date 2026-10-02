@@ -357,6 +357,34 @@ def cmd_check(args: argparse.Namespace, config: Config) -> int:
     except BtrfsRemoteBackupError as exc:
         print(f"destination {destination.describe()}: FAILED\n  {exc}")
         problems += 1
+    # Daemon health check (best-effort).  We only flag it as a problem when
+    # the unit file exists and systemd is reachable but the service isn't
+    # active; on systems without systemd (containers, the test sandbox,
+    # non-systemd distros) or on machines where the unit has never been
+    # installed (LoadState=not-found) we print an informational line so the
+    # user knows, but do NOT fail the check -- `btrfs-remote-backup check`
+    # is primarily for validating config and destination reachability.
+    daemon_state = ""
+    try:
+        import shutil
+        if shutil.which("systemctl"):
+            from ..core.sysd import daemon_diagnostic
+            diag = daemon_diagnostic()
+            first_line = diag.splitlines()[0] if diag else ""
+            if "Failed to connect to bus" in diag:
+                # systemd isn't reachable in this session (container, etc.).
+                pass
+            elif "LoadState=not-found" in first_line:
+                print("daemon: unit not installed (normal for manual/CLI-only runs)")
+            elif "ActiveState=active" in first_line and "SubState=running" in first_line:
+                print("daemon: running")
+            else:
+                print("daemon: NOT RUNNING")
+                print("  " + diag.replace("\n", "\n  "))
+                daemon_state = "failed"
+    except Exception as exc:  # noqa: BLE001
+        print(f"daemon: could not query ({exc})")
+    problems += 1 if daemon_state == "failed" else 0
     return 1 if problems else 0
 
 

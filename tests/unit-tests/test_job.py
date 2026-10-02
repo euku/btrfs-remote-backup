@@ -127,10 +127,14 @@ def env(tmp_path, runner, monkeypatch):
 
     pipelines: list[list[list[str]]] = []
 
-    def fake_run_pipeline(stages, _runner):
+    def fake_run_pipeline(stages, _runner, **kwargs):
         from btrfs_remote_backup.core.transfer import TransferResult
 
         pipelines.append(stages)
+        on_progress = kwargs.get("on_progress")
+        if on_progress is not None:
+            # Simulate one progress sample so the callback is exercised.
+            on_progress(1024, 1024.0, 1.0)
         if destination.fail_transfer:
             return TransferResult(1, 0, "send exploded", "")
         return TransferResult(0, 0, "", "")
@@ -299,7 +303,11 @@ def test_new_snapshot_is_protected_even_under_zero_retention(env, tmp_path):
 def test_progress_callback_receives_stages(env):
     seen: list[str] = []
     job = env.make_job(force_full=True)
-    job.on_progress = lambda stage, message: seen.append(stage)
+
+    def _cb(stage, message, *_args):
+        seen.append(stage)
+
+    job.on_progress = _cb
     job.run()
     assert "preflight" in seen
     assert "snapshot" in seen

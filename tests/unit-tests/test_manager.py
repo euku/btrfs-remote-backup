@@ -155,7 +155,7 @@ def test_progress_is_published(manager, monkeypatch):
     )
 
     def fake_run(self):
-        self.on_progress("transfer", "sending data")
+        self.on_progress("transfer", "sending data", 0, 0.0, 0.0)
         return JobResult(source=self.source.name, status="success")
 
     monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
