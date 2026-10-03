@@ -46,6 +46,12 @@ class Progress:
     message: str = ""
     current: int = 0
     total: int = 0
+    #: Bytes transferred so far during an active transfer.
+    bytes_sent: int = 0
+    #: Instantaneous transfer speed in bytes/sec, 0 when idle.
+    speed_bps: float = 0.0
+    #: Elapsed seconds since the transfer started.
+    elapsed: float = 0.0
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -54,6 +60,9 @@ class Progress:
             "message": self.message,
             "current": str(self.current),
             "total": str(self.total),
+            "bytes_sent": str(self.bytes_sent),
+            "speed_bps": f"{self.speed_bps:.0f}",
+            "elapsed": f"{self.elapsed:.1f}",
         }
 
 
@@ -262,9 +271,21 @@ class JobManager:
                         log.info("run cancelled before %s", source.name)
                         break
 
-                    def on_progress(stage: str, message: str, name=source.name) -> None:
+                    def on_progress(
+                        stage: str,
+                        message: str,
+                        bytes_sent: int = 0,
+                        speed_bps: float = 0.0,
+                        elapsed: float = 0.0,
+                        name=source.name,
+                    ) -> None:
                         self.status.progress = Progress(
-                            source=name, stage=stage, message=message
+                            source=name,
+                            stage=stage,
+                            message=message,
+                            bytes_sent=bytes_sent,
+                            speed_bps=speed_bps,
+                            elapsed=elapsed,
                         )
                         self._publish()
 

@@ -22,17 +22,27 @@ from .core.parents import ParentMatch, explain_no_parent, resolve_parent
 from .core.remote import DestinationBackend
 from .core.retention import plan_local_retention, plan_retention
 from .core.snapshots import Snapshot, format_timestamp
-from .core.transfer import build_pipeline, render_pipeline, run_pipeline
-from .errors import (
-    BtrfsError,
-    FullSendRequired,
-    TransferError,
+from .core.transfer import (
+    build_pipeline,
+    render_pipeline,
+    run_pipeline,
 )
+from .core.transfer import (
+    format_bytes as _format_bytes,
+)
+from .core.transfer import (
+    format_duration as _format_duration,
+)
+from .core.transfer import (
+    format_speed as _format_speed,
+)
+from .errors import BtrfsError, FullSendRequired, TransferError
 from .state import StateStore
 
 log = logging.getLogger(__name__)
 
-ProgressCallback = Callable[[str, str], None]
+# (stage, message, bytes_sent, speed_bps, elapsed)
+ProgressCallback = Callable[[str, str, int, float, float], None]
 
 
 @dataclass
@@ -65,10 +75,18 @@ class BackupJob:
 
     # ---- helpers ---------------------------------------------------------
 
-    def _progress(self, stage: str, message: str) -> None:
+    def _progress(
+        self,
+        stage: str,
+        message: str,
+        *,
+        bytes_sent: int = 0,
+        speed_bps: float = 0.0,
+        elapsed: float = 0.0,
+    ) -> None:
         log.info("[%s] %s: %s", self.source.name, stage, message)
         if self.on_progress:
-            self.on_progress(stage, message)
+            self.on_progress(stage, message, bytes_sent, speed_bps, elapsed)
 
     @property
     def local_snapshot_dir(self) -> Path:
@@ -154,18 +172,40 @@ class BackupJob:
         temp_dir = self.destination.transfer_dir(self.source.name)
         parent_path = parent.local.path if parent else None
         send_argv = self.btrfs.send_argv(snapshot_path, parent_path)
-        receive_argv = self.destination.receive_argv(temp_dir)
+        receiver_supports_zstd = getattr(self.destination, "can_compress", True)
         stages = build_pipeline(
             send_argv,
-            receive_argv,
+            lambda compressed: self.destination.receive_argv(temp_dir, compressed=compressed),
             compression=self.config.destination.compression,
             bandwidth_limit_kbps=self.config.destination.bandwidth_limit_kbps,
             remote=self.config.destination.is_remote,
+            receiver_supports_zstd=receiver_supports_zstd,
         )
+        if not receiver_supports_zstd and self.config.destination.compression != "none":
+            self._progress(
+                "transfer",
+                "note: receiver does not support zstd compression; falling back to plain send",
+            )
         strategy = "incremental" if parent else "full"
         self._progress("transfer", f"{strategy} send: {render_pipeline(stages)}")
 
-        result = run_pipeline(stages, self.btrfs.runner)
+        last_msg = {"value": ""}
+
+        def tp_progress(bytes_sent: int, bps: float, elapsed: float) -> None:
+            if not self.on_progress:
+                return
+            msg = (
+                f"{strategy}: {_format_bytes(bytes_sent)} sent, "
+                f"{_format_speed(bps)}, {_format_duration(elapsed)} elapsed"
+            )
+            if msg == last_msg["value"]:
+                return
+            last_msg["value"] = msg
+            self.on_progress("transfer", msg, bytes_sent, bps, elapsed)
+
+        result = run_pipeline(
+            stages, self.btrfs.runner, on_progress=tp_progress if self.on_progress else None
+        )
         if not result.ok:
             details = []
             if result.send_returncode != 0:

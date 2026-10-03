@@ -111,10 +111,32 @@ def test_error_without_history_defaults_to_never_ran():
 
 def test_needs_attention_state():
     view = build_view(
-        {"state": "needs-attention", "last_error": "a full send is required"}, NOW
+        {"state": "needs-attention", "last_error": "something else"}, NOW
     )
     assert view.icon == ICON_WARNING
     assert view.status == SNI_NEEDS_ATTENTION
+    assert not view.needs_full_send
+
+
+def test_needs_full_send_flags_full_send_prompt():
+    view = build_view(
+        {"state": "needs-attention",
+         "last_error": "root: needs-full-send -- a full send is required for 'root'"},
+        NOW,
+    )
+    assert view.needs_full_send
+    assert "full send" in view.title.lower()
+
+
+def test_menu_labelled_for_full_send():
+    menu = build_menu(
+        {"state": "needs-attention",
+         "last_error": "root: needs-full-send -- a full send is required for 'root'"},
+        NOW,
+    )
+    entries = dict((a, (lbl, en)) for a, lbl, en in menu.entries())
+    assert "Full Send" in entries["backup"][0]
+    assert entries["backup"][1] is True
 
 
 def test_paused_state():

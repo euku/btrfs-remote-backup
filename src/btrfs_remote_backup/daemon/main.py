@@ -101,7 +101,10 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
     await stop.wait()
     ticker.cancel()
     log.info("shutting down")
-    bus.disconnect()
+    try:
+        bus.disconnect()
+    except Exception as exc:  # noqa: BLE001
+        log.debug("bus disconnect error during shutdown ignored: %s", exc)
     return 0
 
 

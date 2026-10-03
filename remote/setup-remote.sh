@@ -90,7 +90,12 @@ if [[ -z "${CLIENT_PUB_KEY:-}" ]]; then
     CLIENT_PUB_KEY=$(cat "$KEY_FILE.pub")
 fi
 
-RESTRICTED_ENTRY="command=\"$HELPER_DEST\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $CLIENT_PUB_KEY"
+# Pass BACKUP_PATH through to the helper even though sudo strips most of the
+# environment -- otherwise the helper falls back to its compiled-in default
+# and rejects every path with "path outside backup root".
+# Single-quote BACKUP_PATH so paths with spaces/shell characters survive
+# sshd's command= processing intact.
+RESTRICTED_ENTRY="command=\"BTRFS_REMOTE_BACKUP_ROOT='$BACKUP_PATH' sudo -n $HELPER_DEST\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $CLIENT_PUB_KEY"
 if ! grep -qF "$CLIENT_PUB_KEY" "$AUTH_KEYS"; then
     echo "$RESTRICTED_ENTRY" >> "$AUTH_KEYS"
     echo ">> Added SSH public key to $AUTH_KEYS"

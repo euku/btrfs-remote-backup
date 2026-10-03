@@ -245,7 +245,7 @@ def test_interface_introspects_with_expected_signatures(config):
     assert sig_out("BrowseSnapshot") == "aa{ss}"
 
     signals = {s.name: s for s in xml.signals}
-    assert "".join(a.signature for a in signals["ProgressChanged"].args) == "sssxx"
+    assert "".join(a.signature for a in signals["ProgressChanged"].args) == "sssxxxxx"
     assert "StatusChanged" in signals
 
     properties = {p.name for p in xml.properties}

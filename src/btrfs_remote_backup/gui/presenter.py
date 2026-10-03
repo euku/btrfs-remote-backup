@@ -40,6 +40,12 @@ class TrayView:
     is_paused: bool = False
     #: Human-readable destination health line ("" while unchecked).
     destination_info: str = ""
+    #: True when the daemon reports a source needs a full send and the user
+    #: must confirm one.  The tray/status window should label the backup
+    #: action accordingly and prompt before sending.
+    needs_full_send: bool = False
+    #: When needs_full_send is True, a human-readable explanation.
+    full_send_reason: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {"icon": self.icon, "status": self.status, "tooltip": self.tooltip}
@@ -158,11 +164,14 @@ def _build_view(status: dict[str, str], now: datetime) -> TrayView:
 
     if state == "needs-attention":
         first = last_error.splitlines()[0] if last_error else "Action required"
+        needs_full = "needs-full-send" in last_error or "a full send is required" in last_error
         return TrayView(
             icon=ICON_WARNING,
             status=SNI_NEEDS_ATTENTION,
-            title="Action required",
+            title="Full send required" if needs_full else "Action required",
             tooltip=first,
+            needs_full_send=needs_full,
+            full_send_reason=last_error,
         )
 
     if state == "paused":
@@ -203,16 +212,18 @@ class MenuModel:
     can_backup: bool
     can_cancel: bool
     is_paused: bool
+    needs_full_send: bool = False
     pause_options: tuple[tuple[str, int], ...] = field(
         default=(("For 1 hour", 60), ("Until tomorrow", 720), ("Until re-enabled", 0))
     )
 
     def entries(self) -> list[tuple[str, str, bool]]:
         """``(action_id, label, enabled)`` triples in display order."""
+        backup_label = "Back Up Now (Full Send)…" if self.needs_full_send else "Back Up Now"
         items: list[tuple[str, str, bool]] = [
             ("header", self.last_backup_label, False),
             ("status", "Status & Overview…", True),
-            ("backup", "Back Up Now", self.can_backup),
+            ("backup", backup_label, self.can_backup),
         ]
         if self.can_cancel:
             items.append(("cancel", "Cancel Backup", True))
@@ -238,6 +249,7 @@ def build_menu(status: dict[str, str], now: datetime | None = None) -> MenuModel
         can_backup=view.can_backup,
         can_cancel=view.can_cancel,
         is_paused=view.is_paused,
+        needs_full_send=view.needs_full_send,
     )
 
 

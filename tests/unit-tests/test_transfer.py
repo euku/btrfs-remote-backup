@@ -53,6 +53,62 @@ def test_local_decompression_wraps_in_sh(monkeypatch):
     assert "zstd -d -c | btrfs receive" in stages[-1][-1]
 
 
+def test_callable_receiver_provides_compressed_argv(monkeypatch):
+    """Destination backends that know how to safely decompress expose it
+    via a callable that returns the right argv for each case."""
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    calls: list[bool] = []
+
+    def receive(compressed: bool) -> list[str]:
+        calls.append(compressed)
+        return ["ssh", "host", "receive-zstd" if compressed else "receive"]
+
+    stages = build_pipeline(SEND, receive, compression="zstd", remote=True)
+    assert calls == [True]
+    assert stages[-1][-1] == "receive-zstd"
+
+
+def test_callable_receiver_uncompressed(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    calls: list[bool] = []
+
+    def receive(compressed: bool) -> list[str]:
+        calls.append(compressed)
+        return ["ssh", "host", "receive"]
+
+    stages = build_pipeline(SEND, receive, compression="zstd", remote=True)
+    assert calls == [False]
+    assert stages[-1][-1] == "receive"
+
+
+def test_auto_compression_uses_callable_result(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    stages = build_pipeline(
+        SEND,
+        lambda compressed: ["ssh", "host", "recv-z" if compressed else "recv"],
+        compression="auto",
+        remote=True,
+    )
+    assert stages[1][0] == "zstd"
+    assert stages[-1][-1] == "recv-z"
+
+
+def test_compression_disabled_when_receiver_cannot_decompress(monkeypatch):
+    """Regression guard: when a remote helper doesn't know receive-zstd we must
+    NOT add zstd to the pipeline, otherwise the transfer fails with
+    'unsupported verb'."""
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    stages = build_pipeline(
+        SEND,
+        lambda compressed: ["ssh", "host", "recv-z" if compressed else "recv"],
+        compression="zstd",
+        remote=True,
+        receiver_supports_zstd=False,
+    )
+    assert all(stage[0] != "zstd" for stage in stages)
+    assert stages[-1][-1] == "recv"
+
+
 def test_render_pipeline():
     rendered = render_pipeline([["a", "b c"], ["d"]])
     assert rendered == "a 'b c' | d"

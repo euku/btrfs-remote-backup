@@ -50,6 +50,7 @@ MAX_CONTENT_BYTES: int = 1_048_576  # largest payload accepted per request (1 Mi
 MAX_PATH_BYTES: int = 4096
 
 _REQUEST_VERB = "write"
+_SYSTEMCTL_VERB = "systemctl"
 
 _LAST_AUTH_TIME: float = 0.0
 _HELPER: subprocess.Popen[str] | None = None
@@ -76,6 +77,64 @@ def is_auth_valid(now: float | None = None) -> bool:
     if (now - _LAST_AUTH_TIME) >= AUTH_CACHE_SECONDS:
         return False
     return _HELPER is not None and _HELPER.poll() is None
+
+
+def start_daemon_service_privileged() -> str:
+    """Run systemctl daemon-reload, start, enable and status using privileged helper."""
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
+
+    request = f"{_SYSTEMCTL_VERB}\n"
+
+    with _LOCK:
+        helper = _HELPER
+        if is_auth_valid() and helper is not None:
+            try:
+                return _request_systemctl(helper, request)
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+
+        _stop_helper()
+        helper = _spawn_helper()
+        _HELPER = helper
+        try:
+            output = _request_systemctl(helper, request)
+        except _TransportError as exc:
+            _stop_helper()
+            raise PermissionError(
+                f"Could not start backup service with administrator privileges: {exc}"
+            ) from exc
+        except PermissionError:
+            _LAST_AUTH_TIME = time.time()
+            raise
+        _LAST_AUTH_TIME = time.time()
+        log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+        return output
+
+
+def _request_systemctl(helper: subprocess.Popen[str], request: str) -> str:
+    if helper.stdin is None or helper.stdout is None:
+        raise _TransportError("helper has no pipes")
+    try:
+        helper.stdin.write(request)
+        helper.stdin.flush()
+    except (BrokenPipeError, ValueError, OSError) as exc:
+        raise _TransportError(f"privileged helper is gone ({exc})") from exc
+    line = helper.stdout.readline()
+    if not line:
+        raise _TransportError(_helper_error(helper))
+    status, _, message = line.rstrip("\n").partition(" ")
+    if status != "ok":
+        raise PermissionError(
+            f"Could not manage daemon service with administrator privileges: "
+            f"{message or 'authorization failed'}"
+        )
+    if message:
+        try:
+            return base64.b64decode(message.encode("ascii")).decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            return message
+    return ""
 
 
 def write_file_privileged(path_str: str, content: str) -> None:
@@ -358,6 +417,8 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
         _respond(stdout_fd, "err protocol: request is not ASCII")
         return False
     parts = text.split(" ")
+    if len(parts) == 1 and parts[0] == _SYSTEMCTL_VERB:
+        return _handle_systemctl_request(stdout_fd)
     if len(parts) != 3 or parts[0] != _REQUEST_VERB:
         _respond(stdout_fd, "err protocol: unsupported request")
         return False
@@ -383,6 +444,33 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
         _respond(stdout_fd, f"err write failed: {exc}")
         return True
     _respond(stdout_fd, "ok")
+    return True
+
+
+def _handle_systemctl_request(stdout_fd: int) -> bool:
+    """Run systemctl daemon-reload, start, enable --now, and status for the daemon."""
+    unit = "btrfs-remote-backup-daemon"
+    commands = [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "start", unit],
+        ["systemctl", "enable", "--now", unit],
+        ["systemctl", "status", unit],
+    ]
+    output_lines: list[str] = []
+    for cmd in commands:
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+            output_lines.append(f"$ {' '.join(cmd)}")
+            if res.stdout:
+                output_lines.append(res.stdout.strip())
+            if res.stderr:
+                output_lines.append(res.stderr.strip())
+        except Exception as exc:  # noqa: BLE001
+            output_lines.append(f"$ {' '.join(cmd)} failed: {exc}")
+
+    out_text = "\n".join(output_lines)
+    b64_out = base64.b64encode(out_text.encode("utf-8")).decode("ascii")
+    _respond(stdout_fd, f"ok {b64_out}")
     return True
 
 
