@@ -518,6 +518,17 @@ class StatusWindow:  # pragma: no cover - requires a display
                 await loop.run_in_executor(None, start_daemon_service_privileged)
             except Exception as exc:  # noqa: BLE001
                 log.error("could not start backup service: %s", exc)
+
+            # Poll for daemon connection up to 10 times (5 seconds total)
+            for _ in range(10):
+                await asyncio.sleep(0.5)
+                try:
+                    await self.client.connect()
+                    if self.client.connected:
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+
             await self.reload()
 
         asyncio.get_event_loop().create_task(_run_start())

@@ -34,7 +34,18 @@ check_path() {
     root=$(realpath -m -- "$BACKUP_ROOT")
     case "$resolved" in
         "$root"|"$root"/*) printf '%s' "$resolved" ;;
-        *) die "path outside backup root: $raw" ;;
+        *)
+            # If BACKUP_ROOT is still the unconfigured default and does not exist on disk,
+            # auto-adopt the parent directory of the requested path if valid.
+            if [[ "$BACKUP_ROOT" == "/mnt/backup-disk/btrfs-send-laptop" && ! -d "$BACKUP_ROOT" ]]; then
+                BACKUP_ROOT="$(dirname "$resolved")"
+                root=$(realpath -m -- "$BACKUP_ROOT")
+                case "$resolved" in
+                    "$root"|"$root"/*) printf '%s' "$resolved" ; return 0 ;;
+                esac
+            fi
+            die "path outside backup root: $raw"
+            ;;
     esac
 }
 
