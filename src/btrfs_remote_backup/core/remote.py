@@ -379,22 +379,13 @@ class SshDestination(DestinationBackend):
         mode = self._helper_mode or "sudo-helper"
         if mode == "bare-helper":
             # Locked-key mode: command="BTRFS_REMOTE_BACKUP_ROOT=<path> sudo -n
-            # <helper>" in authorized_keys is responsible for setting the env
-            # var and launching the helper as root; we send only bare verbs.
+            # <helper>" in authorized_keys launches the helper as root; we send
+            # bare verbs only.
             return argv
         # sudo-helper (unlocked key, NOPASSWD sudoers rule): invoke the helper
-        # through sudo -n with BTRFS_REMOTE_BACKUP_ROOT set inline, so the
-        # helper's path sandbox uses the configured destination root even if
-        # the helper file on the remote still carries the old compiled-in
-        # default (common after upgrades, manual copies, or when the user
-        # never re-ran setup-remote.sh).
-        #
-        # sudo preserves inline VAR=value assignments passed before the
-        # command even without env_keep, so this doesn't require extra
-        # sudoers configuration beyond the NOPASSWD rule.
+        # through sudo -n directly.
         helper_path = self.config.helper
-        env_assign = f"BTRFS_REMOTE_BACKUP_ROOT={shlex.quote(str(self.config.path))}"
-        return ["sudo", "-n", env_assign, helper_path, *argv]
+        return ["sudo", "-n", helper_path, *argv]
 
     def _build_remote_cmd(self, argv: list[str]) -> str:
         """Build the single shell-quoted remote command for SSH."""

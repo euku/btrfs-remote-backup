@@ -44,30 +44,26 @@ def test_privileged_commands_get_sudo(runner):
 
 def test_helper_via_sudo(runner, tmp_path):
     """Default helper mode (unlocked-key setup from setup-remote.sh):
-    we invoke the helper via sudo -n with BTRFS_REMOTE_BACKUP_ROOT passed
-    inline so the helper's sandbox matches the configured destination.
+    we invoke the helper via sudo -n directly.
     """
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
-    # Order matters: FakeRunner returns the FIRST matching pattern, and
-    # "true" is a substring of the env-prefixed command too, so register
-    # the more specific pattern first.
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
     runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
     runner.expect("true", returncode=1, stderr="bash: true: command not found")
     dest.check_reachable()
     assert dest._helper_mode == "sudo-helper"
     dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
     remote_arg = runner.calls[-1][-1]
-    assert remote_arg.startswith("sudo -n BTRFS_REMOTE_BACKUP_ROOT=")
-    assert "/usr/local/sbin/helper" in remote_arg
-    assert "btrfs subvolume delete" in remote_arg
+    assert remote_arg == (
+        "sudo -n /usr/local/sbin/helper "
+        "btrfs subvolume delete /mnt/backup-disk/backup/home/x"
+    )
     assert "| " not in remote_arg  # no shell pipe
 
 
 def test_helper_in_bare_mode(runner, tmp_path):
-    """Key-locked setup: authorized_keys command= runs sudo+helper for us,
-    so we must send bare verbs only."""
+    """Key-locked setup: authorized_keys command= runs sudo+helper for us.
+    We send bare verbs only."""
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
     runner.expect(
@@ -87,13 +83,11 @@ def test_helper_in_bare_mode(runner, tmp_path):
 def test_helper_ping_via_sudo(runner, tmp_path):
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
     runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
     runner.expect("true", returncode=1)
     dest.check_reachable()
     dest.exec(["true"], check=False, mutating=False)
     assert runner.called_with("/usr/local/sbin/helper true")
-    assert runner.called_with("BTRFS_REMOTE_BACKUP_ROOT=")
 
 
 def test_paths_with_spaces_are_quoted_not_split(runner):
@@ -301,17 +295,14 @@ def test_test_command_line_matches_ssh_invocation(tmp_path, runner):
 
 
 def test_test_command_line_with_helper_sudo_mode(tmp_path, runner):
-    """test_command_line should reflect the probed sudo-helper mode (with
-    BTRFS_REMOTE_BACKUP_ROOT passed inline)."""
+    """test_command_line should reflect the probed sudo-helper mode."""
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
     runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
     runner.expect("true", returncode=1)
     dest.check_reachable()
     cmd = dest.test_command_line()
-    assert "/usr/local/sbin/helper true" in cmd
-    assert "BTRFS_REMOTE_BACKUP_ROOT=" in cmd
+    assert "'sudo -n /usr/local/sbin/helper true'" in cmd
 
 
 def test_test_command_line_with_helper_bare_mode(tmp_path, runner):
@@ -331,12 +322,11 @@ def test_local_test_command_line(runner):
 
 
 def test_helper_compressed_receive_via_sudo(tmp_path, runner):
-    """In sudo-helper mode we send: sudo -n BTRFS_REMOTE_BACKUP_ROOT=<path>
-    <helper> receive-zstd <path>. No shell metacharacters (|) appear."""
+    """In sudo-helper mode we send: sudo -n <helper> receive-zstd <path>.
+    No shell metacharacters (|) appear."""
     import shlex
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
     runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
     runner.expect("true", returncode=1)
     dest.check_reachable()
@@ -349,9 +339,8 @@ def test_helper_compressed_receive_via_sudo(tmp_path, runner):
         assert bad not in remote_cmd, f"'{bad}' found in: {remote_cmd}"
     parsed = shlex.split(remote_cmd)
     assert parsed[:2] == ["sudo", "-n"]
-    assert parsed[2].startswith("BTRFS_REMOTE_BACKUP_ROOT=")
-    assert parsed[3] == "/usr/local/sbin/helper"
-    assert parsed[4] == "receive-zstd"
+    assert parsed[2] == "/usr/local/sbin/helper"
+    assert parsed[3] == "receive-zstd"
     assert parsed[-1].endswith("/home/transfer")
 
 
@@ -378,7 +367,6 @@ def test_helper_compressed_receive_bare_mode(tmp_path, runner):
 def test_helper_plain_receive_uses_sudo_helper(tmp_path, runner):
     config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
     dest = SshDestination(config, runner)
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
     runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
     runner.expect("true", returncode=1)
     dest.check_reachable()
@@ -388,9 +376,8 @@ def test_helper_plain_receive_uses_sudo_helper(tmp_path, runner):
     import shlex
     parsed = shlex.split(argv[-1])
     assert parsed[:2] == ["sudo", "-n"]
-    assert parsed[2].startswith("BTRFS_REMOTE_BACKUP_ROOT=")
-    assert parsed[3] == "/usr/local/sbin/helper"
-    assert parsed[4] == "btrfs"
+    assert parsed[2] == "/usr/local/sbin/helper"
+    assert parsed[3] == "btrfs"
     assert "receive" in parsed
 
 

@@ -208,8 +208,12 @@ class TrayApplet:
 
     async def _start_backup(self) -> None:
         if not self.client.connected:
-            self.notify("Could not start backup", self._connection_help(), error=True)
-            return
+            try:
+                await self.client.connect()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not connect to daemon: %s", exc)
+                self.notify("Could not start backup", self._connection_help(), error=True)
+                return
 
         force_full = False
         needs_full = bool(getattr(self, "_needs_full_send", False))
@@ -226,7 +230,13 @@ class TrayApplet:
             force_full = True
 
         try:
-            await self.client.start_backup([], force_full)
+            started = await self.client.start_backup([], force_full)
+            if not started:
+                self.notify(
+                    "Backup in progress",
+                    "A backup run is already in progress.",
+                    error=False,
+                )
         except Exception as exc:  # noqa: BLE001
             message = str(exc)
             if "not connected" in message.lower():

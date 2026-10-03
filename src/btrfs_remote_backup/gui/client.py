@@ -99,7 +99,11 @@ class DBusBackupClient:
         return self._iface
 
     async def get_status(self) -> dict[str, str]:
-        return await self._require().call_get_status()
+        try:
+            return await self._require().call_get_status()
+        except Exception:
+            self._iface = None
+            raise
 
     async def start_backup(self, sources: list[str] | None = None, full: bool = False) -> bool:
         return await self._require().call_start_backup(sources or [], full)

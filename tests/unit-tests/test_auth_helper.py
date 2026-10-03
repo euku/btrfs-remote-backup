@@ -247,6 +247,17 @@ def test_helper_error_response_keeps_cached_authorization(
     assert len(auth_helper._HELPER.stdin.lines) == 2
 
 
+def test_start_daemon_service_privileged_succeeds(
+    monkeypatch, no_direct_write
+):
+    import base64
+    out_b64 = base64.b64encode(b"started service").decode("ascii")
+    spawn_recorder(monkeypatch, [[f"ok {out_b64}\n"]])
+    output = auth_helper.start_daemon_service_privileged()
+    assert output == "started service"
+    assert is_auth_valid() is True
+
+
 def test_oversized_content_fails_before_prompt(monkeypatch, no_direct_write):
     monkeypatch.setattr(auth_helper, "MAX_CONTENT_BYTES", 8)
     monkeypatch.setattr(
@@ -353,6 +364,24 @@ def test_worker_rejects_protocol_violation_and_exits():
     code, responses = run_worker([b"rm -rf /\n"])
     assert code == 1
     assert responses.startswith("err protocol")
+
+
+def test_worker_handles_systemctl_request(monkeypatch):
+    monkeypatch.setattr(
+        auth_helper.subprocess,
+        "run",
+        lambda cmd, capture_output, text, timeout, check: auth_helper.subprocess.CompletedProcess(
+            cmd, 0, stdout=f"ran {' '.join(cmd)}\n", stderr=""
+        ),
+    )
+    code, responses = run_worker([b"systemctl\n"])
+    assert code == 0
+    assert responses.startswith("ok ")
+    decoded = base64.b64decode(responses[3:].strip()).decode("utf-8")
+    assert "$ systemctl daemon-reload" in decoded
+    assert "$ systemctl start btrfs-remote-backup-daemon" in decoded
+    assert "$ systemctl enable --now btrfs-remote-backup-daemon" in decoded
+    assert "$ systemctl status btrfs-remote-backup-daemon" in decoded
 
 
 def test_worker_rejects_non_ascii_and_exits():
