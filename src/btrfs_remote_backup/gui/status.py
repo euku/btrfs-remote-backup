@@ -244,12 +244,14 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_pause = QPushButton("Pause")
         self.btn_resume = QPushButton("Resume")
         self.btn_refresh = QPushButton("Refresh")
+        self.btn_start_service = QPushButton("Start Backup Service")
 
         btn_layout.addWidget(self.btn_backup)
         btn_layout.addWidget(self.btn_cancel)
         btn_layout.addWidget(self.btn_pause)
         btn_layout.addWidget(self.btn_resume)
         btn_layout.addWidget(self.btn_refresh)
+        btn_layout.addWidget(self.btn_start_service)
         btn_layout.addStretch()
 
         status_layout.addLayout(btn_layout)
@@ -293,6 +295,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_pause.clicked.connect(self._on_pause)
         self.btn_resume.clicked.connect(self._on_resume)
         self.btn_refresh.clicked.connect(self._on_refresh)
+        self.btn_start_service.clicked.connect(self._on_start_service)
 
         self.btn_nav_restore.clicked.connect(self._on_nav_restore)
         self.btn_nav_history.clicked.connect(self._on_nav_history)
@@ -357,6 +360,12 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     async def _reload_status(self) -> None:
         connection_error: str | None = None
+        if not self.client.connected:
+            try:
+                await self.client.connect()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("reconnection attempt failed: %s", exc)
+
         try:
             status = await self.client.get_status()
         except Exception as exc:  # noqa: BLE001
@@ -408,6 +417,7 @@ class StatusWindow:  # pragma: no cover - requires a display
             view.is_paused and not view.can_cancel and connection_error is None
         )
         self.btn_refresh.setVisible(has_error)
+        self.btn_start_service.setVisible(connection_error is not None)
 
         # Show progress UI if a transfer is currently running.
         is_running = status.get("state") == "running" and connection_error is None
@@ -492,6 +502,19 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     def _on_refresh(self) -> None:
         asyncio.get_event_loop().create_task(self.reload())
+
+    def _on_start_service(self) -> None:
+        from .auth_helper import start_daemon_service_privileged
+
+        async def _run_start():
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(None, start_daemon_service_privileged)
+            except Exception as exc:  # noqa: BLE001
+                log.error("could not start backup service: %s", exc)
+            await self.reload()
+
+        asyncio.get_event_loop().create_task(_run_start())
 
     def _on_nav_restore(self) -> None:
         if self.applet:
