@@ -24,6 +24,16 @@ BACKUP_ROOT="${BTRFS_REMOTE_BACKUP_ROOT:-/mnt/backup-disk/btrfs-send-laptop}"
 
 die() { echo "helper: $*" >&2; exit 1; }
 
+# Re-exec under sudo -n if not running as root, so btrfs receive and
+# subvolume operations have the necessary privileges.
+if [[ $EUID -ne 0 ]]; then
+    if [[ -n "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+        exec sudo -n BTRFS_REMOTE_BACKUP_ROOT="$BACKUP_ROOT" SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" "$0" "$@"
+    else
+        exec sudo -n BTRFS_REMOTE_BACKUP_ROOT="$BACKUP_ROOT" "$0" "$@"
+    fi
+fi
+
 # Resolve a path and refuse anything outside BACKUP_ROOT. Uses -m so that
 # not-yet-existing targets (receive destinations) are still checked.
 check_path() {

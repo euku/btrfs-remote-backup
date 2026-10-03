@@ -482,8 +482,10 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     def _on_backup(self) -> None:
         if self.applet:
-            self.applet.action_backup()
-            asyncio.get_event_loop().create_task(self.reload())
+            async def _do_backup():
+                await self.applet._start_backup()
+                await self.reload()
+            asyncio.get_event_loop().create_task(_do_backup())
 
     def _on_cancel(self) -> None:
         if self.applet:
@@ -492,13 +494,17 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     def _on_pause(self) -> None:
         if self.applet:
-            self.applet.action_pause()
-            asyncio.get_event_loop().create_task(self.reload())
+            async def _do_pause():
+                await self.applet._pause(60)
+                await self.reload()
+            asyncio.get_event_loop().create_task(_do_pause())
 
     def _on_resume(self) -> None:
         if self.applet:
-            self.applet.action_resume()
-            asyncio.get_event_loop().create_task(self.reload())
+            async def _do_resume():
+                await self.applet._resume()
+                await self.reload()
+            asyncio.get_event_loop().create_task(_do_resume())
 
     def _on_refresh(self) -> None:
         asyncio.get_event_loop().create_task(self.reload())
