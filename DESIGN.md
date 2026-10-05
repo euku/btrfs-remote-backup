@@ -1,409 +1,737 @@
-# Design Proposal: `btrfs-remote-backup` — a Time-Machine-like backup tool for KDE Plasma
+# `btrfs-remote-backup` — architecture and setup redesign
 
-A Time-Machine-like backup product built on the existing `btrfs-remote-backup.sh`
-logic: local read-only Btrfs snapshots, incremental `btrfs send | ssh btrfs receive`
-to a remote Btrfs target, and tiered retention/pruning.
+**Status: proposed replacement for the current deployment contract**
 
-The goal is: **install a package, click through a wizard once, then forget about it.**
-Status lives in a native KDE system-tray icon; the work is done by a background service.
+This design keeps the product that already exists: the CLI, the root daemon,
+the systemd scheduler, the D-Bus API, the tray applet, the setup wizard, the
+restore browser, Dolphin integration, notifications, i18n, local destinations,
+SSH destinations, compression, bandwidth limits, network/power filters, and
+tiered retention. The redesign changes the unreliable remote setup and the
+boundary between those existing interfaces and the backup engine; it does not
+turn the project into a CLI-only tool.
 
----
+The primary user experience remains:
 
-## 1. What exists today (analysis of the shell script)
+> Install once, complete setup once, choose the initial retention policy, and
+> then let the system service run backups whether or not a user is logged in.
 
-| Capability | Status in script | Notes for the product |
-|---|---|---|
-| Read-only local snapshot per subvolume | ✅ | Keep as-is (`btrfs subvolume snapshot -r`) |
-| Remote dir prep over SSH | ✅ | Needs to work without interactive `sudo` |
-| Tiered pruning (keep-all / daily / weekly) | ✅ | Move to a declarative policy; add monthly/yearly |
-| Parent detection for incremental send | ✅ (by name match) | Should match by **UUID**, not by timestamp name |
-| Transfer via pipe | ✅ | Needs progress reporting + resumability guard |
-| Atomic finalize (snapshot from temp, delete temp) | ✅ | Keep; it is the correct `received_uuid` workaround |
-| Local parent cleanup | ✅ | Make policy-driven (keep N local snapshots) |
-| Locking | ✅ (PID lockfile) | Replace with systemd service semantics + flock |
-| Scheduling | ❌ (cron assumed) | systemd timers + network/AC/idle conditions |
-| Restore | ❌ | **Core Time Machine feature** — must be added |
-| Config / GUI | ❌ (hardcoded consts) | TOML config + KDE GUI |
-| Error surfacing | stdout only | journald + KNotification + tray badge |
-| Full send | Blocked by a TODO | Must be a supported first-run path |
-| Multiple targets, exclusions, bandwidth limits | ❌ | Add |
+## 1. Goals and decisions
 
-Key correctness gaps to fix while porting:
-- **Parent selection by name is fragile.** Use `btrfs subvolume show` to compare
-  local `UUID` with remote `Received UUID`; that is the only guarantee that
-  `btrfs send -p` will succeed.
-- `perform_transfer` checks `$?` after a pipeline — with `pipefail` set this is
-  fine, but the Python port should read both exit codes explicitly.
-- Pruning parses folder names with `sed`/`date`; the port should store metadata
-  in a small state DB and treat directory names as opaque labels.
-- `finalize_remote` is not guarded against an interrupted rename.
+### Goals
 
----
+* One canonical, automated remote deployment. There are no
+  `bare-helper`/`sudo-helper` modes and no runtime guessing about how a key was
+  installed.
+* The local daemon remains the single owner of backup jobs. The GUI, tray, CLI,
+  systemd timer, and D-Bus clients all use the same manager and state.
+* A backup works without a logged-in session. The daemon is a system service;
+  the user session is only a client.
+* Existing user-visible features and configuration controls remain available.
+  Setup presents them in a sensible order instead of requiring manual TOML,
+  SSH, sudoers, and key setup.
+* The first backup's retention policy is selected and persisted **before** the
+  first full send. The user can choose a preset or set every retention tier.
+* Full sends are explicit and incremental parents are selected using Btrfs UUID
+  relationships, never by timestamp names alone.
+* A failed or interrupted transfer is recoverable and cannot be mistaken for a
+  completed snapshot.
+* The remote privilege boundary is small, fixed, and auditable.
 
-## 2. Product concept
+### Explicit architectural changes
 
-**Name (working):** `btrfs-remote-backup` — daemon `btrfs-remote-backup-daemon`, tray app `btrfs-remote-backup-tray`, CLI `btrfs-remote-backup`.
+These are intentional changes, not accidental feature removals:
 
-Three user-visible surfaces:
+* The old remote deployment variants and raw remote command surface are
+  replaced by one versioned receiver protocol.
+* Existing installations are not migrated. This is a breaking deployment and
+  configuration change; users run the new setup again. See section 13.
+* The legacy hard-coded shell script is no longer a second backup engine. The
+  CLI/daemon implementation is authoritative.
 
-1. **Tray icon (KDE Plasma)** — status at a glance, "Back Up Now", "Restore…", "Settings…".
-2. **Restore browser** — a timeline of snapshots; browse files as they were, restore file/folder/whole subvolume.
-3. **Setup wizard** — first run: pick subvolumes, pick destination, generate + install SSH key, test, done.
+Nothing else is removed by this design. In particular, the daemon, D-Bus,
+polkit, tray, GUI, scheduler filters, restore functions, local destinations,
+notifications, and retention controls remain part of the product.
 
-Mental model borrowed from Time Machine:
-- One **destination** (remote Btrfs over SSH, or locally attached disk).
-- Hourly-ish automatic snapshots, thinned over time.
-- A single obvious "restore" affordance.
-- Zero required terminal interaction after install.
+## 2. What caused the reported failure
 
----
+The reported run ends with:
 
-## 3. Technology choice
-
-**Python 3.11+ throughout**, with Qt 6 / KDE Frameworks 6 bindings.
-
-| Component | Tech | Rationale |
-|---|---|---|
-| Daemon | Python, `asyncio`, systemd system service | Same language as GUI, easy subprocess/pipe handling, distro-packaged |
-| IPC | **D-Bus** (`dbus-fast` async, or `QtDBus` on the GUI side) | The native Linux/KDE way; gives free access control via polkit, signals for progress |
-| Tray + GUI | **PyQt6** + **PyKDE6 / KDE Frameworks 6** (`KStatusNotifierItem`, `KNotification`, `Kirigami` or `QtWidgets`) | Fully native look & feel, correct tray behaviour in Plasma, theme/icon inheritance |
-| Privilege escalation | **polkit** (`org.freedesktop.PolicyKit1`) | Native KDE auth dialog; no `sudo` prompts, no setuid |
-| Config | TOML at `/etc/btrfs-remote-backup/config.toml` (system) | Human-readable, editable, GUI writes it via daemon |
-| State | SQLite at `/var/lib/btrfs-remote-backup/state.db` | Snapshot inventory, UUIDs, run history, error log |
-| Scheduling | systemd timers (`OnCalendar`, `Persistent=true`) | Handles missed runs after suspend/off, standard tooling |
-| Packaging | `.deb`, `.rpm`, Arch PKGBUILD, plus a Flatpak-unfriendly note (needs root → distro packages only) | |
-
-Why not Java: JVM startup cost for a tray applet, weaker KDE/Qt integration
-(Swing/JavaFX never looks native under Plasma), and no first-class KStatusNotifierItem.
-Python + Qt6/KF6 is what Plasma's own tooling ecosystem uses.
-
-Why not C++: the heavy lifting is subprocess orchestration; Python keeps the
-project approachable and hackable, matching the origin as a shell script.
-
----
-
-## 4. Architecture
-
-```
-┌──────────────────────────────── user session ─────────────────────────────────┐
-│                                                                               │
-│   btrfs-remote-backup-tray (PyQt6 + KF6)                                      │
-│   ├── KStatusNotifierItem   ── idle / running / error / needs-attention       │
-│   ├── Context menu + progress in tooltip                                      │
-│   ├── Settings window  (QtWidgets, KDE-styled)                                │
-│   └── Restore browser  (timeline + file tree)                                 │
-│              │                                                                │
-│              │  session→system D-Bus,  org.btrfs.RemoteBackup1                │
-└──────────────┼────────────────────────────────────────────────────────────────┘
-               │  methods: StartBackup, CancelBackup, GetStatus, ListSnapshots,
-               │           MountSnapshot, RestorePaths, GetConfig, SetConfig
-               │  signals: StatusChanged, ProgressChanged, BackupFinished, Error
-               ▼
-┌──────────────────────────────── system scope ─────────────────────────────────┐
-│  btrfs-remote-backup-daemon  (systemd system service, root, hardened unit)    │
-│  ├── ConfigManager      TOML load/validate/atomic-write                       │
-│  ├── Scheduler          drives/observes systemd timer, backoff on failure     │
-│  ├── JobRunner          one job at a time, flock, cancellable                 │
-│  │    ├── SnapshotStage      btrfs subvolume snapshot -r                      │
-│  │    ├── ParentResolver     UUID ↔ received_uuid matching (local + remote)   │
-│  │    ├── TransferStage      btrfs send [-p] | pv-style meter | ssh receive   │
-│  │    ├── FinalizeStage      remote ro-snapshot + delete temp (atomic-ish)    │
-│  │    └── RetentionStage     tiered prune, local + remote                     │
-│  ├── RemoteAgent        SSH connection pool (ControlMaster), remote command   │
-│  │                      surface restricted to an allow-listed helper script   │
-│  ├── StateStore         SQLite inventory + history                            │
-│  ├── RestoreService     mount snapshot ro, rsync-out, or full receive-back    │
-│  └── DBusService        polkit-checked API                                    │
-└───────────────────────────────────────────────────────────────────────────────┘
-               │ ssh (key, ControlMaster, compression optional)
-               ▼
-        remote host: btrfs-remote-backup-helper  (single allow-listed sudo entry)
+```text
+ destination helper mode: bare-helper
+ btrfs receive exited 1: ERROR: cannot open /mnt/1tb_ssd: Operation not permitted
 ```
 
-### Why a helper on the remote
-The script calls `sudo btrfs …` with interpolated paths over SSH — a command-injection
-surface and a `sudo` configuration burden. Replace with one installed script,
-`/usr/local/sbin/btrfs-remote-backup-helper`, exposing a fixed verb set
-(`prepare`, `list`, `receive`, `finalize`, `delete`, `stat`), validating every path
-against the configured destination root, and a single sudoers line:
+This is not fixed reliably by changing the mode probe or recursively changing
+permissions. `btrfs receive` needs the Btrfs privilege/capability and access
+through the mount's parent directories. Owning the leaf backup directory does
+not make an ordinary SSH account able to perform a receive.
 
+The current deployment contract permits the client and destination to disagree
+in several independent ways:
+
+* a forced key may invoke the helper directly as the unprivileged account or
+  through `sudo`;
+* the client guesses the mode from a successful `true` command, which proves
+  command dispatch but not root privilege;
+* the helper root is rewritten into a script or supplied by an environment
+  assignment;
+* `SSH_ORIGINAL_COMMAND` contains a shell-like string that must be parsed;
+* the client sends paths and raw Btrfs verbs that the destination must interpret.
+
+The replacement makes the privilege path deterministic:
+
+```text
+SSH key
+  -> forced command
+  -> sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio
+  -> root receiver
+  -> fixed destination root from root-owned receiver.conf
+  -> btrfs receive
 ```
-backupuser ALL=(root) NOPASSWD: /usr/local/sbin/btrfs-remote-backup-helper
+
+The backup account itself does not own or traverse the destination data. The
+receiver runs as root and proves that fact during preflight by performing a
+real, non-destructive capability and destination check. There is no `true`
+probe that can be mistaken for a receive test.
+
+## 3. Product architecture
+
+```text
+ ┌──────────────────────────── logged-in user session ────────────────────────┐
+ │  tray applet / setup wizard / restore browser / Dolphin / CLI client        │
+ │                 │                                                           │
+ │                 │ session -> system D-Bus, polkit-authorised               │
+ └─────────────────┼───────────────────────────────────────────────────────────┘
+                   ▼
+ ┌──────────────────────────── system scope, root ────────────────────────────┐
+ │ btrfs-remote-backup-daemon.service                                          │
+ │  ├─ D-Bus API and polkit authorisation                                      │
+ │  ├─ scheduler/condition evaluator                                           │
+ │  ├─ one-job manager + flock                                                 │
+ │  ├─ configuration and SQLite state/history                                  │
+ │  ├─ local/SSH destination backends                                         │
+ │  ├─ snapshot, UUID parent, transfer, finalize, retention                   │
+ │  └─ restore/bootstrap service                                               │
+ │                                                                            │
+ │ btrfs-remote-backup.timer                                                   │
+ │  └─ wakes/requests the daemon, including Persistent=true catch-up          │
+ └───────────────────────────────┬─────────────────────────────────────────────┘
+                                 │ SSH protocol or local Btrfs operations
+                                 ▼
+ ┌──────────────────────────── backup host ────────────────────────────────────┐
+ │ dedicated btrfs-backup account                                              │
+ │   forced SSH key -> fixed root receiver -> Btrfs destination                │
+ │   remote retention policy/timer                                            │
+ └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Or, preferred, `command="btrfs-remote-backup-helper"` forced in the target's
-`authorized_keys` so the key can do nothing else.
+### 3.1 The daemon is the job owner
 
----
+`btrfs-remote-backup-daemon.service` is a long-running system service. It is
+started at boot and does not depend on a desktop session. It owns:
+
+* the backup queue and one-job-at-a-time lock;
+* scheduled and manually requested runs;
+* preflight, snapshot, send/receive, finalization, rollback, and pruning;
+* the SQLite run history and snapshot inventory cache;
+* status/progress/error signals;
+* restore and bare-metal operations;
+* configuration validation and atomic configuration updates.
+
+The daemon is not replaced by a per-user process. If no user is logged in, the
+systemd timer still requests a scheduled run and the daemon performs it. If a
+user is logged in, the tray and GUI observe the same run rather than starting a
+second one.
+
+### 3.2 Systemd timer and daemon coordination
+
+The timer remains because it gives correct boot/suspend semantics and standard
+administration:
+
+* `Persistent=true` catches up a missed schedule;
+* `OnCalendar` is generated from the configured hourly/daily/custom schedule;
+* the timer can wake the daemon without a user session;
+* the daemon remains the authority for conditions, locking, queueing, and
+  status.
+
+The timer starts a small oneshot trigger that asks the daemon to run its
+scheduled job over the system D-Bus. It does not implement a second backup
+engine. If the daemon is not running, systemd starts it first. A D-Bus-triggered
+manual run and a timer-triggered run therefore share the same lock and state.
+
+The scheduler retains all existing conditions:
+
+* hourly, daily, manual, and custom calendar modes;
+* `Persistent=true` missed-run behavior;
+* AC-only operation;
+* required network mode or SSID/network filter;
+* skip on a metered connection;
+* pause for a period or until re-enabled;
+* explicit manual override where the existing CLI/GUI offers it.
+
+The condition result is visible in the tray, CLI status, history, and journal.
+A skipped scheduled run is not reported as an unexplained transfer failure.
+
+### 3.3 Interface rule: GUI, tray, and CLI are D-Bus clients
+
+The daemon API is the single local interface for operations. The CLI and GUI
+must not each contain their own SSH setup, snapshot, transfer, or retention
+logic.
+
+The existing surfaces remain:
+
+* **CLI** — scripting, servers, setup without a display, status, backup,
+  snapshots, browse, restore, prune, and bootstrap.
+* **Tray applet** — idle/running/warning/error state, progress, Back Up Now,
+  Cancel, Restore, History, Setup, Settings, pause, and notifications.
+* **Setup wizard** — source discovery, destination provisioning, access test,
+  schedule, network/power conditions, initial retention, and first-backup
+  consent.
+* **Restore browser** — snapshot timeline, file tree, file/folder restore,
+  whole-subvolume restore, and Dolphin context-menu entry.
+
+The daemon exposes the existing API concepts (`StartBackup`, `CancelBackup`,
+`GetStatus`, `ListSnapshots`, `Browse`, `RestorePaths`, `GetConfig`,
+`SetConfig`) plus explicit setup/check/retention operations where needed.
+`StatusChanged`, `ProgressChanged`, `BackupFinished`, `Error`, and configuration
+signals keep the tray and GUI live. Polkit remains the authorization boundary:
+starting a backup may be allowed for an active session, while changing system
+configuration, provisioning SSH, and restoring in place require the existing
+administrative authorization.
+
+## 4. Installation and setup: minimum user work
+
+### 4.1 Local installation
+
+The package or source installer installs the complete product in one step:
+
+```console
+sudo apt install btrfs-remote-backup
+```
+
+or, from this checkout:
+
+```console
+sudo ./install.sh
+```
+
+The installation includes the CLI, daemon, GUI/tray entry point, systemd
+units, D-Bus policy, polkit actions, notifications, desktop/service-menu
+files, translations, and the remote setup assets. There is no second
+`pip install '.[gui]'` step for a normal installation.
+
+Installation does not enable the timer before configuration exists. It may
+start the daemon so the tray can connect, but an unconfigured daemon must remain
+idle and must report `Setup required` rather than attempting a backup.
+
+The installer creates root-owned state/config directories and an example only
+where the package convention requires one. The setup wizard is the supported
+way to create a working configuration; an example file must never be mistaken
+for a usable destination.
+
+### 4.2 One setup flow
+
+The supported first-run command is:
+
+```console
+sudo btrfs-remote-backup setup
+```
+
+or:
+
+```console
+btrfs-remote-backup setup --gui
+```
+
+The wizard asks only for information that cannot be safely inferred:
+
+1. **What to protect** — detect mounted Btrfs subvolumes and propose `/` and
+   `/home`; allow source selection, stable names, enabled state, and existing
+   exclusion controls.
+2. **Where to store it** — choose a locally attached Btrfs destination or
+   remote SSH destination. For SSH, enter the administrator host and target
+   path. The runtime backup account, key location, and helper path are generated
+   rather than invented by the user.
+3. **Access setup** — generate the root-owned Ed25519 key, verify the host key,
+   install the canonical remote receiver, validate Btrfs and privilege, and
+   run a real end-to-end preflight. No hand-edited `authorized_keys`, sudoers,
+   or `curl | sudo bash` is part of the normal flow.
+4. **Schedule and conditions** — retain hourly/daily/manual/custom schedule,
+   AC-only, network filter, metered-network behavior, and pause settings.
+5. **Initial retention policy** — choose a preset or edit the complete policy
+   before the first backup. The policy is shown in a review screen and written
+   atomically before the destination is enabled.
+6. **First backup** — show the full-send warning and estimated transfer. The
+   user explicitly starts it or leaves the timer waiting for
+   `backup --full`/Back Up Now with full-send confirmation.
+
+The CLI wizard presents the same steps as text prompts. `setup` accepts
+non-interactive flags for automation, including repeated `--source`, destination
+parameters, schedule settings, and retention values.
+
+### 4.3 First backup retention is user-controlled
+
+Retention is not silently selected after the first transfer. The initial setup
+must collect and persist:
+
+```toml
+[retention.remote]
+keep_all_hours = 24
+keep_hourly    = 48
+keep_daily     = 14
+keep_weekly    = 8
+keep_monthly   = 12
+keep_yearly    = 3
+
+[retention.local]
+keep_snapshots = 2
+```
+
+The wizard offers the existing presets (Conservative, Balanced, and
+Space-saving) and a Custom option. Custom mode exposes every remote tier and
+local parent count. The CLI supports the same operation, for example:
+
+```console
+sudo btrfs-remote-backup setup \
+  --retention-preset conservative
+```
+
+or explicit `--keep-all-hours`, `--keep-daily`, and corresponding options.
+
+Before the first full send, the daemon:
+
+1. validates the policy and displays it in the confirmation summary;
+2. stores it in the local config/state atomically;
+3. configures the remote retention policy through the canonical receiver (or
+   the local backend directly);
+4. reports any existing snapshots that the policy would remove;
+5. requires confirmation if applying the policy would delete anything;
+6. starts the full transfer only after the policy is accepted.
+
+The just-created snapshot is never a retention candidate in the same run. A
+policy change later follows the same review/confirmation path and is applied by
+the daemon's normal prune stage and the remote retention service.
 
 ## 5. Configuration model
 
+The existing configuration capabilities remain; the setup wizard writes them
+instead of requiring the user to assemble them. A representative generated
+file is:
+
 ```toml
-# /etc/btrfs-remote-backup/config.toml
-version = 1
+version = 2
+
+[paths]
+snapshot_base = "/mnt/btrfs-remote-backup-snapshots"
+state         = "/var/lib/btrfs-remote-backup/state.db"
+lock          = "/run/btrfs-remote-backup.lock"
 
 [schedule]
-mode         = "hourly"        # hourly | daily | manual | custom
-custom       = "*-*-* 02:00:00" # systemd OnCalendar when mode = custom
-on_ac_only   = true
-require_network = "wifi:home"   # any | ethernet | ssid match
+mode            = "hourly"        # hourly | daily | manual | custom
+custom          = "*-*-* 02:00:00" # used for custom
+on_ac_only      = true
+require_network = "any"           # any | ethernet | Wi-Fi/SSID filter
 skip_if_metered = true
 
 [[source]]
 subvolume = "/"
 name      = "root"
 enabled   = true
+# exclude = [...]                 # retained when configured
 
 [[source]]
 subvolume = "/home"
 name      = "home"
 enabled   = true
-exclude   = ["/home/*/.cache", "/home/*/Downloads"]   # via nested no-cow subvols or send filters
 
 [destination]
-type      = "ssh"              # ssh | local
-host      = "backup.example.net"
-port      = 22022
-user      = "backup"
-key       = "/var/lib/btrfs-remote-backup/id_ed25519"
-path      = "/mnt/backup-disk/btrfs-send-laptop"
-bandwidth_limit_kbps = 0        # 0 = unlimited
-compression = "auto"            # auto | zstd | none
+type = "ssh"                      # ssh | local
+host = "backup.example"
+port = 22
+user = "btrfs-backup"             # generated; not manually required
+key  = "/var/lib/btrfs-remote-backup/id_ed25519"
+path = "/mnt/backup-disk/btrfs-remote-backup"
+
+bandwidth_limit_kbps = 0
+compression = "auto"              # auto | zstd | none
 
 [retention.remote]
-keep_all_hours   = 24
-keep_hourly      = 48
-keep_daily       = 14
-keep_weekly      = 8
-keep_monthly     = 12
-keep_yearly      = 3
+keep_all_hours = 24
+keep_hourly    = 48
+keep_daily     = 14
+keep_weekly    = 8
+keep_monthly   = 12
+keep_yearly    = 3
 
 [retention.local]
-keep_snapshots   = 2            # parents needed for incrementals
+keep_snapshots = 2
 
 [behaviour]
-allow_full_send  = "ask"        # ask | always | never   (fixes the script's TODO)
-notify           = "errors"     # all | errors | never
+allow_full_send = "ask"           # ask | always | never
+notify          = "errors"         # all | errors | never
 ```
 
-The GUI never hand-edits this file; it calls `SetConfig` on the daemon, which
-validates, writes atomically, and regenerates the systemd timer drop-in.
+The exact existing schema remains accepted where practical; version 2 is a
+clean break rather than a compatibility promise. The important point is that
+fields are not removed merely to make the implementation shorter. In
+particular, the following remain first-class configuration:
 
----
+* local and SSH destinations;
+* sources, names, enabled state, and configured exclusions;
+* compression and bandwidth limiting;
+* all remote and local retention tiers;
+* full-send policy and notification policy;
+* schedule mode, custom calendar, AC condition, network filter, and metered
+  network behavior;
+* state, lock, and local snapshot paths.
 
-## 6. Backup job flow (per source, per run)
+The key and helper values are generated and validated by setup. They may remain
+visible in `config` output for diagnostics, but users do not need to invent
+those values.
 
-1. **Preflight** — destination reachable? Btrfs on both ends? Free space
-   estimate (`btrfs filesystem usage`)? AC/network conditions met? Lock acquired?
-2. **Snapshot** — `btrfs subvolume snapshot -r <src> <SNAPSHOT_BASE>/<name>/<ts>`;
-   record local UUID in SQLite.
-3. **Resolve parent** — ask remote helper for its snapshot list + `received_uuid`s;
-   intersect with local snapshots' UUIDs; pick newest match.
-   - No match + `allow_full_send = ask` → daemon emits `Error` with an actionable
-     notification ("First backup needs a full transfer of ~180 GB. Start now?").
-4. **Transfer** — `btrfs send [-p parent] snap` → optional `zstd` → optional rate
-   limit → `ssh … helper receive <temp>`. Progress is derived from
-   `btrfs send --no-data` size estimate or from bytes-through-pipe vs. a
-   `du`-based estimate, emitted as `ProgressChanged(source, bytes, total, eta)`.
-   Cancellable: SIGTERM the pipeline, then clean up.
-5. **Finalize** — helper does `snapshot -r temp final && subvolume delete temp`;
-   verify via `subvolume show` that `received_uuid` survived; commit to SQLite.
-6. **Retention** — apply tiered policy remotely and locally. Policy is computed
-   in Python from the SQLite inventory (deterministic, testable), never by
-   re-parsing directory names with `date`.
-7. **Report** — history row, journald summary, KNotification only per `notify`.
+## 6. Canonical remote deployment
 
-Failure at any stage: roll back the local snapshot and any remote temp subvolume,
-mark the run failed, schedule exponential backoff (5 min → 1 h → next timer),
-turn the tray icon amber/red.
+The remote setup replaces only the fragile deployment variants, not SSH
+backups themselves. It requires a Linux host with Btrfs, OpenSSH server, sudo,
+and the tools needed for the selected compression/retention features.
 
----
+The installer creates a dedicated `btrfs-backup` account, a root-owned
+receiver, a root-owned destination configuration, and a restricted key. The
+backup account does not own the destination directory. The receiver's fixed
+root is stored in `/etc/btrfs-remote-backup/receiver.conf`; it is never supplied
+through `BTRFS_REMOTE_BACKUP_ROOT`, rewritten into a script with `sed`, or
+accepted from a client request.
 
-## 7. Restore — the actual "Time Machine" part
+The one privilege path is:
 
-Three tiers, all from the same browser window:
-
-1. **Browse & pick files** (most common). Daemon mounts the chosen remote
-   snapshot read-only:
-   - remote destination → `sshfs`/`rclone mount` of the snapshot dir, or
-     `ssh … tar` streaming for selected paths;
-   - local destination → direct read-only bind.
-   The UI shows a two-pane view: a **timeline slider / snapshot list** on the
-   right, a file tree on the left; selecting an older point re-roots the tree.
-   "Restore" copies back with permissions/xattrs preserved, into place or into
-   `~/Restored <timestamp>/`, with a conflict dialog.
-2. **Restore a whole subvolume** — reverse `btrfs send` from remote into a new
-   local subvolume `<name>-restored-<ts>`, then offer to swap it in on next boot
-   (write the new default subvolume / update fstab, with confirmation).
-3. **Bare-metal** — documented CLI path: boot a live ISO, `btrfs-remote-backup restore
-   --bootstrap`, which pulls the newest snapshot into a fresh filesystem and
-   reinstalls the bootloader. No GUI, but scripted and tested.
-
-Optional nicety, since Btrfs makes it cheap: a **Dolphin service-menu**
-("Restore previous versions…") on any file, jumping straight into the browser
-filtered to that path.
-
----
-
-## 8. Tray applet behaviour
-
-`KStatusNotifierItem`, autostarted via `~/.config/autostart` (installed by the package),
-category `SystemServices`.
-
-| State | Icon | Tooltip |
-|---|---|---|
-| Idle, recent backup OK | `document-save-symbolic` (normal) | "Last backup: 42 minutes ago" |
-| Running | animated / `view-refresh` overlay, `Status = Active` | "Backing up /home — 3.2 GB of 8.1 GB, ~4 min left" |
-| Warning (stale > 2× interval, low space) | `Status = NeedsAttention`, amber overlay | "No backup for 3 days — destination unreachable" |
-| Error | red overlay + `KNotification` | "Backup failed: transfer aborted (see details)" |
-
-Context menu:
+```text
+forced authorized_keys command
+  -> sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio
+  -> root receiver
 ```
-btrfs-remote-backup
-───────────────────
-Last backup: Today, 14:05  ✓
+
+The key includes no TTY, port forwarding, agent forwarding, X11 forwarding, or
+user startup file. The sudoers rule permits exactly the absolute receiver and
+its fixed `--stdio` mode. The receiver rejects a non-empty
+`SSH_ORIGINAL_COMMAND`; the client opens the SSH session without a remote shell
+command and speaks the protocol on standard input/output.
+
+A local destination uses the same daemon/job/retention interfaces but skips
+SSH and invokes the local Btrfs backend. Local attached-disk support is not
+removed.
+
+## 7. Remote protocol
+
+The receiver is a versioned protocol endpoint, not a general-purpose command
+helper. It supports structured operations such as:
+
+* `HELLO` — receiver/protocol version, filesystem identity, capabilities, and
+  free-space information;
+* `INVENTORY` — verified final snapshots and their UUID/`received_uuid` pairs;
+* `RECEIVE` — one full or incremental stream into an isolated transaction;
+* `SET_RETENTION` — validate and persist a retention policy within configured
+  bounds;
+* `PRUNE` — apply that policy without accepting arbitrary paths;
+* `EXPORT` — read-only restore data in a later protocol extension;
+* `RECOVER` — remove only validated stale incoming transactions.
+
+The request header is length-limited and uses validated fields. A receive frame
+contains source ID, snapshot ID, source UUID, parent metadata, and compression
+mode, followed by the raw Btrfs stream. It does not contain a remote filesystem
+path or a shell command.
+
+The client never sends `mkdir`, `ls`, `rm`, `sudo`, `btrfs`, an environment
+assignment, or a shell pipeline over SSH. All paths are constructed by the
+receiver below its configured root. This removes the current helper-mode
+ambiguity and makes the actual root privilege testable.
+
+`none` and `zstd` remain supported. `auto` keeps the existing behavior: the
+client and receiver negotiate zstd during `HELLO`, and the daemon falls back to
+plain transfer with a visible warning if it is unavailable. The remote side
+never receives a client-generated `zstd | btrfs receive` shell pipeline.
+
+Retention configuration is sent before the first transfer and whenever the
+user changes it. `PRUNE` accepts only the validated policy and source namespace;
+it does not accept arbitrary deletion paths. The receiver still performs all
+Btrfs deletion operations as root.
+
+## 8. Backup transaction and correctness
+
+The daemon processes each enabled source independently while holding the
+existing `flock` so two daemon jobs cannot overlap. It records run state in
+SQLite and journald; the database is an index/history, not the sole source of
+truth.
+
+### Preflight
+
+Before creating a local snapshot, the daemon checks:
+
+* source existence, Btrfs filesystem/subvolume identity, free local space, and
+  valid staging location;
+* configured AC/network/metered conditions for scheduled runs;
+* SSH host key, authentication, receiver protocol, destination Btrfs identity,
+  remote permissions, and free space;
+* selected compression and bandwidth tools;
+* retention policy validity and remote policy version;
+* a valid lock and no conflicting source transaction.
+
+A failed preflight does not create a local snapshot or start a stream.
+
+### Parent selection
+
+1. Create a read-only local snapshot and read its UUID.
+2. Request the remote inventory, including `received_uuid`.
+3. Match remote `received_uuid` to the UUID of a local snapshot that is still
+   available.
+4. Select the newest valid match and send with `btrfs send -p`.
+5. If no match exists, use a full send only when explicitly forced/allowed by
+   the configured `allow_full_send` policy and the user confirmation rules.
+   Otherwise report `NEEDS_FULL`.
+
+Directory names are labels only. Renaming, recreating, or restoring a snapshot
+cannot manufacture a valid incremental parent.
+
+### Receive and finalize
+
+The receiver:
+
+1. validates source ID, snapshot ID, UUID, and compression;
+2. receives into `<root>/<source>/incoming/<snapshot-id>`;
+3. checks receive status independently from the sender status;
+4. verifies the received UUID;
+5. creates the final read-only snapshot using the Btrfs-preserving
+   finalization operation;
+6. deletes only the matching incoming subvolume;
+7. verifies the final `received_uuid` and returns structured success.
+
+The final snapshot is not included in inventory until all postconditions pass.
+If a final snapshot with the expected UUID already exists, the request returns
+`ALREADY_COMPLETE`, making a lost SSH response safe to retry. A collision with
+a different UUID is a hard error.
+
+The local snapshot is deleted only after remote finalization succeeds and local
+retention confirms that it is no longer needed as a parent. A sender failure,
+receiver failure, finalization failure, or retention failure has a distinct
+stage in the error and history record.
+
+### Interrupted runs
+
+* Interrupted receives leave only a validated incoming transaction, never a
+  completed inventory item.
+* The next preflight can recover stale incoming transactions by ID and age.
+* A connection loss after successful receive is resolved through UUID inventory,
+  not by blindly retransmitting.
+* Unknown or malformed remote entries are reported and quarantined, not
+  recursively deleted.
+
+## 9. Retention policy and restore
+
+### 9.1 Retention
+
+Retention remains a pure, testable policy over snapshot metadata. It retains
+all snapshots in the recent window, then the newest eligible snapshots in
+hourly/daily/weekly/monthly/yearly buckets according to the configured values.
+The current snapshot is protected from the current prune operation.
+
+The daemon applies the policy to both local staging snapshots and the remote
+backend. For SSH, the receiver performs the remote operation as root after
+validating the policy and the selected namespace. A destination-local timer
+may also run the same policy as a safety net; it does not replace the daemon's
+state/reporting path.
+
+The initial policy is selected before the first full backup as described in
+section 4.3. Changing it from Settings or the CLI shows the planned deletions,
+requires the existing authorization/confirmation, persists it atomically, and
+reports the result in history and notifications.
+
+### 9.2 Restore and browse
+
+Restore remains a first-class feature:
+
+* snapshot listing and timeline browsing;
+* read-only browsing of a remote or local snapshot;
+* file/folder restore into `~/Restored <snapshot>/` by default;
+* explicit target and overwrite modes;
+* whole-subvolume restore into a new subvolume;
+* bare-metal bootstrap from a live ISO;
+* Dolphin “Restore previous versions…” integration.
+
+The daemon owns mounts, SSHFS/streaming, permission/xattr-preserving copies,
+rsync integration where configured, and whole-subvolume receive. The GUI and
+CLI call the same restore methods. No restore action overwrites the live
+subvolume without explicit confirmation.
+
+## 10. Daemon, scheduling, GUI, and tray behavior
+
+### Daemon service
+
+The daemon remains a hardened root system service with restart-on-failure. It
+loads config, owns the D-Bus name `org.btrfs.RemoteBackup1`, manages the job
+queue, and writes journald/SQLite history. It must be usable with no graphical
+session and no user home directory mounted.
+
+### Tray
+
+The tray remains an unprivileged per-user client, normally autostarted at
+login. It shows idle/running/warning/error and stale-backup state, progress,
+network/power skips, and the last retention result. Its menu continues to offer:
+
+```text
 Back Up Now
-Cancel Backup            (only while running)
-──────────────────
+Cancel Backup
 Restore Files…
 Snapshot History…
-──────────────────
+Setup Wizard
 Settings…
-Pause Automatic Backups  ▸  1 hour / Until tomorrow / Until re-enabled
+Pause Automatic Backups
 Quit
 ```
 
-Native-look requirements, non-negotiable:
-- Qt6 with the Breeze style, **no custom stylesheets**, no hardcoded colours.
-- All icons from the icon theme via `QIcon::fromTheme` (symbolic where the tray expects it).
-- `KAboutData` + standard KDE About dialog; `KConfigDialog`-style settings layout.
-- Notifications via `KNotification` with a `.notifyrc` so users can configure them in
-  System Settings → Notifications.
-- Full i18n through `KLocalizedString` (`ki18n`), RTL-safe layouts.
-- A **Plasma applet** variant (QML/Kirigami) can be added later for users who prefer
-  a widget over an SNI; the D-Bus API makes this a thin extra front-end.
+It never invokes `ssh`, `btrfs`, or `sudo` itself. It calls D-Bus and listens
+to daemon signals. This prevents the tray from creating a second, less secure
+execution path.
 
----
+### GUI and setup wizard
 
-## 9. Security model
+The PyQt6/KDE-facing components remain installed and retain native icons,
+notifications, translations, RTL-safe layouts, settings, history, restore
+browser, and Dolphin integration. GUI logic remains separated into Qt-free
+presenters where useful, but all actions are submitted to the daemon API.
 
-- Daemon runs as root but with a hardened unit: `ProtectSystem=strict`,
-  `ProtectHome=read-only` (needs read of `/home` subvol only via snapshots),
-  `PrivateTmp`, `NoNewPrivileges`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`,
-  `SystemCallFilter=@system-service`, `CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH`.
-- polkit actions, so a non-admin user can trigger a backup but not reconfigure:
-  | Action | Default |
-  |---|---|
-  | `org.btrfs.remotebackup.backup-now` | `yes` (active session) |
-  | `org.btrfs.remotebackup.restore` | `auth_admin_keep` |
-  | `org.btrfs.remotebackup.configure` | `auth_admin` |
-- GUI privileged writes (`gui/auth_helper.py`) prompt once via `pkexec` and
-  then reuse a narrowly-scoped root helper for 5 minutes: the helper only
-  performs atomic file writes over a length-limited pipe protocol (no
-  shell), enforces the deadline itself, and exits when it expires or the
-  GUI disappears.
-- SSH key generated by the wizard, `0600`, owned by root, stored in
-  `/var/lib/btrfs-remote-backup/`; never in a user's `~/.ssh`.
-- Remote key restricted with `command=`, `no-port-forwarding`, `no-pty`.
-- No shell interpolation of user-controlled paths: all subprocesses via
-  `subprocess` argument lists; remote calls go through the verb-based helper.
-- Optional at-rest encryption of the destination is **out of scope** (`btrfs send`
-  is plaintext-structured); document LUKS-on-the-target as the answer.
+The wizard's final page shows the exact initial retention policy, full-send
+size/consent, schedule conditions, and the result of the destination preflight.
+It must not report setup complete until the same path used by the daemon has
+successfully performed a receiver privilege check.
 
----
+## 11. Security model
 
-## 10. First-run wizard (installation UX)
+### Local
 
-```
-1. Welcome            → explains snapshots vs. backups, Btrfs requirement
-2. Choose what        → auto-detects Btrfs subvolumes, pre-ticks / and /home,
-                        warns about /var/lib/{docker,libvirt} and swapfiles
-3. Choose where       → [Remote over SSH] or [Attached disk]
-                        remote: host / port / user / path; "Test connection"
-4. Set up access      → generates key, shows the exact one-liner to run on the
-                        remote (or offers password-based auto-install à la ssh-copy-id),
-                        installs the remote helper, verifies Btrfs + sudo rule
-5. Schedule & retention → three presets (Conservative / Balanced / Space-saving)
-                        + "Customise…" expander
-6. First backup        → explicit consent for the full send, with size estimate
-                        and time estimate; live progress
-```
+* The daemon runs as root because it snapshots and reads all selected sources.
+  Its systemd unit keeps `NoNewPrivileges`, private temporary storage,
+  restricted address families, an appropriate capability bounding set, and
+  explicit writable paths, but sandbox settings are tested against separate
+  filesystems and nested subvolumes before release.
+* CLI and GUI users never get a setuid helper. D-Bus calls are authorized with
+  polkit according to operation: backup/status for active sessions, restore and
+  configuration changes requiring administrator authorization.
+* Private SSH keys and known-hosts are root-owned. Changed host keys stop a
+  backup rather than being silently accepted.
+* Local subprocesses use argument arrays; no user-controlled path reaches
+  `eval` or an interpolated shell pipeline.
 
-Package post-install enables `btrfs-remote-backup-daemon.service` but the timer stays inactive
-until the wizard completes.
+### Remote
 
----
+* The dedicated account cannot obtain a shell or forwarding channel.
+* The account cannot access the destination directory directly; only the
+  fixed receiver can reach it as root.
+* The root receiver accepts a finite protocol, validates all IDs and policies,
+  uses a root-owned destination configuration, and has no arbitrary command or
+  path operation.
+* Retention requests accept a policy/namespace, not a deletion path. Completed
+  snapshots cannot be deleted by arbitrary SSH commands.
+* Parent directories, receiver, config, sudoers, and authorized keys are
+  checked for unexpected writability during setup and `check`.
 
-## 11. Repository layout
+SSH protects data in transit. LUKS remains the recommended protection for a
+destination disk at rest; Btrfs send is not an encryption format.
 
-```
-btrfs-remote-backup/
-├── src/btrfs_remote_backup/
-│   ├── core/        btrfs.py  remote.py  snapshots.py  retention.py
-│   │                parents.py  transfer.py  runner.py  lock.py  setup.py
-│   ├── daemon/      main.py  api.py  dbus_service.py  authz.py
-│   │                manager.py  scheduler.py  notify.py
-│   ├── restore/     service.py  bootstrap.py
-│   ├── gui/         tray.py  presenter.py  client.py  wizard.py
-│   │                restore_browser.py  settings.py  history.py  wizard_presenter.py
-│   ├── cli/         main.py            # btrfs-remote-backup: parity with the GUI
-│   ├── config.py    state.py  job.py  errors.py  i18n.py
-├── remote/          btrfs-remote-backup-helper
-├── po/              btrfs-remote-backup.pot  de.po  compile_mo.py
-├── data/
-│   ├── systemd/     daemon service + oneshot service + timer
-│   ├── dbus/        org.btrfs.RemoteBackup1.conf
-│   ├── polkit/      org.btrfs.remotebackup.policy
-│   ├── applications/ notifyrc/ config/ servicemenus/ plasma/
-├── docs/            bare-metal-restore.md
-├── tests/           unit (retention, parents, config, presenter, api, helper, setup, wizard)
-│                    plus flow tests with faked subprocesses
-├── install.sh
-└── DESIGN.md  README.md
+## 12. Installation files and implementation shape
+
+The existing product structure remains, with the remote boundary simplified:
+
+```text
+src/btrfs_remote_backup/
+  cli/main.py                 # thin CLI/D-Bus client
+  config.py                   # full schema and atomic writer
+  state.py                    # SQLite history/inventory
+  core/
+    btrfs.py remote.py        # local and canonical SSH backends
+    protocol.py               # framed receiver protocol
+    parents.py transfer.py    # UUID matching and checked pipeline
+    retention.py runner.py    # pure policy and subprocess execution
+    setup.py                   # wizard/provisioning orchestration
+  daemon/
+    main.py manager.py        # long-running root job owner
+    api.py dbus_service.py    # D-Bus API/signals
+    scheduler.py authz.py     # timer/condition/polkit behavior
+  gui/
+    tray.py wizard.py settings.py restore_browser.py
+    client.py presenter.py history.py
+  restore/
+    service.py bootstrap.py
+remote/
+  btrfs-remote-backup-receiver
+  setup-remote.sh
+  prune-remote.sh
+data/systemd/
+  btrfs-remote-backup-daemon.service
+  btrfs-remote-backup.service
+  btrfs-remote-backup.timer
+  btrfs-remote-backup-prune.timer
 ```
 
-Testing note: retention and parent-resolution logic must be pure functions over
-the SQLite inventory so they are unit-testable without root. Integration tests
-create two loopback Btrfs images and run a real send/receive over `ssh localhost`.
+The package continues to ship D-Bus policy, polkit actions, notifications,
+desktop/autostart files, service menus, Plasma assets, and translations. The
+GUI is not an optional afterthought in the architecture; it is a client of the
+same daemon API.
 
----
+## 13. Breaking deployment policy — no migration
 
-## 12. Roadmap
+There is deliberately **no migration implementation or compatibility layer**.
+The new remote protocol, configuration version, service layout, and key setup
+may break existing installations.
 
-| Milestone | Content | Status |
-|---|---|---|
-| **M0 — Port** | Script logic → `core/` Python modules, UUID-based parents, SQLite inventory, `btrfs-remote-backup` CLI with the same behaviour as today. No GUI. | ✅ done |
-| **M1 — Service** | Daemon, D-Bus API, systemd units + timer, polkit, remote helper, hardened unit, notifications. | ✅ done |
-| **M2 — Tray** | KStatusNotifierItem, status/progress, Back Up Now / Cancel, Settings window. | ✅ done |
-| **M3 — Restore** | Snapshot browser, file-level restore, whole-subvolume restore. | ✅ done |
-| **M4 — Onboarding** | Wizard, SSH key provisioning, remote helper auto-install, presets. | ✅ done |
-| **M5 — Polish** | i18n, Dolphin service menu, distro packages, bare-metal docs, Plasma applet variant. | ✅ done |
+The supported upgrade procedure is simply:
 
-### Deviations from this design, as built
+1. install the new package;
+2. stop/replace the old services as part of installation;
+3. run the new setup wizard/CLI again;
+4. perform a new preflight and an explicit first full backup.
 
-A few things turned out differently once implemented; the design above is kept
-as written, and this section records where the code diverges and why.
+The project does not promise to import old TOML, SQLite state, keys, helper
+modes, or remote inventories. Existing remote data is not automatically
+adopted as an incremental parent. It may remain on disk for the operator to
+inspect or remove manually, but it is outside the new installation contract.
+There is no `migrate`, `adopt`, compatibility probe, or old-helper fallback.
 
-* **`daemon/api.py` sits between D-Bus and the manager.** dbus-fast's `@method`
-  decorator replaces the function body at class-creation time, so decorated
-  methods cannot be called in-process and would have been untestable. All logic
-  and authorisation live in `BackupApi`; `dbus_service.py` is pure marshalling.
-* **GUI logic is split from the Qt views.** `gui/presenter.py` and the
-  `format_*`/`sort_*` helpers are Qt-free and unit-tested; `tray.py`,
-  `restore_browser.py`, `settings.py` and `history.py` only render them. This
-  keeps the test suite runnable headless.
-* **`QSystemTrayIcon` rather than a direct KStatusNotifierItem binding.** Qt maps
-  it onto the StatusNotifierItem protocol that Plasma consumes, which avoids a
-  hard PyKDE6 dependency while producing the same native result. A Kirigami
-  Plasma applet remains possible in M5 via the same D-Bus API.
-* **The remote helper parses `SSH_ORIGINAL_COMMAND` manually.** The obvious
-  `eval "set -- $SSH_ORIGINAL_COMMAND"` is a root-shell hole on the backup host;
-  the helper does its own quote-aware splitting and rejects shell
-  metacharacters instead.
-* **Two systemd units, not one.** `btrfs-remote-backup-daemon.service` is the
-  long-lived service for the tray, while the timer triggers a separate oneshot
-  `btrfs-remote-backup.service`. That way a scheduled backup does not depend on
-  a logged-in session, and the timer's `Persistent=true` catch-up works normally.
+This is intentionally a clean break. It keeps the new code free from the
+ambiguous combinations that caused the original failure.
 
-**Definition of "easy to use"** for acceptance: a user installs the package,
-runs the wizard, and never opens a terminal again — including for restore.
+## 14. Acceptance tests
+
+The implementation is complete only when the following pass with real Btrfs
+loopback filesystems and a real restricted SSH account:
+
+1. Fresh local setup installs daemon, timer, D-Bus, polkit, tray, GUI assets,
+   and translations without a second GUI installation step.
+2. The daemon runs a scheduled backup while no user is logged in; a logged-in
+   tray observes the same run and cannot start a duplicate.
+3. AC, network, SSID, metered, schedule, pause, and manual-override behavior is
+   visible and correctly enforced.
+4. Fresh remote setup creates the account, forced key, sudoers rule, fixed root,
+   receiver, retention policy, and remote timer. A real receive privilege check
+   succeeds; a `true`-only probe is not accepted.
+5. The wizard requires and persists an initial retention policy before offering
+   the first full backup. Conservative, Balanced, Space-saving, and Custom
+   policies all produce the expected plan.
+6. First backup refuses without the configured full-send consent; explicit full
+   backup succeeds and applies the selected initial policy.
+7. The next backup is incremental and its parent is selected by UUID.
+8. Sender, receiver, finalization, and retention failures are reported as
+   separate stages and surfaced through CLI, GUI, tray, journal, and history.
+9. Kill sender, receiver, and SSH at every transaction stage. Retrying produces
+   no corrupt or duplicate final snapshot.
+10. Invalid protocol fields cannot escape the fixed remote root or execute a
+    shell command. The backup key cannot obtain a shell, run arbitrary Btrfs,
+    forward a port, or delete an arbitrary completed snapshot.
+11. Local destination, SSH destination, zstd negotiation, bandwidth limiting,
+    non-default SSH port, restrictive parent mount permissions, separate local
+    Btrfs filesystems, restore, bootstrap, and Dolphin invocation work through
+    the same daemon API.
+12. A changed remote host key, protocol mismatch, invalid retention policy, or
+    missing network/power condition fails clearly before destructive work.
+
+Only after these tests pass should feature work add new UI affordances. The
+existing UI remains throughout; it is simply no longer allowed to bypass the
+local daemon or the canonical remote protocol.
