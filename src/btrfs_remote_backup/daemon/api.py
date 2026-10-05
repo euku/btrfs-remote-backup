@@ -15,6 +15,9 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
+from dataclasses import replace
+
+from ..config import RetentionPolicy, Schedule
 from ..restore import RestoreService
 from .authz import ACTION_BACKUP, ACTION_CONFIGURE, ACTION_RESTORE, PolkitAuthorizer
 from .manager import JobManager
@@ -61,6 +64,26 @@ class BackupApi:
         if not started:
             log.info("StartBackup ignored: a run is already in progress")
         return started
+
+    async def start_scheduled_backup(self, ignore_conditions: bool = False) -> bool:
+        """Request the scheduled job from the already-running daemon.
+
+        The systemd timer is only a wake-up mechanism.  This keeps scheduled
+        and interactive requests in the same queue and makes it impossible for
+        the timer to create a second backup engine.
+        """
+        await self.authorizer.check(ACTION_BACKUP)
+        if self.manager.is_paused:
+            log.info("scheduled backup skipped: backups are paused")
+            return False
+        if not ignore_conditions:
+            from .scheduler import should_run_now
+
+            allowed, reason = should_run_now(self.manager.config)
+            if not allowed:
+                log.info("scheduled backup skipped: %s", reason)
+                return False
+        return self.manager.start([], force_full=False)
 
     async def cancel_backup(self) -> bool:
         await self.authorizer.check(ACTION_BACKUP)
@@ -133,18 +156,68 @@ class BackupApi:
     def get_config(self) -> dict[str, str]:
         config = self.manager.config
         dest = config.destination
+        retention = config.retention
         return {
             "destination": f"{dest.type}:{dest.path}",
             "host": dest.host or "",
+            "port": str(dest.port),
+            "user": dest.user or "",
             "schedule": config.schedule.mode,
+            "require_network": config.schedule.require_network,
+            "on_ac_only": "true" if config.schedule.on_ac_only else "false",
+            "skip_if_metered": "true" if config.schedule.skip_if_metered else "false",
             "allow_full_send": config.behaviour.allow_full_send,
             "notify": config.behaviour.notify,
             "snapshot_base": str(config.snapshot_base),
+            "keep_all_hours": str(retention.keep_all_hours),
+            "keep_hourly": str(retention.keep_hourly),
+            "keep_daily": str(retention.keep_daily),
+            "keep_weekly": str(retention.keep_weekly),
+            "keep_monthly": str(retention.keep_monthly),
+            "keep_yearly": str(retention.keep_yearly),
+            "keep_local_snapshots": str(config.local_retention.keep_snapshots),
         }
+
+    async def set_retention(
+        self,
+        keep_all_hours: int,
+        keep_hourly: int,
+        keep_daily: int,
+        keep_weekly: int,
+        keep_monthly: int,
+        keep_yearly: int,
+        keep_local_snapshots: int | None = None,
+    ) -> bool:
+        await self.authorizer.check(ACTION_CONFIGURE)
+        policy = RetentionPolicy(
+            keep_all_hours=keep_all_hours,
+            keep_hourly=keep_hourly,
+            keep_daily=keep_daily,
+            keep_weekly=keep_weekly,
+            keep_monthly=keep_monthly,
+            keep_yearly=keep_yearly,
+        )
+        policy.validate()
+        config = replace(self.manager.config, retention=policy)
+        if keep_local_snapshots is not None:
+            from ..config import LocalRetention
+
+            local = LocalRetention(keep_snapshots=keep_local_snapshots)
+            local.validate()
+            config = replace(config, local_retention=local)
+        self.manager.update_config(config)
+        return True
 
     async def set_schedule(self, mode: str, custom: str) -> bool:
         await self.authorizer.check(ACTION_CONFIGURE)
         from .scheduler import write_timer_override
 
+        schedule = replace(
+            self.manager.config.schedule,
+            mode=mode,
+            custom=custom or None,
+        )
+        schedule.validate()
+        self.manager.update_config(replace(self.manager.config, schedule=schedule))
         write_timer_override(mode, custom or None)
         return True

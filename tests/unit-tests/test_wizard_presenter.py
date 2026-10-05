@@ -9,6 +9,7 @@ def test_wizard_navigation_and_validation():
         dest_type="ssh",
         dest_host="backup.example.com",
         dest_path="/mnt/backup-disk",
+        admin_target="admin@backup.example.com",
     )
     presenter = WizardPresenter(state)
 
@@ -66,7 +67,7 @@ def test_wizard_build_config_dict():
     presenter = WizardPresenter(state)
     cfg_dict = presenter.build_config_dict()
 
-    assert cfg_dict["version"] == 1
+    assert cfg_dict["version"] == 2
     assert len(cfg_dict["sources"]) == 1
     assert cfg_dict["destination"]["host"] == "backup.example.com"
     assert cfg_dict["retention"]["keep_yearly"] == 5

@@ -109,6 +109,10 @@ class RemoteBackupInterface(ServiceInterface):
         return await self.api.start_backup(list(sources), full)
 
     @method()
+    async def StartScheduledBackup(self, ignore_conditions: b = False) -> b:  # noqa: F821, N802
+        return await self.api.start_scheduled_backup(ignore_conditions)
+
+    @method()
     async def CancelBackup(self) -> b:  # noqa: F821, N802
         return await self.api.cancel_backup()
 
@@ -145,6 +149,27 @@ class RemoteBackupInterface(ServiceInterface):
     @method()
     def GetConfig(self) -> "a{ss}":  # noqa: F821, N802
         return self.api.get_config()
+
+    @method()
+    async def SetRetention(  # noqa: N802
+        self,
+        keep_all_hours: i,
+        keep_hourly: i,
+        keep_daily: i,
+        keep_weekly: i,
+        keep_monthly: i,
+        keep_yearly: i,
+        keep_local_snapshots: i,
+    ) -> b:  # noqa: F821
+        return await self.api.set_retention(
+            keep_all_hours,
+            keep_hourly,
+            keep_daily,
+            keep_weekly,
+            keep_monthly,
+            keep_yearly,
+            keep_local_snapshots,
+        )
 
     @method()
     async def SetSchedule(self, mode: s, custom: s) -> b:  # noqa: F821, N802

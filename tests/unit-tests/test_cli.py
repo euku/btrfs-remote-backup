@@ -7,7 +7,7 @@ import pytest
 from btrfs_remote_backup.cli.main import main
 
 CONFIG_TEMPLATE = """\
-version = 1
+version = 2
 [paths]
 snapshot_base = "{base}/snaps"
 state = "{base}/state.db"

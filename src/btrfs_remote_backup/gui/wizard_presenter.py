@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..core.setup import PRESETS, detect_subvolumes, get_remote_setup_one_liner
+from ..core.setup import PRESETS, detect_subvolumes
 
 
 @dataclass
@@ -27,14 +27,20 @@ class WizardState:
     dest_path: str = "/mnt/backup-disk/btrfs-remote-backup"
 
     # Step 3: Access
-    ssh_key_path: str = "/var/lib/btrfs-remote-backup/id_ed25519"
+    ssh_key_path: str = "/var/lib/btrfs-remote-backup/ssh/id_ed25519"
     ssh_pub_key: str = ""
-    remote_helper_path: str = "/usr/local/sbin/btrfs-remote-backup-helper"
+    admin_target: str = ""
 
     # Step 4: Schedule & Retention
     selected_preset: str = "balanced"
     custom_schedule: str = "hourly"
     custom_keep_snapshots: int = 2
+    custom_keep_all_hours: int = 24
+    custom_keep_hourly: int = 48
+    custom_keep_daily: int = 14
+    custom_keep_weekly: int = 8
+    custom_keep_monthly: int = 12
+    custom_keep_yearly: int = 3
 
     # Step 5: First Backup / Consent
     perform_first_backup: bool = True
@@ -73,8 +79,11 @@ class WizardPresenter:
                     return False, "SSH remote host is required."
             return True, ""
         if step == 3:  # Set Up Access
-            if self.state.dest_type == "ssh" and not self.state.ssh_key_path:
-                return False, "SSH key path is required."
+            if self.state.dest_type == "ssh":
+                if not self.state.ssh_key_path:
+                    return False, "SSH key path is required."
+                if not self.state.admin_target:
+                    return False, "An administrator SSH target (user@host) is required to install the receiver."
             return True, ""
         if step == 4:  # Schedule & Retention
             if self.state.selected_preset not in PRESETS and self.state.selected_preset != "custom":
@@ -97,12 +106,6 @@ class WizardPresenter:
             return True
         return False
 
-    def get_one_liner(self) -> str:
-        pub = self.state.ssh_pub_key or "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
-        return get_remote_setup_one_liner(
-            pub, self.state.dest_path, self.state.remote_helper_path
-        )
-
     def build_config_dict(self) -> dict[str, object]:
         """Assemble the complete configuration mapping for TOML serialization."""
         preset_data = PRESETS.get(
@@ -114,6 +117,7 @@ class WizardPresenter:
                 "subvolume": str(s["subvolume"]),
                 "name": str(s["name"]),
                 "enabled": bool(s.get("enabled", True)),
+                "exclude": list(s.get("exclude", [])),
             }
             for s in self.state.detected_sources
             if s.get("enabled")
@@ -129,17 +133,41 @@ class WizardPresenter:
             if self.state.dest_user:
                 dest["user"] = self.state.dest_user
             dest["key"] = self.state.ssh_key_path
-            dest["helper"] = self.state.remote_helper_path
+            dest["known_hosts"] = "/var/lib/btrfs-remote-backup/ssh/known_hosts"
+
+        retention = preset_data["retention"]
+        local_retention = preset_data["local_retention"]
+        if self.state.selected_preset == "custom":
+            retention = {
+                "keep_all_hours": self.state.custom_keep_all_hours,
+                "keep_hourly": self.state.custom_keep_hourly,
+                "keep_daily": self.state.custom_keep_daily,
+                "keep_weekly": self.state.custom_keep_weekly,
+                "keep_monthly": self.state.custom_keep_monthly,
+                "keep_yearly": self.state.custom_keep_yearly,
+            }
+            local_retention = {"keep_snapshots": self.state.custom_keep_snapshots}
 
         return {
-            "version": 1,
+            "version": 2,
             "schedule": preset_data["schedule"],
             "sources": sources,
             "destination": dest,
-            "retention": preset_data["retention"],
-            "local_retention": preset_data["local_retention"],
+            "retention": retention,
+            "local_retention": local_retention,
             "behaviour": {"allow_full_send": "ask", "notify": "errors"},
         }
+
+    def _retention_summary(self) -> str:
+        data = self.build_config_dict()
+        remote = data["retention"]
+        local = data["local_retention"]
+        assert isinstance(remote, dict) and isinstance(local, dict)
+        return (
+            f"all {remote['keep_all_hours']}h; daily {remote['keep_daily']}; "
+            f"weekly {remote['keep_weekly']}; monthly {remote['keep_monthly']}; "
+            f"yearly {remote['keep_yearly']}; local {local['keep_snapshots']}"
+        )
 
     def summary_rows(self) -> list[tuple[str, str]]:
         """Human-readable summary of the chosen settings."""
@@ -156,6 +184,10 @@ class WizardPresenter:
             ("Sources", ", ".join(enabled_sources) or "None"),
             ("Destination", dest_desc),
             ("Preset", self.state.selected_preset.capitalize()),
+            (
+                "Initial Retention",
+                self._retention_summary(),
+            ),
             (
                 "Initial Backup",
                 "Start immediately" if self.state.perform_first_backup else "Manual start later",

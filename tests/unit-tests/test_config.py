@@ -9,7 +9,7 @@ from btrfs_remote_backup.errors import ConfigError
 EXAMPLE = Path(__file__).resolve().parents[2] / "data/config/config.example.toml"
 
 MINIMAL = {
-    "version": 1,
+    "version": 2,
     "source": [{"subvolume": "/home", "name": "home"}],
     "destination": {"type": "local", "path": "/mnt/backup"},
 }
@@ -49,7 +49,7 @@ def test_rejects_unknown_version():
 
 def test_rejects_missing_sources():
     with pytest.raises(ConfigError, match="no \\[\\[source\\]\\]"):
-        parse_config({"version": 1, "destination": {"type": "local", "path": "/x"}})
+        parse_config({"version": 2, "destination": {"type": "local", "path": "/x"}})
 
 
 def test_rejects_duplicate_source_names():

@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from .. import __version__
-from ..config import load_config
+from ..config import DEFAULT_CONFIG_PATH, load_config
 from ..errors import BtrfsRemoteBackupError
 from .manager import JobManager
 from .notify import notify, should_notify
@@ -47,7 +47,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--oneshot",
         action="store_true",
-        help="run one backup and exit (used by the systemd timer)",
+        help="run one backup directly (legacy/manual diagnostic mode)",
+    )
+    parser.add_argument(
+        "--trigger",
+        action="store_true",
+        help="ask the running daemon to run its scheduled job and exit",
     )
     parser.add_argument(
         "--ignore-conditions",
@@ -108,6 +113,24 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
     return 0
 
 
+async def trigger_daemon(args: argparse.Namespace) -> int:
+    """Send the timer event to the long-lived system daemon."""
+    from dbus_fast import BusType
+    from dbus_fast.aio import MessageBus
+
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        introspection = await bus.introspect("org.btrfs.RemoteBackup1", "/org/btrfs/RemoteBackup1")
+        proxy = bus.get_proxy_object(
+            "org.btrfs.RemoteBackup1", "/org/btrfs/RemoteBackup1", introspection
+        )
+        interface = proxy.get_interface("org.btrfs.RemoteBackup1")
+        await interface.call_start_scheduled_backup(args.ignore_conditions)
+    finally:
+        bus.disconnect()
+    return 0
+
+
 def run_oneshot(args: argparse.Namespace, manager: JobManager) -> int:
     config = manager.config
     if not args.ignore_conditions:
@@ -137,8 +160,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
     try:
+        if args.trigger:
+            return asyncio.run(trigger_daemon(args))
         config = load_config(args.config)
-        manager = JobManager(config)
+        manager = JobManager(config, config_path=args.config or DEFAULT_CONFIG_PATH)
         if args.oneshot:
             return run_oneshot(args, manager)
         # Publish destination health so the tray/status window can show setup

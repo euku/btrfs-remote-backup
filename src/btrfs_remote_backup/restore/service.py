@@ -275,17 +275,18 @@ class RestoreService:
         return received
 
     def _remote_send_argv(self, snapshot: Path) -> list[str]:
-        """Argv that emits the snapshot's send stream on stdout."""
-        from ..core.remote import SshDestination
+        """Argv that emits a verified snapshot's send stream on stdout."""
+        source, name = self._snapshot_identity(snapshot)
+        return self.destination.send_argv(source, name)
 
-        if isinstance(self.destination, SshDestination):
-            import shlex
-
-            remote = shlex.join(
-                self.destination._wrap(["btrfs", "send", str(snapshot)])
-            )
-            return [*self.destination.ssh_base(), remote]
-        return ["btrfs", "send", str(snapshot)]
+    def _snapshot_identity(self, snapshot: Path) -> tuple[str, str]:
+        try:
+            relative = snapshot.relative_to(self.destination.root)
+        except ValueError as exc:
+            raise RestoreError(f"snapshot path is outside destination: {snapshot}") from exc
+        if len(relative.parts) != 2:
+            raise RestoreError(f"invalid snapshot path: {snapshot}")
+        return relative.parts[0], relative.parts[1]
 
     # ---- diagnostics -----------------------------------------------------
 

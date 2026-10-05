@@ -32,6 +32,16 @@ class BackupClient(Protocol):
         self, source: str, name: str, paths: list[str], target: str, overwrite: bool
     ) -> str: ...
     async def get_config(self) -> dict[str, str]: ...
+    async def set_retention(
+        self,
+        keep_all_hours: int,
+        keep_hourly: int,
+        keep_daily: int,
+        keep_weekly: int,
+        keep_monthly: int,
+        keep_yearly: int,
+        keep_local_snapshots: int,
+    ) -> bool: ...
 
 
 class DBusBackupClient:
@@ -140,6 +150,26 @@ class DBusBackupClient:
 
     async def get_config(self) -> dict[str, str]:
         return await self._require().call_get_config()
+
+    async def set_retention(
+        self,
+        keep_all_hours: int,
+        keep_hourly: int,
+        keep_daily: int,
+        keep_weekly: int,
+        keep_monthly: int,
+        keep_yearly: int,
+        keep_local_snapshots: int,
+    ) -> bool:
+        return await self._require().call_set_retention(
+            keep_all_hours,
+            keep_hourly,
+            keep_daily,
+            keep_weekly,
+            keep_monthly,
+            keep_yearly,
+            keep_local_snapshots,
+        )
 
     async def sources(self) -> list[str]:
         return await self._require().get_sources()

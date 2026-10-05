@@ -8,6 +8,7 @@ status and inventory subcommands.  The GUI milestones will drive the same
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import os
 import sys
@@ -15,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import __version__
-from ..config import Config, load_config
+from ..config import Config, load_config, parse_config
 from ..core.btrfs import Btrfs
 from ..core.lock import RunLock
 from ..core.remote import make_destination
@@ -88,6 +89,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup_p = sub.add_parser("setup", help="run the onboarding setup wizard")
     setup_p.add_argument("--gui", action="store_true", help="launch the Qt GUI wizard")
+    setup_p.add_argument("--source", action="append", help="source subvolume path (repeatable)")
+    setup_p.add_argument("--name", action="append", help="source name matching --source (repeatable)")
+    setup_p.add_argument("--type", choices=("ssh", "local"), default="ssh")
+    setup_p.add_argument("--admin", help="administrator SSH target used to provision a remote")
+    setup_p.add_argument("--host", help="backup host (defaults from --admin)")
+    setup_p.add_argument("--port", type=int, default=22)
+    setup_p.add_argument("--user", default="btrfs-backup")
+    setup_p.add_argument("--path", help="remote or local destination path")
+    setup_p.add_argument("--key", type=Path, default=Path("/var/lib/btrfs-remote-backup/ssh/id_ed25519"))
+    setup_p.add_argument(
+        "--retention-preset",
+        choices=("conservative", "balanced", "space-saving", "custom"),
+        default="balanced",
+    )
+    setup_p.add_argument("--keep-all-hours", type=int)
+    setup_p.add_argument("--keep-hourly", type=int)
+    setup_p.add_argument("--keep-daily", type=int)
+    setup_p.add_argument("--keep-weekly", type=int)
+    setup_p.add_argument("--keep-monthly", type=int)
+    setup_p.add_argument("--keep-yearly", type=int)
+    setup_p.add_argument("--keep-local-snapshots", type=int)
+    setup_p.add_argument(
+        "--no-first-backup",
+        action="store_true",
+        help="save setup but leave the explicit first full backup for later",
+    )
 
     backup = sub.add_parser("backup", help="run a backup of one or all sources")
     backup.add_argument(
@@ -183,50 +210,152 @@ def cmd_setup(args: argparse.Namespace) -> int:
             log.error("PyQt6 is required for the GUI setup wizard")
             return 1
 
-    from ..core.setup import PRESETS, detect_subvolumes, save_config_toml
+    from copy import deepcopy
+    from ..config import DEFAULT_SSH_KNOWN_HOSTS
+    from ..core.remote_provision import provision_remote
+    from ..core.setup import PRESETS, detect_subvolumes, generate_ssh_key, save_config_toml
 
     sources, warnings = detect_subvolumes()
     print("=== Btrfs Remote Backup Setup ===")
     if warnings:
         print("\nWarnings:")
-        for w in warnings:
-            print(f"  * {w}")
-    print("\nDetected subvolumes:")
-    for src in sources:
-        print(f"  - {src['name']} ({src['subvolume']})")
+        for warning in warnings:
+            print(f"  * {warning}")
 
-    sources_data = [
-        {"subvolume": str(s["subvolume"]), "name": str(s["name"]), "enabled": True}
-        for s in sources
-    ]
-    if not sources_data:
-        sources_data = [{"subvolume": "/", "name": "root", "enabled": True}]
+    detected = {
+        str(source["name"]): source
+        for source in sources
+    }
+    selected_paths = args.source or [str(source["subvolume"]) for source in sources if source.get("enabled")]
+    if not selected_paths:
+        selected_paths = ["/"]
+    names = args.name or []
+    sources_data = []
+    for index, path in enumerate(selected_paths):
+        default_name = "root" if path == "/" else Path(path).name
+        name = names[index] if index < len(names) else default_name
+        source_data = detected.get(name, {})
+        sources_data.append({
+            "subvolume": path,
+            "name": name,
+            "enabled": True,
+            "exclude": list(source_data.get("exclude", [])),
+        })
+        print(f"  - {name} ({path})")
 
-    preset_name = "balanced"
+    preset_name = args.retention_preset
+    preset = deepcopy(PRESETS["balanced"] if preset_name == "custom" else PRESETS[preset_name])
+    retention = dict(preset["retention"])
+    option_names = (
+        "keep_all_hours", "keep_hourly", "keep_daily", "keep_weekly", "keep_monthly", "keep_yearly"
+    )
+    for name in option_names:
+        value = getattr(args, f"{name}")
+        if value is not None:
+            if value < 0:
+                raise ConfigError(f"{name} must be >= 0")
+            retention[name] = value
+    local_keep = args.keep_local_snapshots
+    if local_keep is not None:
+        if local_keep < 1:
+            raise ConfigError("keep-local-snapshots must be >= 1")
+        preset["local_retention"] = {"keep_snapshots": local_keep}
+
+    host = args.host
+    if not host and args.admin:
+        host = args.admin.rsplit("@", 1)[-1]
+    destination_path = args.path or (
+        "/mnt/backup-disk/btrfs-remote-backup" if args.type == "ssh" else "/mnt/backup"
+    )
+    key_path = args.key
+    destination = {
+        "type": args.type,
+        "path": destination_path,
+        "host": host if args.type == "ssh" else None,
+        "port": args.port if args.type == "ssh" else 22,
+        "user": args.user if args.type == "ssh" else None,
+        "key": str(key_path) if args.type == "ssh" else None,
+        "known_hosts": str(DEFAULT_SSH_KNOWN_HOSTS) if args.type == "ssh" else None,
+        "compression": "auto",
+        "bandwidth_limit_kbps": 0,
+    }
+    public_key_path = None
+    if args.type == "ssh":
+        if not host:
+            raise ConfigError("--host or --admin is required for an SSH destination")
+        key_path, _ = generate_ssh_key(key_path)
+        public_key_path = Path(f"{key_path}.pub")
+
     data = {
-        "version": 1,
-        "schedule": PRESETS[preset_name]["schedule"],
+        "version": 2,
+        "schedule": preset["schedule"],
         "sources": sources_data,
-        "destination": {
-            "type": "ssh",
-            "host": "backup.example.com",
-            "path": "/mnt/backup-disk/btrfs-remote-backup",
-            "key": "/var/lib/btrfs-remote-backup/id_ed25519",
-        },
-        "retention": PRESETS[preset_name]["retention"],
-        "local_retention": PRESETS[preset_name]["local_retention"],
+        "destination": destination,
+        "retention": retention,
+        "local_retention": preset["local_retention"],
         "behaviour": {"allow_full_send": "ask", "notify": "errors"},
     }
 
+    # Validate and provision before committing the local configuration.  This
+    # keeps setup atomic: a failed administrator install does not leave a file
+    # that appears ready to back up to an unconfigured destination.
+    candidate = parse_config(data)
+    if args.admin:
+        if public_key_path is None:
+            raise ConfigError("--admin is only valid with an SSH destination")
+        provision_remote(
+            admin=args.admin,
+            destination=candidate.destination,
+            public_key=public_key_path,
+            retention=retention,
+        )
+        print("Remote receiver installed and retention policy persisted")
+
     config_path = args.config or Path("/etc/btrfs-remote-backup/config.toml")
-    save_config_toml(data, config_path)
-    print(f"\nWrote setup configuration to {config_path}")
+    config = save_config_toml(data, config_path)
+    print(f"\nInitial retention policy: {retention}; local snapshots: {config.local_retention.keep_snapshots}")
+    print(f"Wrote setup configuration to {config_path}")
+    if args.admin:
+        print("Remote provisioning completed; the forced receiver key is ready for the first backup.")
+    if args.no_first_backup:
+        print("First full backup deferred. Run: sudo btrfs-remote-backup backup --full")
+    else:
+        print("Review the retention policy, then run: sudo btrfs-remote-backup backup --full")
     return 0
 
 
+async def _daemon_backup(sources: list[str], full: bool) -> int:
+    """Submit a run to the resident daemon and wait for its terminal state."""
+    from ..gui.client import DBusBackupClient
+
+    client = DBusBackupClient()
+    await client.connect()
+    started = await client.start_backup(sources, full)
+    if not started:
+        log.error("backup daemon is already running or paused")
+        return 2
+    while True:
+        status = await client.get_status()
+        if status.get("state") not in {"running"}:
+            state = status.get("state", "error")
+            if state in {"idle", "paused"}:
+                return 0
+            log.error("backup daemon finished in %s: %s", state, status.get("last_error", ""))
+            return 1
+        await asyncio.sleep(0.2)
+
+
 def cmd_backup(args: argparse.Namespace, config: Config) -> int:
-    require_root(args.dry_run)
-    _, btrfs, destination = _context(config, args.dry_run)
+    # A real run belongs to the resident system daemon.  Keep dry-run as a
+    # local, read-only preview for scripts on machines where no daemon is
+    # installed yet; it never owns a backup job or modifies state.
+    if not args.dry_run:
+        if args.config is not None:
+            raise ConfigError("a real backup uses the resident daemon configuration; omit --config")
+        return asyncio.run(_daemon_backup(args.sources, args.full))
+
+    require_root(True)
+    _, btrfs, destination = _context(config, True)
     sources = _selected_sources(config, args.sources)
     if not sources:
         log.warning("no enabled sources to back up")
@@ -517,6 +646,9 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     except BtrfsRemoteBackupError as exc:
         log.error("%s", exc)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - client-facing daemon failures
+        log.error("daemon operation failed: %s", exc)
         return 1
     except KeyboardInterrupt:  # pragma: no cover
         log.warning("interrupted")

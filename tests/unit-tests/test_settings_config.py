@@ -8,7 +8,7 @@ from btrfs_remote_backup.gui.settings import path_problem
 
 def test_build_config_dict_schema():
     config_dict = {
-        "version": 1,
+        "version": 2,
         "sources": [
             {"name": "root", "subvolume": "/", "enabled": True},
             {"name": "home", "subvolume": "/home", "enabled": False},
@@ -19,8 +19,8 @@ def test_build_config_dict_schema():
             "host": "backup.example.com",
             "port": 22,
             "user": "backup",
-            "key": "/var/lib/btrfs-remote-backup/id_ed25519",
-            "helper": None,
+            "key": "/var/lib/btrfs-remote-backup/ssh/id_ed25519",
+            "known_hosts": "/var/lib/btrfs-remote-backup/ssh/known_hosts",
             "bandwidth_limit_kbps": 0,
             "compression": "auto",
         },
@@ -54,7 +54,7 @@ def test_build_config_dict_schema():
     }
 
     parsed = parse_config(config_dict)
-    assert parsed.version == 1
+    assert parsed.version == 2
     assert len(parsed.sources) == 2
     assert parsed.sources[0].name == "root"
     assert parsed.destination.host == "backup.example.com"

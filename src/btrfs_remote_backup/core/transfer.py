@@ -17,6 +17,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from typing import TypeAlias
 from dataclasses import dataclass
 
 from ..errors import TransferError
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 
 # Callable that returns the receive argv: receive_argv(compressed: bool) -> list[str]
 ReceiveArgvFn = Callable[[bool], list[str]]
+ReceivePrefixFn: TypeAlias = Callable[[bool], str | None]
 
 # Progress callback: progress(bytes_sent, bytes_per_sec, elapsed_sec)
 ProgressFn = Callable[[int, float, float], None]
@@ -55,6 +57,7 @@ def build_pipeline(
     bandwidth_limit_kbps: int = 0,
     remote: bool = True,
     receiver_supports_zstd: bool = True,
+    receive_prefix: ReceivePrefixFn | str | None = None,
 ) -> list[list[str]]:
     """Build the list of pipeline stages between sender and receiver.
 
@@ -88,13 +91,26 @@ def build_pipeline(
     if bandwidth_limit_kbps > 0 and shutil.which("pv"):
         stages.append(["pv", "-q", "-L", f"{bandwidth_limit_kbps}k"])
 
+    if receive_prefix is not None:
+        header = (
+            receive_prefix(use_compression)
+            if callable(receive_prefix)
+            else receive_prefix
+        )
+        if header:
+            from .protocol import prefix_argv
+
+            # The protocol header is written after compression/rate limiting
+            # and immediately before the forced SSH receiver.  No shell
+            # pipeline is needed to frame a binary btrfs-send stream.
+            stages.append(prefix_argv(header))
+
     if callable(receive_argv):
         stages.append(list(receive_argv(use_compression)))
     else:
         if use_compression:
             # Legacy path: wrap a plain argv list locally. Works for local
-            # receivers and sudo-over-SSH, but cannot be used with restricted
-            # helpers that reject shell metacharacters in SSH_ORIGINAL_COMMAND.
+            # receivers and other non-protocol callers.
             stages.append(_legacy_decompress_wrapper(receive_argv))
         else:
             stages.append(list(receive_argv))

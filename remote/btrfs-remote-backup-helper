@@ -1,251 +1,409 @@
-#!/bin/bash
-# Allow-listed helper for the backup destination.
+#!/usr/bin/env bash
+# Canonical, forced-command receiver for btrfs-remote-backup.
 #
-# Install as /usr/local/sbin/btrfs-remote-backup-helper (root-owned, mode 0755)
-# and lock the backup key to it in ~/.ssh/authorized_keys:
+# The SSH key is installed with:
+#   command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",restrict
 #
-#   command="/usr/local/sbin/btrfs-remote-backup-helper",no-port-forwarding,\
-#   no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...
-#
-# Then the key can only run these verbs, on paths under BACKUP_ROOT -- it cannot
-# get a shell even if the client is compromised.
-#
-# If instead you invoke it via sudo, one sudoers line suffices:
-#   backup ALL=(root) NOPASSWD: /usr/local/sbin/btrfs-remote-backup-helper
+# The client sends a BRB/1 frame on stdin.  It never sends a remote shell
+# command, a filesystem path, sudo, or an arbitrary btrfs verb.  This helper is
+# deliberately a small allow-list and is the only process permitted by the
+# destination sudoers rule.
 
 set -euo pipefail
 
-# ================= CONFIGURATION =================
-# Every path argument must live under this directory.
-# setup-remote.sh rewrites the default on this next line via sed -- keep
-# the BACKUP_ROOT="..." pattern intact if you edit it by hand.
-BACKUP_ROOT="${BTRFS_REMOTE_BACKUP_ROOT:-/mnt/backup-disk/btrfs-send-laptop}"
-# =================================================
+PROTOCOL="BRB/1"
+CONFIG_FILE="/etc/btrfs-remote-backup/receiver.conf"
+BACKUP_ROOT=""
+RETENTION_FILE="/etc/btrfs-remote-backup/retention.conf"
 
-die() { echo "helper: $*" >&2; exit 1; }
+encode_error() {
+    # URL-safe, padding-free base64 is a protocol token even when the
+    # diagnostic contains spaces or punctuation.  Keep a fixed fallback for
+    # unusually minimal destinations without the coreutils base64 command.
+    if command -v base64 >/dev/null 2>&1; then
+        printf '%s' "$1" | base64 | tr -d '=\n' | tr '+/' '-_'
+    else
+        printf 'receiver-error'
+    fi
+}
 
+fail() {
+    local detail=${1:-receiver-error}
+    printf '%s\tERROR\t%s\n' "$PROTOCOL" "$(encode_error "$detail")"
+    printf 'receiver: %s\n' "$detail" >&2
+    exit 1
+}
 
-# Resolve a path and refuse anything outside BACKUP_ROOT. Uses -m so that
-# not-yet-existing targets (receive destinations) are still checked.
-check_path() {
-    local raw=$1 resolved
-    resolved=$(realpath -m -- "$raw") || die "cannot resolve path: $raw"
-    local root
-    root=$(realpath -m -- "$BACKUP_ROOT")
-    case "$resolved" in
-        "$root"|"$root"/*) printf '%s' "$resolved" ;;
+# Only protocol tokens reach path construction.  Slashes, whitespace, shell
+# syntax and dot components are rejected before a path is created.
+valid_token() {
+    local value=${1:-}
+    [[ -n "$value" && "$value" != "." && "$value" != ".." ]] || return 1
+    [[ "$value" =~ ^[A-Za-z0-9._:-]+$ ]]
+}
+
+load_config() {
+    [[ $EUID -eq 0 ]] || fail "receiver must run as root"
+    [[ -r "$CONFIG_FILE" ]] || fail "receiver configuration is missing"
+    # The receiver must not be able to choose a root from a file writable by
+    # the SSH account.  The installer creates root:root configuration files;
+    # refuse a weaker deployment instead of turning it into a path escape.
+    local config_mode config_uid config_gid
+    config_mode=$(stat -c '%a' -- "$CONFIG_FILE" 2>/dev/null || true)
+    config_uid=$(stat -c '%u' -- "$CONFIG_FILE" 2>/dev/null || true)
+    config_gid=$(stat -c '%g' -- "$CONFIG_FILE" 2>/dev/null || true)
+    [[ "$config_uid" == "0" && "$config_gid" == "0" ]] || fail "receiver configuration is not root-owned"
+    [[ "$config_mode" =~ ^[0-7]+$ && $((8#$config_mode & 7)) -eq 0 ]] \
+        || fail "receiver configuration is writable by non-root"
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$line" in
+            root=*) BACKUP_ROOT=${line#root=} ;;
+            retention_file=*) RETENTION_FILE=${line#retention_file=} ;;
+            protocol=*) [[ ${line#protocol=} == "1" ]] || fail "unsupported receiver protocol" ;;
+        esac
+    done < "$CONFIG_FILE"
+    [[ "$BACKUP_ROOT" == /* ]] || fail "receiver root is not an absolute path"
+    [[ "$RETENTION_FILE" == /* ]] || fail "retention file is not an absolute path"
+    [[ "$BACKUP_ROOT" != *$'\n'* && "$BACKUP_ROOT" != *$'\r'* ]] || fail "invalid receiver root"
+    BACKUP_ROOT=$(realpath -m -- "$BACKUP_ROOT") || fail "cannot resolve receiver root"
+    [[ -d "$BACKUP_ROOT" ]] || fail "receiver root does not exist"
+    command -v btrfs >/dev/null 2>&1 || fail "btrfs-progs is not installed"
+}
+
+source_dir() {
+    local source=$1
+    valid_token "$source" || fail "invalid source id"
+    printf '%s/%s' "$BACKUP_ROOT" "$source"
+}
+
+snapshot_dir() {
+    local source=$1 name=$2
+    valid_token "$name" || fail "invalid snapshot id"
+    printf '%s/%s/%s' "$(source_dir "$source")" "$name"
+}
+
+received_field() {
+    local path=$1 field=$2
+    btrfs subvolume show -- "$path" 2>/dev/null \
+        | awk -F': *' -v wanted="$field" '$1 == wanted {print $2; exit}'
+}
+
+uuid_field() {
+    received_field "$1" "UUID"
+}
+
+received_uuid() {
+    local value
+    value=$(received_field "$1" "Received UUID")
+    [[ -n "$value" && "$value" != "-" ]] && printf '%s' "$value"
+}
+
+respond() {
+    printf '%s\t%s' "$PROTOCOL" "$1"
+    shift
+    local value
+    for value in "$@"; do
+        printf '\t%s' "$value"
+    done
+    printf '\n'
+}
+
+ensure_source_dirs() {
+    local source=$1
+    local dir
+    dir=$(source_dir "$source")
+    mkdir -p -- "$dir/incoming"
+    chmod 0700 -- "$dir" "$dir/incoming" 2>/dev/null || true
+}
+
+inventory() {
+    local source=$1 dir child name uuid received
+    dir=$(source_dir "$source")
+    [[ -d "$dir" ]] || { respond END; return 0; }
+    shopt -s nullglob
+    for child in "$dir"/*; do
+        [[ -d "$child" ]] || continue
+        name=${child##*/}
+        [[ "$name" == "incoming" ]] && continue
+        valid_token "$name" || continue
+        [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}([._:-][A-Za-z0-9_-]+)?$ ]] || continue
+        uuid=$(uuid_field "$child" || true)
+        [[ -n "$uuid" ]] || continue
+        received=$(received_uuid "$child" || true)
+        respond SNAPSHOT "$name" "$uuid" "${received:--}"
+    done
+    shopt -u nullglob
+    respond END
+}
+
+stat_snapshot() {
+    local source=$1 name=$2 path uuid received
+    path=$(snapshot_dir "$source" "$name")
+    [[ -d "$path" ]] || fail "snapshot not found"
+    uuid=$(uuid_field "$path" || true)
+    received=$(received_uuid "$path" || true)
+    [[ -n "$uuid" ]] || fail "snapshot metadata is unreadable"
+    respond STAT "$uuid" "${received:--}"
+}
+
+recover_source() {
+    local source=$1 dir child name
+    dir="$(source_dir "$source")/incoming"
+    [[ -d "$dir" ]] || { respond OK RECOVERED; return 0; }
+    shopt -s nullglob
+    for child in "$dir"/*; do
+        [[ -e "$child" ]] || continue
+        name=${child##*/}
+        valid_token "$name" || fail "invalid incoming transaction"
+        btrfs subvolume delete -- "$child" >/dev/null 2>&1 || rm -f -- "$child"
+    done
+    shopt -u nullglob
+    respond OK RECOVERED
+}
+
+receive_stream() {
+    local source=$1 name=$2 expected_uuid=$3 compression=$4
+    valid_token "$source" || fail "invalid source id"
+    valid_token "$name" || fail "invalid snapshot id"
+    valid_token "$expected_uuid" || fail "invalid source UUID"
+    [[ "$compression" == "none" || "$compression" == "zstd" ]] || fail "unsupported compression"
+    ensure_source_dirs "$source"
+
+    local incoming_dir final incoming_received final_received
+    incoming_dir="$(source_dir "$source")/incoming"
+    final="$(snapshot_dir "$source" "$name")"
+
+    if [[ -d "$final" ]]; then
+        final_received=$(received_uuid "$final" || true)
+        if [[ "$final_received" == "$expected_uuid" ]]; then
+            respond OK ALREADY_COMPLETE "$name"
+            # The sender may still have bytes to write.  The caller should not
+            # send a stream after discovering this, but consume stdin safely if
+            # it does so a forced SSH session cannot be left half-open.
+            cat >/dev/null
+            return 0
+        fi
+        fail "snapshot id already exists with another UUID"
+    fi
+
+    if [[ -e "$incoming_dir/$name" ]]; then
+        btrfs subvolume delete -- "$incoming_dir/$name" >/dev/null 2>&1 \
+            || fail "could not remove stale incoming transaction"
+    fi
+
+    local receive_status=0
+    if [[ "$compression" == "zstd" ]]; then
+        command -v zstd >/dev/null 2>&1 || fail "zstd is not installed"
+        set +e
+        zstd -d -c | btrfs receive -- "$incoming_dir"
+        receive_status=${PIPESTATUS[1]}
+        set -e
+    else
+        set +e
+        btrfs receive -- "$incoming_dir"
+        receive_status=$?
+        set -e
+    fi
+    [[ $receive_status -eq 0 ]] || fail "btrfs receive failed"
+
+    incoming="$incoming_dir/$name"
+    [[ -d "$incoming" ]] || fail "receive produced an unexpected snapshot name"
+    incoming_received=$(received_uuid "$incoming" || true)
+    [[ "$incoming_received" == "$expected_uuid" ]] \
+        || fail "received UUID does not match the sending snapshot UUID"
+
+    btrfs subvolume snapshot -r -- "$incoming" "$final" \
+        || fail "could not finalize received snapshot"
+    btrfs subvolume delete -- "$incoming" \
+        || fail "could not remove incoming snapshot after finalization"
+    final_received=$(received_uuid "$final" || true)
+    [[ "$final_received" == "$expected_uuid" ]] \
+        || fail "final snapshot lost its received UUID"
+    respond OK RECEIVED "$name"
+}
+
+write_retention() {
+    [[ $# -eq 6 ]] || fail "SET_RETENTION requires six values"
+    local value
+    for value in "$@"; do
+        [[ "$value" =~ ^[0-9]+$ ]] || fail "invalid retention value"
+    done
+    local parent tmp
+    parent=$(dirname -- "$RETENTION_FILE")
+    mkdir -p -- "$parent"
+    tmp=$(mktemp "$parent/.retention.XXXXXX")
+    chmod 0644 "$tmp"
+    printf 'keep_all_hours=%s\nkeep_hourly=%s\nkeep_daily=%s\nkeep_weekly=%s\nkeep_monthly=%s\nkeep_yearly=%s\n' "$@" > "$tmp"
+    chown root:root "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$RETENTION_FILE"
+    respond OK RETENTION_SET
+}
+
+retention_value() {
+    local key=$1 default=$2 value=""
+    if [[ -r "$RETENTION_FILE" ]]; then
+        value=$(awk -F= -v wanted="$key" '$1 == wanted {print $2; exit}' "$RETENTION_FILE")
+    fi
+    [[ "$value" =~ ^[0-9]+$ ]] && printf '%s' "$value" || printf '%s' "$default"
+}
+
+# The receiver-side prune is intentionally conservative.  The daemon sends the
+# policy first and computes/display plans locally; this function re-evaluates
+# only validated snapshot IDs below the fixed root and never touches incoming.
+prune_source() {
+    local source=$1 dir child name now stamp age day week month year
+    local keep_all keep_hourly keep_daily keep_weekly keep_monthly keep_yearly
+    keep_all=$(retention_value keep_all_hours 24)
+    keep_hourly=$(retention_value keep_hourly 48)
+    keep_daily=$(retention_value keep_daily 14)
+    keep_weekly=$(retention_value keep_weekly 8)
+    keep_monthly=$(retention_value keep_monthly 12)
+    keep_yearly=$(retention_value keep_yearly 3)
+    now=$(date +%s)
+    declare -A kept_days=() kept_weeks=() kept_months=() kept_years=()
+    dir=$(source_dir "$source")
+    shopt -s nullglob
+    # Newest first, so the first eligible item in a bucket is retained.
+    local names=()
+    for child in "$dir"/*; do
+        [[ -d "$child" ]] || continue
+        name=${child##*/}
+        [[ "$name" == "incoming" ]] && continue
+        [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || continue
+        names+=("$name")
+    done
+    IFS=$'\n' names=($(sort -r <<<"${names[*]}"))
+    for name in "${names[@]}"; do
+        stamp=$(date -d "${name:0:10} ${name:11:2}:${name:14:2}:${name:17:2}" +%s 2>/dev/null || true)
+        [[ "$stamp" =~ ^[0-9]+$ ]] || continue
+        age=$((now - stamp))
+        [[ $age -lt 0 ]] && age=0
+        local delete=0
+        if (( age < keep_all * 3600 )); then
+            delete=0
+        elif (( age < keep_hourly * 3600 )); then
+            # The hourly tier retains the newest item per hour.
+            local hour_key=${name:0:13}
+            if [[ ${kept_days[$hour_key]+yes} ]]; then delete=1; else kept_days[$hour_key]=1; fi
+        elif (( age < keep_daily * 86400 )); then
+            day=${name:0:10}
+            if [[ ${kept_days[$day]+yes} ]]; then delete=1; else kept_days[$day]=1; fi
+        elif (( age < keep_weekly * 604800 )); then
+            week=$(date -d "@$stamp" +%G-%V)
+            if [[ ${kept_weeks[$week]+yes} ]]; then delete=1; else kept_weeks[$week]=1; fi
+        elif (( age < keep_monthly * 2678400 )); then
+            month=${name:0:7}
+            if [[ ${kept_months[$month]+yes} ]]; then delete=1; else kept_months[$month]=1; fi
+        elif (( age < keep_yearly * 31536000 )); then
+            year=${name:0:4}
+            if [[ ${kept_years[$year]+yes} ]]; then delete=1; else kept_years[$year]=1; fi
+        else
+            delete=1
+        fi
+        if (( delete )); then
+            btrfs subvolume delete -- "$(snapshot_dir "$source" "$name")" >/dev/null
+        fi
+    done
+    shopt -u nullglob
+    respond OK PRUNED
+}
+
+send_snapshot() {
+    local source=$1 name=$2 path
+    valid_token "$source" || fail "invalid source id"
+    valid_token "$name" || fail "invalid snapshot id"
+    path=$(snapshot_dir "$source" "$name")
+    [[ -d "$path" ]] || fail "snapshot not found"
+    # SEND is the only operation whose stdout is a binary Btrfs stream.  Do not
+    # print a protocol response before it.
+    exec btrfs send -- "$path"
+}
+
+run_stdio() {
+    [[ -z "${SSH_ORIGINAL_COMMAND:-}" ]] || fail "remote commands are not accepted"
+    load_config
+    local line
+    IFS= read -r line || fail "missing protocol frame"
+    local -a fields
+    IFS=$'\t' read -r -a fields <<< "$line"
+    [[ ${#fields[@]} -ge 2 && ${fields[0]} == "$PROTOCOL" ]] || fail "malformed protocol frame"
+    local operation=${fields[1]}
+    case "$operation" in
+        HELLO)
+            [[ ${#fields[@]} -eq 2 ]] || fail "HELLO takes no arguments"
+            btrfs filesystem usage -- "$BACKUP_ROOT" >/dev/null 2>&1 \
+                || fail "destination is not a usable Btrfs filesystem"
+            local capabilities="-"
+            command -v zstd >/dev/null 2>&1 && capabilities="zstd"
+            respond HELLO 1 "$capabilities"
+            ;;
+        PREPARE)
+            [[ ${#fields[@]} -eq 3 ]] || fail "PREPARE requires a source"
+            ensure_source_dirs "${fields[2]}"
+            respond OK PREPARED
+            ;;
+        INVENTORY)
+            [[ ${#fields[@]} -eq 3 ]] || fail "INVENTORY requires a source"
+            inventory "${fields[2]}"
+            ;;
+        STAT)
+            [[ ${#fields[@]} -eq 4 ]] || fail "STAT requires source and snapshot"
+            stat_snapshot "${fields[2]}" "${fields[3]}"
+            ;;
+        RECOVER)
+            [[ ${#fields[@]} -eq 3 ]] || fail "RECOVER requires a source"
+            recover_source "${fields[2]}"
+            ;;
+        RECEIVE)
+            [[ ${#fields[@]} -eq 6 ]] || fail "RECEIVE requires five arguments"
+            receive_stream "${fields[2]}" "${fields[3]}" "${fields[4]}" "${fields[5]}"
+            ;;
+        SEND)
+            [[ ${#fields[@]} -eq 4 ]] || fail "SEND requires source and snapshot"
+            send_snapshot "${fields[2]}" "${fields[3]}"
+            ;;
+        SET_RETENTION)
+            [[ ${#fields[@]} -eq 8 ]] || fail "SET_RETENTION requires six values"
+            write_retention "${fields[@]:2}"
+            ;;
+        PRUNE)
+            [[ ${#fields[@]} -eq 3 ]] || fail "PRUNE requires a source"
+            prune_source "${fields[2]}"
+            ;;
         *)
-            # If BACKUP_ROOT is still the unconfigured default and does not exist on disk,
-            # auto-adopt the parent directory of the requested path if valid.
-            if [[ "$BACKUP_ROOT" == "/mnt/backup-disk/btrfs-send-laptop" && ! -d "$BACKUP_ROOT" ]]; then
-                BACKUP_ROOT="$(dirname "$resolved")"
-                root=$(realpath -m -- "$BACKUP_ROOT")
-                case "$resolved" in
-                    "$root"|"$root"/*) printf '%s' "$resolved" ; return 0 ;;
-                esac
-            fi
-            die "path outside backup root: $raw"
+            fail "unsupported protocol operation"
             ;;
     esac
 }
 
-# When invoked through authorized_keys the request arrives in
-# SSH_ORIGINAL_COMMAND rather than as arguments.
-#
-# This must NEVER be eval'd: the string is attacker-controlled if the client is
-# compromised, and `eval` would execute anything after a ';' or '|'. Instead we
-# split it into words ourselves, honouring single-quoting (which is all the
-# client's shlex.join produces) and rejecting shell metacharacters outright.
-if [[ $# -eq 0 && -n "${SSH_ORIGINAL_COMMAND:-}" ]]; then
-    cmd=$SSH_ORIGINAL_COMMAND
-
-    # Reject anything that could chain, redirect or substitute commands, unless
-    # it is inside single quotes (paths may legitimately contain odd bytes).
-    stripped=${cmd//\'[^\']*\'/}
-    case "$stripped" in
-        *';'*|*'|'*|*'&'*|*'$('*|*'`'*|*'>'*|*'<'*|*$'\n'*)
-            die "refusing command with shell metacharacters"
-            ;;
-    esac
-
-    args=()
-    current=""
-    in_quote=0
-    have_current=0
-    for (( i = 0; i < ${#cmd}; i++ )); do
-        char=${cmd:i:1}
-        if [[ $in_quote -eq 1 ]]; then
-            if [[ "$char" == "'" ]]; then
-                in_quote=0
-            else
-                current+=$char
-            fi
-        elif [[ "$char" == "'" ]]; then
-            in_quote=1
-            have_current=1
-        elif [[ "$char" == " " || "$char" == $'\t' ]]; then
-            if [[ $have_current -eq 1 || -n "$current" ]]; then
-                args+=("$current")
-                current=""
-                have_current=0
-            fi
-        else
-            current+=$char
-        fi
+run_local_prune() {
+    [[ $EUID -eq 0 ]] || fail "local prune requires root"
+    load_config
+    local dir source
+    shopt -s nullglob
+    for dir in "$BACKUP_ROOT"/*; do
+        [[ -d "$dir" ]] || continue
+        source=${dir##*/}
+        [[ "$source" == "incoming" ]] && continue
+        valid_token "$source" || continue
+        prune_source "$source" >/dev/null
     done
-    [[ $in_quote -eq 1 ]] && die "unbalanced quote in command"
-    if [[ $have_current -eq 1 || -n "$current" ]]; then
-        args+=("$current")
-    fi
+    shopt -u nullglob
+}
 
-    # ${args[@]} on an empty array trips `set -u` in bash < 4.4.
-    if [[ ${#args[@]} -eq 0 ]]; then
-        die "empty command"
-    fi
-    set -- "${args[@]}"
-fi
-
-[[ $# -ge 1 ]] || die "no verb given"
-
-verb=$1; shift
-
-if [[ "$verb" == "env" ]]; then
-    [[ $# -ge 1 ]] || die "no verb given after env"
-    verb=$1; shift
-fi
-
-while [[ "$verb" == *"="* ]]; do
-    var_name="${verb%%=*}"
-    var_value="${verb#*=}"
-    if [[ "$var_name" == "BTRFS_REMOTE_BACKUP_ROOT" ]]; then
-        BACKUP_ROOT="$var_value"
-    fi
-    [[ $# -ge 1 ]] || die "no verb given after env assignment"
-    verb=$1; shift
-done
-
-# The daemon sends real btrfs command lines; accept them and map to verbs.
-if [[ "$verb" == "btrfs" ]]; then
-    sub=${1:-}; shift || true
-    case "$sub" in
-        subvolume)
-            action=${1:-}; shift || true
-            case "$action" in
-                snapshot) verb="snapshot" ;;
-                delete)   verb="delete" ;;
-                show)     verb="show" ;;
-                list)     verb="list-subvolumes" ;;
-                *) die "unsupported btrfs subvolume action: $action" ;;
-            esac
-            ;;
-        receive) verb="receive" ;;
-        send)    verb="send" ;;
-        *) die "unsupported btrfs subcommand: $sub" ;;
-    esac
-fi
-
-case "$verb" in
-    true|ping)
-        exit 0
+case "${1:-}" in
+    --stdio)
+        shift
+        [[ $# -eq 0 ]] || fail "unexpected receiver arguments"
+        run_stdio
         ;;
-
-    mkdir)
-        # Tolerate leading option flags (e.g. -p) from caller.
-        while [[ "${1:-}" == -* ]]; do
-            shift
-        done
-        [[ $# -ge 1 ]] || die "mkdir needs at least one path"
-        for path in "$@"; do
-            target=$(check_path "$path")
-            mkdir -p -- "$target"
-        done
+    --prune)
+        shift
+        [[ $# -eq 0 ]] || fail "unexpected prune arguments"
+        run_local_prune
         ;;
-
-    ls)
-        while [[ "${1:-}" == -* ]]; do
-            shift
-        done
-        [[ $# -eq 1 ]] || die "ls needs exactly one path"
-        target=$(check_path "$1")
-        [[ -d "$target" ]] || exit 0
-        ls -1 -- "$target"
-        ;;
-
-    show)
-        [[ $# -eq 1 ]] || die "show needs exactly one path"
-        target=$(check_path "$1")
-        btrfs subvolume show -- "$target"
-        ;;
-
-    list-subvolumes)
-        while [[ "${1:-}" == -* ]]; do
-            shift
-        done
-        [[ $# -eq 1 ]] || die "list needs exactly one path"
-        target=$(check_path "$1")
-        btrfs subvolume list -o -- "$target"
-        ;;
-
-    snapshot)
-        # Only read-only snapshots; that is all the finalize step needs.
-        while [[ "${1:-}" == -* ]]; do
-            shift
-        done
-        [[ $# -eq 2 ]] || die "snapshot needs a source and a target"
-        src=$(check_path "$1")
-        dst=$(check_path "$2")
-        btrfs subvolume snapshot -r -- "$src" "$dst"
-        ;;
-
-    delete)
-        [[ $# -ge 1 ]] || die "delete needs at least one path"
-        for path in "$@"; do
-            target=$(check_path "$path")
-            btrfs subvolume delete -- "$target"
-        done
-        ;;
-
-    receive)
-        [[ $# -eq 1 ]] || die "receive needs exactly one path"
-        target=$(check_path "$1")
-        btrfs receive -- "$target"
-        ;;
-
-    receive-zstd)
-        # Receive a zstd-compressed send stream on stdin.  Provided so the
-        # client can enable compression without sending a shell pipeline
-        # ("zstd -d -c | btrfs receive ...") -- the helper's command parser
-        # rejects shell metacharacters like '|' by design.
-        [[ $# -eq 1 ]] || die "receive-zstd needs exactly one path"
-        if command -v zstd >/dev/null 2>&1; then
-            target=$(check_path "$1")
-            zstd -d -c | btrfs receive -- "$target"
-        else
-            die "zstd is not installed on the destination"
-        fi
-        ;;
-
-    send)
-        [[ $# -eq 1 ]] || die "send needs exactly one path"
-        target=$(check_path "$1")
-        btrfs send -- "$target"
-        ;;
-
-    rm)
-        # Only used to clear stale non-subvolume leftovers in transfer dirs.
-        while [[ "${1:-}" == -* ]]; do
-            shift
-        done
-        [[ $# -ge 1 ]] || die "rm needs at least one path"
-        for path in "$@"; do
-            resolved=$(check_path "$path")
-            [[ "$resolved" == *"/transfer/"* ]] \
-                || die "rm is only permitted inside a transfer directory"
-            rm -rf -- "$resolved"
-        done
-        ;;
-
     *)
-        die "unsupported verb: $verb"
+        fail "receiver must be started in --stdio mode"
         ;;
 esac

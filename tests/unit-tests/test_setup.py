@@ -41,14 +41,17 @@ def test_generate_ssh_key(tmp_path, runner):
 def test_get_remote_setup_one_liner():
     pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA1234 user@host"
     line = get_remote_setup_one_liner(pub, "/mnt/backups")
-    assert 'command="/usr/local/sbin/btrfs-remote-backup-helper"' in line
+    assert 'command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio"' in line
+    assert "no-port-forwarding" in line
+    assert "no-pty" in line
+    assert "/mnt/backups" not in line
     assert pub in line
 
 
 def test_render_and_save_config_toml(tmp_path):
     cfg_file = tmp_path / "config.toml"
     data = {
-        "version": 1,
+        "version": 2,
         "schedule": {
             "mode": "hourly",
             "on_ac_only": True,
@@ -66,7 +69,7 @@ def test_render_and_save_config_toml(tmp_path):
             "user": "backupuser",
             "path": "/mnt/backups",
             "key": str(tmp_path / "id_ed25519"),
-            "helper": "/usr/local/sbin/btrfs-remote-backup-helper",
+            "known_hosts": str(tmp_path / "known_hosts"),
         },
         "retention": {
             "keep_all_hours": 24,

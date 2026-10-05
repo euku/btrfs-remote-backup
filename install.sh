@@ -27,6 +27,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$PREFIX"/share/kio/servicemenus/btrfs-remote-backup-restore.desktop
     rm -rf "$PREFIX"/share/plasma/plasmoids/org.btrfs.remotebackup
     rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
+    rm -rf "$PREFIX/share/btrfs-remote-backup"
     pip uninstall -y btrfs-remote-backup 2>/dev/null || true
     echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
     echo "state in $STATEDIR were kept; remove them manually if desired."
@@ -98,8 +99,18 @@ LockPersonality=yes
 WantedBy=multi-user.target
 EOF
 
-install -Dm644 data/systemd/btrfs-remote-backup.service \
+trigger_unit=$(mktemp)
+cp data/systemd/btrfs-remote-backup.service "$trigger_unit"
+sed -i "s#^ExecStart=.*#ExecStart=$DAEMON_BIN --trigger#" "$trigger_unit"
+install -Dm644 "$trigger_unit" \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.service"
+rm -f "$trigger_unit"
+# Remote provisioning assets are installed locally and uploaded by setup; the
+# runtime daemon never executes them and never chooses a receiver path.
+install -Dm755 remote/btrfs-remote-backup-helper \
+    "$PREFIX/share/btrfs-remote-backup/btrfs-remote-backup-helper"
+install -Dm755 remote/setup-remote.sh \
+    "$PREFIX/share/btrfs-remote-backup/setup-remote.sh"
 install -Dm644 data/systemd/btrfs-remote-backup.timer \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer"
 install -Dm644 data/dbus/org.btrfs.RemoteBackup1.conf \

@@ -187,8 +187,6 @@ class SettingsWindow:  # pragma: no cover - requires a display
         key_box.addWidget(self.edit_dest_key)
         key_box.addWidget(self.btn_browse_key)
 
-        self.edit_dest_helper = QLineEdit()
-
         self.spin_bandwidth = QDoubleSpinBox()
         self.spin_bandwidth.setRange(0.0, 10000.0)
         self.spin_bandwidth.setSingleStep(0.5)
@@ -209,7 +207,6 @@ class SettingsWindow:  # pragma: no cover - requires a display
         dest_form.addRow("SSH Port:", self.spin_dest_port)
         dest_form.addRow("SSH User:", self.edit_dest_user)
         dest_form.addRow("SSH Key Path:", key_box)
-        dest_form.addRow("Remote Helper Path:", self.edit_dest_helper)
         dest_form.addRow("Bandwidth Limit:", self.spin_bandwidth)
         dest_form.addRow("", self.lbl_bandwidth_hint)
         dest_form.addRow(self.lbl_compression, self.combo_compression)
@@ -359,9 +356,8 @@ class SettingsWindow:  # pragma: no cover - requires a display
         paths_layout.addStretch()
 
         # ---- On-the-fly validation of local paths ----
-        # Fields holding remote paths (Destination Path with type "ssh",
-        # Remote Helper Path) cannot be checked locally; they are verified by
-        # the connection check instead.
+        # The remote destination path is checked by the receiver; it cannot
+        # be validated against the local filesystem.
         self.edit_dest_path.textChanged.connect(lambda _t: self._validate_dest_path())
         self.edit_dest_key.textChanged.connect(lambda _t: self._validate_key_path())
         # The snapshot base must exist (it should live on a mounted disk);
@@ -420,7 +416,6 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_dest_user.setEnabled(is_ssh)
         self.edit_dest_key.setEnabled(is_ssh)
         self.btn_browse_key.setEnabled(is_ssh)
-        self.edit_dest_helper.setEnabled(is_ssh)
         self.combo_compression.setEnabled(is_ssh)
         self.lbl_compression.setEnabled(is_ssh)
         # Local validation rules change with the destination type.
@@ -665,7 +660,6 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.spin_dest_port.setValue(dest.port)
         self.edit_dest_user.setText(dest.user or "")
         self.edit_dest_key.setText(str(dest.key) if dest.key else "")
-        self.edit_dest_helper.setText(dest.helper or "")
         self.spin_bandwidth.setValue(round(dest.bandwidth_limit_kbps / 1024.0, 2))
         self.combo_compression.setCurrentIndex(combo_index(COMPRESSION_CHOICES, dest.compression))
         self._on_dest_type_changed(dest.type)
@@ -732,8 +726,6 @@ class SettingsWindow:  # pragma: no cover - requires a display
         dest_type = self.combo_dest_type.currentText()
         user_val = self.edit_dest_user.text().strip()
         key_val = self.edit_dest_key.text().strip()
-        helper_val = self.edit_dest_helper.text().strip()
-
         dest = {
             "type": dest_type,
             "path": self.edit_dest_path.text().strip(),
@@ -741,7 +733,9 @@ class SettingsWindow:  # pragma: no cover - requires a display
             "port": self.spin_dest_port.value() if dest_type == "ssh" else 22,
             "user": user_val if dest_type == "ssh" and user_val else None,
             "key": key_val if dest_type == "ssh" and key_val else None,
-            "helper": helper_val if dest_type == "ssh" and helper_val else None,
+            "known_hosts": "/var/lib/btrfs-remote-backup/ssh/known_hosts"
+            if dest_type == "ssh"
+            else None,
             "bandwidth_limit_kbps": int(round(self.spin_bandwidth.value() * 1024.0)),
             "compression": COMPRESSION_CHOICES[self.combo_compression.currentIndex()][1],
         }
@@ -782,7 +776,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         }
 
         return {
-            "version": 1,
+            "version": 2,
             "sources": sources,
             "destination": dest,
             "schedule": sched,
@@ -847,6 +841,17 @@ class SettingsWindow:  # pragma: no cover - requires a display
                 custom = config_dict["schedule"].get("custom") or ""
                 asyncio.get_event_loop().create_task(
                     self.client._require().call_set_schedule(mode, custom)
+                )
+                asyncio.get_event_loop().create_task(
+                    self.client.set_retention(
+                        config_dict["retention"]["keep_all_hours"],
+                        config_dict["retention"]["keep_hourly"],
+                        config_dict["retention"]["keep_daily"],
+                        config_dict["retention"]["keep_weekly"],
+                        config_dict["retention"]["keep_monthly"],
+                        config_dict["retention"]["keep_yearly"],
+                        config_dict["local_retention"]["keep_snapshots"],
+                    )
                 )
             QMessageBox.information(
                 self.widget,

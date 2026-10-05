@@ -13,9 +13,10 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 
 from ..config import Config
 from ..core.btrfs import Btrfs
@@ -100,6 +101,60 @@ class Status:
 Listener = Callable[[Status], None]
 
 
+def _config_dict(config: Config) -> dict[str, object]:
+    """Serialize the validated runtime model for the canonical TOML writer."""
+
+    destination = config.destination
+    return {
+        "version": config.version,
+        "schedule": {
+            "mode": config.schedule.mode,
+            "custom": config.schedule.custom,
+            "on_ac_only": config.schedule.on_ac_only,
+            "require_network": config.schedule.require_network,
+            "skip_if_metered": config.schedule.skip_if_metered,
+        },
+        "sources": [
+            {
+                "subvolume": str(source.subvolume),
+                "name": source.name,
+                "enabled": source.enabled,
+                "exclude": list(source.exclude),
+            }
+            for source in config.sources
+        ],
+        "destination": {
+            "type": destination.type,
+            "path": str(destination.path),
+            "host": destination.host,
+            "port": destination.port,
+            "user": destination.user,
+            "key": str(destination.key) if destination.key else None,
+            "known_hosts": str(destination.known_hosts) if destination.known_hosts else None,
+            "compression": destination.compression,
+            "bandwidth_limit_kbps": destination.bandwidth_limit_kbps,
+        },
+        "retention": {
+            "keep_all_hours": config.retention.keep_all_hours,
+            "keep_hourly": config.retention.keep_hourly,
+            "keep_daily": config.retention.keep_daily,
+            "keep_weekly": config.retention.keep_weekly,
+            "keep_monthly": config.retention.keep_monthly,
+            "keep_yearly": config.retention.keep_yearly,
+        },
+        "local_retention": {"keep_snapshots": config.local_retention.keep_snapshots},
+        "behaviour": {
+            "allow_full_send": config.behaviour.allow_full_send,
+            "notify": config.behaviour.notify,
+        },
+        "paths": {
+            "snapshot_base": str(config.snapshot_base),
+            "state": str(config.state_path),
+            "lock": str(config.lock_path),
+        },
+    }
+
+
 class JobManager:
     """Serialises backup runs and publishes status changes."""
 
@@ -108,8 +163,10 @@ class JobManager:
         config: Config,
         *,
         clock: Callable[[], datetime] = datetime.now,
+        config_path: Path | None = None,
     ) -> None:
         self.config = config
+        self.config_path = config_path
         self.clock = clock
         self.status = Status()
         self._listeners: list[Listener] = []
@@ -171,6 +228,21 @@ class JobManager:
             self.status.destination_check = "failed"
             self.status.destination_error = str(exc)
         self._publish()
+
+    def update_config(self, config: Config) -> None:
+        """Replace validated runtime configuration when the daemon is idle."""
+        with self._lock:
+            if self.is_running:
+                raise RuntimeError("cannot change configuration during a backup")
+            config.validate()
+            if self.config_path is not None:
+                from ..core.setup import save_config_toml
+
+                save_config_toml(_config_dict(config), self.config_path)
+            self.config = config
+
+    def update_retention(self, policy) -> None:
+        self.update_config(replace(self.config, retention=policy))
 
     # ---- pause -----------------------------------------------------------
 
@@ -266,6 +338,10 @@ class JobManager:
 
         try:
             with RunLock(self.config.lock_path), StateStore(self.config.state_path) as state:
+                # Persist the policy on a remote destination before the first
+                # stream.  This makes the first backup honor the user's setup
+                # choice instead of silently using a remote default.
+                destination.set_retention(self.config.retention)
                 for source in self._selected(names):
                     if self._cancel.is_set():
                         log.info("run cancelled before %s", source.name)

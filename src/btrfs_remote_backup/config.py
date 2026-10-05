@@ -20,8 +20,11 @@ DEFAULT_STATE_PATH = Path("/var/lib/btrfs-remote-backup/state.db")
 DEFAULT_SNAPSHOT_BASE = Path("/mnt/btrfs_snapshots")
 DEFAULT_LOCK_PATH = Path("/run/btrfs-remote-backup.lock")
 
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 FULL_SEND_MODES = ("ask", "always", "never")
+DEFAULT_SSH_USER = "btrfs-backup"
+DEFAULT_SSH_KEY = Path("/var/lib/btrfs-remote-backup/ssh/id_ed25519")
+DEFAULT_SSH_KNOWN_HOSTS = Path("/var/lib/btrfs-remote-backup/ssh/known_hosts")
 
 
 @dataclass(frozen=True)
@@ -31,12 +34,18 @@ class Source:
     subvolume: Path
     name: str
     enabled: bool = True
+    exclude: tuple[str, ...] = ()
 
     def validate(self) -> None:
         if not self.name or "/" in self.name:
             raise ConfigError(f"invalid source name: {self.name!r}")
         if not self.subvolume.is_absolute():
             raise ConfigError(f"source subvolume must be absolute: {self.subvolume}")
+        for pattern in self.exclude:
+            if not isinstance(pattern, str) or not pattern or not pattern.startswith("/"):
+                raise ConfigError(
+                    f"source.exclude entries must be absolute patterns: {pattern!r}"
+                )
 
 
 @dataclass(frozen=True)
@@ -49,7 +58,7 @@ class Destination:
     port: int = 22
     user: str | None = None
     key: Path | None = None
-    helper: str | None = None
+    known_hosts: Path | None = None
     bandwidth_limit_kbps: int = 0
     compression: str = "auto"
 
@@ -64,6 +73,10 @@ class Destination:
             raise ConfigError(f"destination path must be absolute: {self.path}")
         if self.is_remote and not self.host:
             raise ConfigError("destination type 'ssh' requires a host")
+        if self.is_remote and self.user is not None and not self.user:
+            raise ConfigError("destination SSH user cannot be empty")
+        if self.is_remote and self.known_hosts is not None and not self.known_hosts.is_absolute():
+            raise ConfigError("destination known_hosts path must be absolute")
         if not 0 < self.port < 65536:
             raise ConfigError(f"invalid port: {self.port}")
         if self.bandwidth_limit_kbps < 0:
@@ -124,6 +137,8 @@ class Schedule:
             raise ConfigError(f"unknown schedule mode: {self.mode!r}")
         if self.mode == "custom" and not self.custom:
             raise ConfigError("schedule mode 'custom' requires a 'custom' expression")
+        if not isinstance(self.require_network, str) or not self.require_network.strip():
+            raise ConfigError("schedule.require_network must not be empty")
 
 
 @dataclass(frozen=True)
@@ -208,6 +223,7 @@ def parse_config(data: dict[str, Any]) -> Config:
                 subvolume=subvolume,
                 name=name,
                 enabled=bool(entry.get("enabled", True)),
+                exclude=tuple(str(pattern) for pattern in (entry.get("exclude") or [])),
             )
         )
 
@@ -217,9 +233,20 @@ def parse_config(data: dict[str, Any]) -> Config:
         path=_path(dest_raw.get("path", "/"), "destination.path"),
         host=dest_raw.get("host"),
         port=int(dest_raw.get("port", 22)),
-        user=dest_raw.get("user"),
-        key=_path(dest_raw["key"], "destination.key") if dest_raw.get("key") else None,
-        helper=dest_raw.get("helper"),
+        user=(
+            dest_raw.get("user")
+            or (DEFAULT_SSH_USER if dest_raw.get("type", "ssh") == "ssh" else None)
+        ),
+        key=(
+            _path(dest_raw["key"], "destination.key")
+            if dest_raw.get("key")
+            else (DEFAULT_SSH_KEY if dest_raw.get("type", "ssh") == "ssh" else None)
+        ),
+        known_hosts=(
+            _path(dest_raw["known_hosts"], "destination.known_hosts")
+            if dest_raw.get("known_hosts")
+            else (DEFAULT_SSH_KNOWN_HOSTS if dest_raw.get("type", "ssh") == "ssh" else None)
+        ),
         bandwidth_limit_kbps=int(dest_raw.get("bandwidth_limit_kbps", 0)),
         compression=dest_raw.get("compression", "auto"),
     )

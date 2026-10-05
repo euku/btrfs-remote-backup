@@ -143,24 +143,37 @@ sudo btrfs-remote-backup backup --full
 
 ## Remote setup
 
-To prepare a remote backup server, run the automated setup wizard on the target machine:
+The normal setup flow provisions the destination once through an administrator
+SSH account. It uploads the packaged receiver and runs the installer with the
+selected destination path and initial retention policy:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/euku/btrfs-remote-backup/main/remote/setup-remote.sh | sudo bash
+sudo btrfs-remote-backup setup \
+  --type ssh --admin administrator@backup.example \
+  --host backup.example --path /mnt/backup-disk/btrfs-remote-backup \
+  --retention-preset balanced
 ```
 
-Or run `remote/setup-remote.sh` if you have cloned the repository locally:
+The installer creates the dedicated `btrfs-backup` account, a root-owned
+`/etc/btrfs-remote-backup/receiver.conf`, the retention file, the exact sudoers
+rule, a forced SSH key, and the destination prune timer. Normal backup sessions
+run `/usr/local/libexec/btrfs-remote-backup-receiver --stdio` with no remote
+shell command. The receiver speaks the versioned `BRB/1` protocol and constructs
+every destination path below the configured root; the client cannot select a
+root, invoke Btrfs, or delete an arbitrary path.
+
+For a source checkout, the same installer can be run by an administrator with
+an explicitly supplied public key and receiver asset:
 
 ```bash
-sudo ./remote/setup-remote.sh
+sudo ./remote/setup-remote.sh \
+  --path /mnt/backup-disk/btrfs-remote-backup \
+  --public-key-file /var/lib/btrfs-remote-backup/ssh/id_ed25519.pub
 ```
 
-This interactive setup script automatically:
-1. Verifies that `btrfs-progs` is installed on the backup host.
-2. Creates a dedicated system user (default `backup`) and target backup directory on a Btrfs volume.
-3. Downloads and installs the allow-listed `btrfs-remote-backup-helper` script to `/usr/local/sbin/`.
-4. Configures a `/etc/sudoers.d/btrfs-remote-backup` entry allowing the backup user to run the helper script.
-5. Configures `authorized_keys` with command restriction (`command="/usr/local/sbin/btrfs-remote-backup-helper",no-pty...`) for security.
+Do not pipe an unreviewed script from the network into `sudo`. Existing remote
+installations are intentionally not migrated; run setup again and perform an
+explicit first full backup.
 
 ## Design notes
 

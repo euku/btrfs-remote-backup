@@ -120,6 +120,56 @@ def network_is_metered() -> bool:
     return "yes" in result.stdout.lower()
 
 
+def active_networks() -> list[tuple[str, str]] | None:
+    """Return active ``(type, connection)`` pairs from NetworkManager.
+
+    ``None`` means NetworkManager is unavailable.  A missing optional network
+    tool must not make a local-destination backup unusable; callers therefore
+    treat it as unknown/allowed and show a diagnostic rather than pretending
+    that a specific SSID was verified.
+    """
+    try:
+        result = subprocess.run(  # noqa: S603
+            ["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    networks: list[tuple[str, str]] = []
+    for line in result.stdout.splitlines():
+        # Connection names may contain escaped colons.  We only need the first
+        # two fields and use rsplit for the connection field.
+        fields = line.split(":", 2)
+        if len(fields) != 3 or fields[1].lower() not in {"connected", "activated"}:
+            continue
+        networks.append((fields[0].lower(), fields[2].replace("\\:", ":")))
+    return networks
+
+
+def network_matches(requirement: str) -> bool | None:
+    """Match ``any``, ``ethernet``, ``offline``, or an SSID/name.
+
+    ``None`` means the optional NetworkManager query was unavailable.
+    """
+    requirement = (requirement or "any").strip()
+    if requirement == "offline":
+        return True
+    networks = active_networks()
+    if networks is None:
+        return None
+    if requirement == "any":
+        return bool(networks)
+    if requirement == "ethernet":
+        return any(kind in {"ethernet", "802-3-ethernet"} for kind, _name in networks)
+    if requirement.startswith("wifi:"):
+        requirement = requirement[5:]
+    return any(name == requirement for _kind, name in networks)
+
+
 def should_run_now(config: Config) -> tuple[bool, str]:
     """Evaluate the config's run conditions.
 
@@ -128,6 +178,9 @@ def should_run_now(config: Config) -> tuple[bool, str]:
     schedule = config.schedule
     if schedule.on_ac_only and not on_ac_power():
         return False, "running on battery"
+    network_match = network_matches(schedule.require_network)
+    if network_match is False:
+        return False, f"required network is unavailable: {schedule.require_network}"
     if schedule.skip_if_metered and network_is_metered():
         return False, "network connection is metered"
     return True, ""

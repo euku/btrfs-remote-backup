@@ -6,7 +6,9 @@ remote setup helpers, destination testing, and TOML configuration writing.
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from pathlib import Path
 
 from ..config import Config, Destination, parse_config
@@ -171,7 +173,7 @@ def _check_is_btrfs(path: Path, runner: Runner) -> bool:
 
 
 def generate_ssh_key(
-    key_path: Path = Path("/var/lib/btrfs-remote-backup/id_ed25519"),
+    key_path: Path = Path("/var/lib/btrfs-remote-backup/ssh/id_ed25519"),
     runner: Runner | None = None,
 ) -> tuple[Path, str]:
     """Generate an ED25519 SSH keypair if it doesn't already exist.
@@ -203,19 +205,32 @@ def generate_ssh_key(
 
     if not pub_path.exists():
         raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
+    try:
+        if key_path.exists():
+            key_path.chmod(0o600)
+        pub_path.chmod(0o644)
+    except OSError as exc:
+        raise BtrfsRemoteBackupError(f"could not secure SSH key permissions: {exc}") from exc
 
     return key_path, pub_path.read_text().strip()
 
 
 def get_remote_setup_one_liner(
     pub_key: str,
-    remote_path: str,
-    helper_path: str = "/usr/local/sbin/btrfs-remote-backup-helper",
+    remote_path: str = "",
+    helper_path: str = "/usr/local/libexec/btrfs-remote-backup-receiver",
 ) -> str:
-    """Generate authorized_keys directive for the backup destination user."""
+    """Generate the canonical forced-key directive.
+
+    ``remote_path`` is intentionally unused: the destination root belongs in a
+    root-owned receiver configuration file, never in an authorized-key command
+    or an environment assignment.  Keep the parameter for callers of the old
+    wizard presenter while the UI migrates.
+    """
+    del remote_path
     options = (
-        f'command="{helper_path}",no-port-forwarding,no-agent-forwarding,'
-        "no-X11-forwarding,no-pty"
+        f'command="/usr/bin/sudo -n {helper_path} --stdio",'
+        "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc"
     )
     return f"{options} {pub_key}"
 
@@ -235,11 +250,17 @@ def test_destination_connection(
     return warnings, dest.test_command_line()
 
 
+def _toml_string(value: object) -> str:
+    """Quote a TOML basic string without allowing data to alter the syntax."""
+
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def render_config_toml(data: dict[str, object]) -> str:
     """Render a dict structured as Config into valid TOML string."""
     lines: list[str] = [
         "# /etc/btrfs-remote-backup/config.toml",
-        f"version = {data.get('version', 1)}",
+        f"version = {data.get('version', 2)}",
         "",
     ]
 
@@ -247,11 +268,11 @@ def render_config_toml(data: dict[str, object]) -> str:
     sched = data.get("schedule", {})
     if isinstance(sched, dict):
         lines.append("[schedule]")
-        lines.append(f'mode = "{sched.get("mode", "hourly")}"')
+        lines.append(f"mode = {_toml_string(sched.get('mode', 'hourly'))}")
         if sched.get("custom"):
-            lines.append(f'custom = "{sched.get("custom")}"')
+            lines.append(f"custom = {_toml_string(sched.get('custom'))}")
         lines.append(f'on_ac_only = {str(sched.get("on_ac_only", True)).lower()}')
-        lines.append(f'require_network = "{sched.get("require_network", "any")}"')
+        lines.append(f"require_network = {_toml_string(sched.get('require_network', 'any'))}")
         lines.append(f'skip_if_metered = {str(sched.get("skip_if_metered", True)).lower()}')
         lines.append("")
 
@@ -261,31 +282,37 @@ def render_config_toml(data: dict[str, object]) -> str:
         for src in sources:
             if isinstance(src, dict):
                 lines.append("[[source]]")
-                lines.append(f'subvolume = "{src.get("subvolume")}"')
-                lines.append(f'name = "{src.get("name")}"')
+                lines.append(f"subvolume = {_toml_string(src.get('subvolume'))}")
+                lines.append(f"name = {_toml_string(src.get('name'))}")
                 lines.append(f'enabled = {str(src.get("enabled", True)).lower()}')
+                excludes = src.get("exclude") or []
+                if isinstance(excludes, (list, tuple)) and excludes:
+                    rendered = ", ".join(_toml_string(pattern) for pattern in excludes)
+                    lines.append(f"exclude = [{rendered}]")
                 lines.append("")
 
     # [destination]
     dest = data.get("destination", {})
     if isinstance(dest, dict):
         lines.append("[destination]")
-        lines.append(f'type = "{dest.get("type", "ssh")}"')
-        lines.append(f'path = "{dest.get("path", "/")}"')
+        lines.append(f"type = {_toml_string(dest.get('type', 'ssh'))}")
+        lines.append(f"path = {_toml_string(dest.get('path', '/'))}")
         if dest.get("host"):
-            lines.append(f'host = "{dest.get("host")}"')
+            lines.append(f"host = {_toml_string(dest.get('host'))}")
         if dest.get("port") and dest.get("port") != 22:
             lines.append(f'port = {dest.get("port")}')
         if dest.get("user"):
-            lines.append(f'user = "{dest.get("user")}"')
+            lines.append(f"user = {_toml_string(dest.get('user'))}")
         if dest.get("key"):
-            lines.append(f'key = "{dest.get("key")}"')
-        if dest.get("helper"):
-            lines.append(f'helper = "{dest.get("helper")}"')
+            lines.append(f"key = {_toml_string(dest.get('key'))}")
+        if dest.get("known_hosts"):
+            lines.append(f"known_hosts = {_toml_string(dest.get('known_hosts'))}")
+        # ``helper`` was an old deployment selector.  It is deliberately not
+        # written: the canonical receiver path is fixed by remote setup.
         if dest.get("bandwidth_limit_kbps"):
             lines.append(f'bandwidth_limit_kbps = {dest.get("bandwidth_limit_kbps")}')
         if dest.get("compression"):
-            lines.append(f'compression = "{dest.get("compression")}"')
+            lines.append(f"compression = {_toml_string(dest.get('compression'))}")
         lines.append("")
 
     # [retention]
@@ -311,19 +338,19 @@ def render_config_toml(data: dict[str, object]) -> str:
     if isinstance(paths, dict) and paths:
         lines.append("[paths]")
         if paths.get("snapshot_base"):
-            lines.append(f'snapshot_base = "{paths.get("snapshot_base")}"')
+            lines.append(f"snapshot_base = {_toml_string(paths.get('snapshot_base'))}")
         if paths.get("state"):
-            lines.append(f'state = "{paths.get("state")}"')
+            lines.append(f"state = {_toml_string(paths.get('state'))}")
         if paths.get("lock"):
-            lines.append(f'lock = "{paths.get("lock")}"')
+            lines.append(f"lock = {_toml_string(paths.get('lock'))}")
         lines.append("")
 
     # [behaviour]
     beh = data.get("behaviour", {})
     if isinstance(beh, dict):
         lines.append("[behaviour]")
-        lines.append(f'allow_full_send = "{beh.get("allow_full_send", "ask")}"')
-        lines.append(f'notify = "{beh.get("notify", "errors")}"')
+        lines.append(f"allow_full_send = {_toml_string(beh.get('allow_full_send', 'ask'))}")
+        lines.append(f"notify = {_toml_string(beh.get('notify', 'errors'))}")
         lines.append("")
 
     return "\n".join(lines)
@@ -335,13 +362,37 @@ def save_config_toml(
 ) -> Config:
     """Render data to TOML, write atomically, and return parsed Config object."""
     toml_str = render_config_toml(data)
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = config_path.with_suffix(".tmp")
-    tmp_path.write_text(toml_str, encoding="utf-8")
-    os.replace(tmp_path, config_path)
-
-    # Validate that generated TOML parses cleanly into Config
+    # Parse before replacing the live file: a bad generated policy can never
+    # leave the daemon with a half-written or invalid configuration.
     import tomllib
 
-    parsed_dict = tomllib.loads(toml_str)
-    return parse_config(parsed_dict)
+    parsed_config = parse_config(tomllib.loads(toml_str))
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    old_mode = config_path.stat().st_mode & 0o777 if config_path.exists() else 0o640
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{config_path.name}.", suffix=".tmp", dir=config_path.parent
+    )
+    tmp_path = Path(temporary)
+    try:
+        os.fchmod(fd, old_mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(toml_str)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, config_path)
+        try:
+            directory_fd = os.open(config_path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+    return parsed_config

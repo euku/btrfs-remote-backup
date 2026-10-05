@@ -4,7 +4,7 @@ Provides a step-by-step assistant for first-time setup:
 1. Welcome & introduction
 2. Source subvolume auto-detection & selection
 3. Destination selection (SSH / Local)
-4. SSH key provisioning & remote helper setup instructions
+4. SSH key provisioning & administrator receiver installation
 5. Schedule & retention preset selection
 6. Summary & initial backup launch option
 """
@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ..core.remote_provision import provision_remote
 from ..core.setup import generate_ssh_key, save_config_toml, test_destination_connection
 from .wizard_presenter import WizardPresenter
 
@@ -97,7 +98,7 @@ class WizardWindow:  # pragma: no cover - requires display
         dest_form = QFormLayout(self.dest_form_group)
         self.edit_host = QLineEdit()
         self.edit_port = QLineEdit("22")
-        self.edit_user = QLineEdit("backup")
+        self.edit_user = QLineEdit("btrfs-backup")
         self.edit_path = QLineEdit("/mnt/backup-disk/btrfs-remote-backup")
         dest_form.addRow("Remote Host:", self.edit_host)
         dest_form.addRow("SSH Port:", self.edit_port)
@@ -119,21 +120,23 @@ class WizardWindow:  # pragma: no cover - requires display
         access_layout = QVBoxLayout(self.page_access)
         access_layout.addWidget(QLabel("<h3>Step 3: Set Up Remote Access</h3>"))
 
-        self.edit_key_path = QLineEdit("/var/lib/btrfs-remote-backup/id_ed25519")
-        self.edit_one_liner = QLineEdit()
-        self.edit_one_liner.setReadOnly(True)
+        self.edit_key_path = QLineEdit("/var/lib/btrfs-remote-backup/ssh/id_ed25519")
+        self.edit_admin_target = QLineEdit()
+        self.edit_admin_target.setPlaceholderText("administrator@backup-host")
 
         access_form = QFormLayout()
-        access_form.addRow("SSH Key Location:", self.edit_key_path)
-        access_form.addRow("Target authorized_keys directive:", self.edit_one_liner)
+        access_form.addRow("Administrator SSH target:", self.edit_admin_target)
+        access_form.addRow("Runtime SSH key location:", self.edit_key_path)
 
         btn_gen_key = QPushButton("Generate SSH Key")
         btn_gen_key.clicked.connect(self._on_generate_key)
 
         instructions = QLabel(
-            "<b>Instructions for Remote Target:</b><br>"
-            "1. Install helper script to /usr/local/sbin/ on the remote server.<br>"
-            "2. Append directive to ~/.ssh/authorized_keys for the backup user."
+            "<b>Remote access:</b><br>"
+            "The wizard uses the administrator connection once to install one "
+            "canonical forced receiver, create the dedicated btrfs-backup account, "
+            "validate sudoers, and configure the destination. It never asks you to "
+            "edit authorized_keys or choose a receiver mode."
         )
         instructions.setWordWrap(True)
 
@@ -242,7 +245,8 @@ class WizardWindow:  # pragma: no cover - requires display
             self._sync_where_from_ui()
 
         elif step == 3:  # Access
-            self.edit_one_liner.setText(self.presenter.get_one_liner())
+            self.edit_admin_target.setText(self.presenter.state.admin_target)
+            self.edit_key_path.setText(self.presenter.state.ssh_key_path)
 
         elif step == 5:  # Summary
             while self.summary_form.rowCount():
@@ -274,7 +278,6 @@ class WizardWindow:  # pragma: no cover - requires display
             _, pub = generate_ssh_key(key_path)
             self.presenter.state.ssh_key_path = str(key_path)
             self.presenter.state.ssh_pub_key = pub
-            self.edit_one_liner.setText(self.presenter.get_one_liner())
             QMessageBox.information(self.widget, "Key Generated", f"SSH key created at {key_path}")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self.widget, "Key Generation Failed", str(exc))
@@ -313,6 +316,9 @@ class WizardWindow:  # pragma: no cover - requires display
 
         if self.presenter.current_step() == 2:
             self._sync_where_from_ui()
+        elif self.presenter.current_step() == 3:
+            self.presenter.state.admin_target = self.edit_admin_target.text().strip()
+            self.presenter.state.ssh_key_path = self.edit_key_path.text().strip()
 
         if self.presenter.current_step() == 4:
             if self.rb_conservative.isChecked():
@@ -340,6 +346,21 @@ class WizardWindow:  # pragma: no cover - requires display
 
         config_dict = self.presenter.build_config_dict()
         try:
+            if self.presenter.state.dest_type == "ssh":
+                key_path, _pub = generate_ssh_key(
+                    Path(self.presenter.state.ssh_key_path)
+                )
+                self.presenter.state.ssh_key_path = str(key_path)
+                config_dict["destination"]["key"] = str(key_path)  # type: ignore[index]
+                from ..config import parse_config
+
+                candidate = parse_config(config_dict)
+                provision_remote(
+                    admin=self.presenter.state.admin_target,
+                    destination=candidate.destination,
+                    public_key=Path(f"{key_path}.pub"),
+                    retention=config_dict["retention"],  # type: ignore[arg-type]
+                )
             save_config_toml(config_dict)
             QMessageBox.information(
                 self.widget,

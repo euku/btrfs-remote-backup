@@ -168,7 +168,13 @@ class BackupJob:
             f"transfer the whole subvolume, or set allow_full_send = \"always\"."
         )
 
-    def transfer(self, snapshot_path: Path, parent: ParentMatch | None) -> None:
+    def transfer(
+        self,
+        snapshot_path: Path,
+        parent: ParentMatch | None,
+        *,
+        snapshot_uuid: str | None = None,
+    ) -> None:
         temp_dir = self.destination.transfer_dir(self.source.name)
         parent_path = parent.local.path if parent else None
         send_argv = self.btrfs.send_argv(snapshot_path, parent_path)
@@ -180,6 +186,16 @@ class BackupJob:
             bandwidth_limit_kbps=self.config.destination.bandwidth_limit_kbps,
             remote=self.config.destination.is_remote,
             receiver_supports_zstd=receiver_supports_zstd,
+            receive_prefix=(
+                lambda compressed: self.destination.receive_preamble(
+                    self.source.name,
+                    self.snapshot_name,
+                    snapshot_uuid,
+                    compressed=compressed,
+                )
+                if self.config.destination.is_remote
+                else None
+            ),
         )
         if not receiver_supports_zstd and self.config.destination.compression != "none":
             self._progress(
@@ -238,9 +254,17 @@ class BackupJob:
             self._progress(
                 "retention", f"pruning remote {snapshot.name} ({plan.reasons[snapshot.name]})"
             )
-            self.destination.delete_snapshot(snapshot.path)
-            self.state.forget_snapshot(self.source.name, snapshot.name, snapshot.location)
-        return tuple(s.name for s in plan.delete)
+        if plan.delete:
+            deleted = self.destination.prune_source(
+                self.source.name,
+                self.config.retention,
+                self.timestamp,
+                protected=protected,
+            )
+            for name in deleted:
+                self.state.forget_snapshot(self.source.name, name, plan.delete[0].location)
+            return deleted
+        return ()
 
     def prune_local(self, protected: set[str]) -> tuple[str, ...]:
         snapshots = self.local_snapshots()
@@ -258,11 +282,18 @@ class BackupJob:
     def rollback(self, snapshot_path: Path | None) -> None:
         """Undo a partial run so the next one starts from a clean state."""
         temp = self.destination.transfer_dir(self.source.name) / self.snapshot_name
-        result = self.destination.exec(
-            ["btrfs", "subvolume", "delete", str(temp)], check=False
-        )
-        if result.ok and not self.dry_run:
-            log.info("rolled back remote transfer leftover %s", temp)
+        if self.config.destination.is_remote:
+            try:
+                self.destination.clean_transfer_dir(self.source.name)
+                log.info("rolled back remote transfer leftovers for %s", self.source.name)
+            except Exception:  # noqa: BLE001 - preserve the original failure
+                log.debug("could not recover remote transfer %s", temp, exc_info=True)
+        else:
+            result = self.destination.exec(
+                ["btrfs", "subvolume", "delete", str(temp)], check=False
+            )
+            if result.ok and not self.dry_run:
+                log.info("rolled back remote transfer leftover %s", temp)
         if snapshot_path is not None and snapshot_path.exists():
             try:
                 self.btrfs.delete(snapshot_path)
@@ -296,8 +327,13 @@ class BackupJob:
             parent = self.choose_parent(candidates, remote_snapshots)
             strategy = "incremental" if parent else "full"
             parent_name = parent.local.name if parent else None
+            new_local = next(
+                (snapshot for snapshot in local_snapshots if snapshot.name == self.snapshot_name),
+                None,
+            )
+            snapshot_uuid = new_local.uuid if new_local else None
 
-            self.transfer(snapshot_path, parent)
+            self.transfer(snapshot_path, parent, snapshot_uuid=snapshot_uuid)
             self.finalize()
 
             new_snapshot = Snapshot(
