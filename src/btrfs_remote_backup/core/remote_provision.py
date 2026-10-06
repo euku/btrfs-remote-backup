@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -22,6 +23,7 @@ from ..errors import ConfigError
 def _asset(name: str) -> Path:
     candidates = (
         Path(__file__).resolve().parents[3] / "remote" / name,
+        Path(sys.prefix) / "share/btrfs-remote-backup" / name,
         Path("/usr/share/btrfs-remote-backup") / name,
         Path("/usr/lib/btrfs-remote-backup") / name,
     )

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from btrfs_remote_backup.cli.main import main
+from btrfs_remote_backup.cli.main import (
+    _apply_existing_setup_defaults,
+    _complete_setup_inputs,
+    build_parser,
+    main,
+)
 
 CONFIG_TEMPLATE = """\
 version = 2
@@ -33,6 +38,91 @@ def config_file(tmp_path):
         return str(path)
 
     return make
+
+
+def test_setup_noninteractive_admin_arguments_get_canonical_defaults(monkeypatch):
+    args = build_parser().parse_args(["setup", "--admin", "admin@backup.example"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    _apply_existing_setup_defaults(args, {})
+    _complete_setup_inputs(args)
+    assert args.type == "ssh"
+    assert args.host == "backup.example"
+    assert args.user == "btrfs-backup"
+    assert args.port == 22
+    assert args.retention_preset == "balanced"
+
+
+ORIGINAL_EXAMPLE = """\
+version = 1
+[[source]]
+subvolume = "/"
+name = "root"
+enabled = true
+[destination]
+type = "ssh"
+host = "backup.example.net"
+port = 22022
+user = "backup"
+key = "/var/lib/btrfs-remote-backup/id_ed25519"
+path = "/mnt/backup-disk/btrfs-send-laptop"
+[retention.remote]
+keep_daily = 14
+keep_yearly = 3
+[retention.local]
+keep_snapshots = 2
+"""
+
+
+def test_setup_uses_existing_example_without_host_flag(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.toml"
+    config.write_text(ORIGINAL_EXAMPLE)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.setup.generate_ssh_key",
+        lambda path, runner=None: (path, "ssh-ed25519 AAAA"),
+    )
+
+    assert main(["-c", str(config), "setup", "--no-first-backup"]) == 0
+
+    written = config.read_text()
+    assert "version = 2" in written
+    assert 'host = "backup.example.net"' in written
+    assert "port = 22022" in written
+    assert 'user = "backup"' in written
+    assert 'path = "/mnt/backup-disk/btrfs-send-laptop"' in written
+    assert "keep_daily = 14" in written
+    out = capsys.readouterr().out
+    assert "Upgrading configuration version 1 to 2" in out
+    assert "--host or --admin is required" not in out
+
+
+def test_setup_creates_missing_config_from_example(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "etc" / "config.toml"
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.setup.generate_ssh_key",
+        lambda path, runner=None: (path, "ssh-ed25519 AAAA"),
+    )
+
+    assert main(["-c", str(config), "setup", "--no-first-backup"]) == 0
+
+    assert config.is_file()
+    written = config.read_text()
+    assert "version = 2" in written
+    assert 'host = "backup.example.net"' in written
+    assert "Created initial configuration from config.example.toml" in capsys.readouterr().out
+
+
+def test_setup_without_destination_reports_a_clean_error(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'version = 2\n[[source]]\nsubvolume = "/"\nname = "root"\n'
+        '[destination]\ntype = "ssh"\npath = "/mnt/backup"\n'
+    )
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+    assert main(["-c", str(config), "setup", "--no-first-backup"]) == 3
+    assert "configuration error" in capsys.readouterr().err
 
 
 def test_config_command(config_file, capsys):

@@ -243,6 +243,14 @@ or:
 btrfs-remote-backup setup --gui
 ```
 
+If the configuration file is absent, this command first installs the packaged
+`config.example.toml` as a root-owned initial file. An existing file, including
+the unmodified example, is the starting point: its destination, retention,
+schedule, and paths are kept unless a flag overrides them. Setup therefore
+does not require `--host` when the example already names one. An interactive
+run prompts only for values that are still missing. Non-interactive runs must
+supply those missing values with flags.
+
 The wizard asks only for information that cannot be safely inferred:
 
 1. **What to protect** — detect mounted Btrfs subvolumes and propose `/` and

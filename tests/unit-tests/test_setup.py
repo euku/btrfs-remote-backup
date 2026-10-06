@@ -3,6 +3,7 @@ from pathlib import Path
 from btrfs_remote_backup.core.setup import (
     PRESETS,
     detect_subvolumes,
+    ensure_config_file,
     generate_ssh_key,
     get_remote_setup_one_liner,
     render_config_toml,
@@ -18,6 +19,15 @@ def test_presets_valid():
         assert "schedule" in preset
         assert "retention" in preset
         assert "local_retention" in preset
+
+
+def test_setup_seeds_missing_config_from_packaged_example(tmp_path):
+    path = tmp_path / "etc" / "config.toml"
+    assert ensure_config_file(path) is True
+    assert "version = 2" in path.read_text()
+    original = path.read_text()
+    assert ensure_config_file(path) is False
+    assert path.read_text() == original
 
 
 def test_detect_subvolumes(runner):

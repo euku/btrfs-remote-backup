@@ -16,7 +16,15 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import __version__
-from ..config import Config, load_config, parse_config
+from ..config import (
+    CONFIG_VERSION,
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_SSH_KEY,
+    DEFAULT_SSH_USER,
+    Config,
+    load_config,
+    parse_config,
+)
 from ..core.btrfs import Btrfs
 from ..core.lock import RunLock
 from ..core.remote import make_destination
@@ -91,17 +99,22 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--gui", action="store_true", help="launch the Qt GUI wizard")
     setup_p.add_argument("--source", action="append", help="source subvolume path (repeatable)")
     setup_p.add_argument("--name", action="append", help="source name matching --source (repeatable)")
-    setup_p.add_argument("--type", choices=("ssh", "local"), default="ssh")
+    setup_p.add_argument(
+        "--type",
+        choices=("ssh", "local"),
+        default=None,
+        help="destination type; prompted when omitted in an interactive setup",
+    )
     setup_p.add_argument("--admin", help="administrator SSH target used to provision a remote")
     setup_p.add_argument("--host", help="backup host (defaults from --admin)")
-    setup_p.add_argument("--port", type=int, default=22)
-    setup_p.add_argument("--user", default="btrfs-backup")
+    setup_p.add_argument("--port", type=int, default=None)
+    setup_p.add_argument("--user", default=None)
     setup_p.add_argument("--path", help="remote or local destination path")
-    setup_p.add_argument("--key", type=Path, default=Path("/var/lib/btrfs-remote-backup/ssh/id_ed25519"))
+    setup_p.add_argument("--key", type=Path, default=None)
     setup_p.add_argument(
         "--retention-preset",
         choices=("conservative", "balanced", "space-saving", "custom"),
-        default="balanced",
+        default=None,
     )
     setup_p.add_argument("--keep-all-hours", type=int)
     setup_p.add_argument("--keep-hourly", type=int)
@@ -195,62 +208,273 @@ def _selected_sources(config: Config, names: list[str]):
     return [config.source_by_name(name) for name in names]
 
 
-def cmd_setup(args: argparse.Namespace) -> int:
-    if args.gui:
+def _setup_prompt(prompt: str, default: str | None = None) -> str:
+    """Read one setup answer without making automation silently guess a host."""
+
+    suffix = f" [{default}]" if default else ""
+    try:
+        answer = input(f"{prompt}{suffix}: ").strip()
+    except EOFError as exc:
+        raise ConfigError(
+            "setup needs destination details; use --type/--host/--path "
+            "for non-interactive setup"
+        ) from exc
+    return answer or (default or "")
+
+
+def _setup_choice(prompt: str, choices: tuple[str, ...], default: str) -> str:
+    while True:
+        answer = _setup_prompt(f"{prompt} ({'/'.join(choices)})", default).lower()
+        if answer in choices:
+            return answer
+        print(f"Please choose one of: {', '.join(choices)}")
+
+
+def _read_setup_seed(path: Path) -> dict:
+    """Load an existing config as defaults, including the shipped example.
+
+    Version validation happens after setup merges flags and writes version 2.
+    A version-1 example must not abort first-run setup before its destination
+    and retention values are used.
+    """
+
+    if not path.is_file():
+        return {}
+    import tomllib
+
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: invalid TOML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: config root must be a table")
+    return data
+
+
+def _seed_table(seed: dict, key: str) -> dict:
+    value = seed.get(key) or {}
+    return value if isinstance(value, dict) else {}
+
+
+def _apply_existing_setup_defaults(args: argparse.Namespace, seed: dict) -> None:
+    """Fill omitted flags from the configuration file setup is about to update."""
+
+    destination = _seed_table(seed, "destination")
+    if args.type is None and destination.get("type") in ("ssh", "local"):
+        args.type = destination["type"]
+    if args.host is None and destination.get("host"):
+        args.host = str(destination["host"])
+    if args.port is None and destination.get("port") not in (None, ""):
         try:
-            from PyQt6.QtWidgets import QApplication
+            args.port = int(destination["port"])
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("destination port in the existing configuration is invalid") from exc
+    if args.user is None and destination.get("user"):
+        args.user = str(destination["user"])
+    if args.path is None and destination.get("path"):
+        args.path = str(destination["path"])
+    if args.key is None and destination.get("key"):
+        args.key = Path(str(destination["key"]))
+    args.known_hosts = destination.get("known_hosts")
+    args.compression = str(destination.get("compression") or "auto")
+    try:
+        args.bandwidth_limit_kbps = int(destination.get("bandwidth_limit_kbps") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("destination bandwidth_limit_kbps is invalid") from exc
+    args.setup_seed = seed
 
-            from ..gui.wizard import WizardWindow
 
-            app = QApplication(sys.argv)
-            wizard = WizardWindow()
-            wizard.show()
-            return app.exec()
-        except ImportError:
-            log.error("PyQt6 is required for the GUI setup wizard")
-            return 1
-
-    from copy import deepcopy
-    from ..config import DEFAULT_SSH_KNOWN_HOSTS
-    from ..core.remote_provision import provision_remote
-    from ..core.setup import PRESETS, detect_subvolumes, generate_ssh_key, save_config_toml
-
-    sources, warnings = detect_subvolumes()
-    print("=== Btrfs Remote Backup Setup ===")
-    if warnings:
-        print("\nWarnings:")
-        for warning in warnings:
-            print(f"  * {warning}")
-
-    detected = {
-        str(source["name"]): source
-        for source in sources
-    }
-    selected_paths = args.source or [str(source["subvolume"]) for source in sources if source.get("enabled")]
-    if not selected_paths:
-        selected_paths = ["/"]
-    names = args.name or []
-    sources_data = []
-    for index, path in enumerate(selected_paths):
-        default_name = "root" if path == "/" else Path(path).name
-        name = names[index] if index < len(names) else default_name
-        source_data = detected.get(name, {})
-        sources_data.append({
-            "subvolume": path,
-            "name": name,
-            "enabled": True,
-            "exclude": list(source_data.get("exclude", [])),
-        })
-        print(f"  - {name} ({path})")
-
-    preset_name = args.retention_preset
-    preset = deepcopy(PRESETS["balanced"] if preset_name == "custom" else PRESETS[preset_name])
-    retention = dict(preset["retention"])
-    option_names = (
-        "keep_all_hours", "keep_hourly", "keep_daily", "keep_weekly", "keep_monthly", "keep_yearly"
+def _retention_overridden(args: argparse.Namespace) -> bool:
+    names = (
+        "keep_all_hours",
+        "keep_hourly",
+        "keep_daily",
+        "keep_weekly",
+        "keep_monthly",
+        "keep_yearly",
+        "keep_local_snapshots",
     )
-    for name in option_names:
-        value = getattr(args, f"{name}")
+    return any(getattr(args, name) is not None for name in names)
+
+
+def _complete_setup_inputs(args: argparse.Namespace) -> None:
+    """Prompt only for values the existing configuration does not already have."""
+
+    interactive = sys.stdin.isatty()
+    if args.type is None:
+        if args.admin or args.host:
+            args.type = "ssh"
+        elif interactive:
+            args.type = _setup_choice("Destination type", ("ssh", "local"), "ssh")
+        else:
+            raise ConfigError(
+                "non-interactive setup requires --type local or --host/--admin for SSH, "
+                "or an existing configuration with a destination"
+            )
+
+    if args.type == "ssh":
+        if not args.host and args.admin:
+            args.host = str(args.admin).rsplit("@", 1)[-1]
+        if args.port is None:
+            args.port = int(_setup_prompt("SSH port", "22")) if interactive else 22
+        if not args.user:
+            args.user = (
+                _setup_prompt("Runtime SSH user", DEFAULT_SSH_USER)
+                if interactive
+                else DEFAULT_SSH_USER
+            )
+        if not args.path:
+            default_path = "/mnt/backup-disk/btrfs-remote-backup"
+            args.path = (
+                _setup_prompt("Destination path", default_path) if interactive else default_path
+            )
+        if not args.host:
+            if interactive:
+                args.host = _setup_prompt("Backup host")
+            if not args.host:
+                raise ConfigError("--host or --admin is required for an SSH destination")
+        if args.key is None:
+            args.key = DEFAULT_SSH_KEY
+    else:
+        if args.port is None:
+            args.port = 22
+        if not args.path:
+            args.path = (
+                _setup_prompt("Local destination path", "/mnt/backup")
+                if interactive
+                else "/mnt/backup"
+            )
+
+    seed = getattr(args, "setup_seed", {}) or {}
+    has_seed_retention = bool(_seed_table(seed, "retention").get("remote"))
+    if args.retention_preset is None and not _retention_overridden(args) and not has_seed_retention:
+        args.retention_preset = (
+            _setup_choice(
+                "Initial retention preset",
+                ("conservative", "balanced", "space-saving", "custom"),
+                "balanced",
+            )
+            if interactive
+            else "balanced"
+        )
+
+    if args.retention_preset == "custom":
+        defaults = {
+            "keep_all_hours": 24,
+            "keep_hourly": 48,
+            "keep_daily": 14,
+            "keep_weekly": 8,
+            "keep_monthly": 12,
+            "keep_yearly": 3,
+            "keep_local_snapshots": 2,
+        }
+        missing = [name for name in defaults if getattr(args, name) is None]
+        if missing and not interactive:
+            raise ConfigError(
+                "custom retention requires "
+                + ", ".join(f"--{name.replace('_', '-')}" for name in missing)
+            )
+        for name in missing:
+            setattr(
+                args,
+                name,
+                int(_setup_prompt(name.replace("_", " ").capitalize(), str(defaults[name]))),
+            )
+
+
+def _seed_sources(seed: dict) -> list[dict]:
+    raw = seed.get("source") or seed.get("sources") or []
+    if isinstance(raw, dict):
+        raw = [raw]
+    return [entry for entry in raw if isinstance(entry, dict)]
+
+
+def _selected_setup_sources(
+    args: argparse.Namespace,
+    detected: list[dict[str, object]],
+    seed: dict,
+) -> list[dict[str, object]]:
+    seeded = _seed_sources(seed)
+    by_path = {str(entry.get("subvolume")): entry for entry in seeded}
+    by_name = {str(entry.get("name")): entry for entry in seeded}
+    if args.source:
+        selected = list(args.source)
+    else:
+        selected = [str(source["subvolume"]) for source in detected if source.get("enabled")]
+        if not selected and seeded:
+            selected = [str(entry["subvolume"]) for entry in seeded if entry.get("subvolume")]
+    if not selected:
+        selected = ["/"]
+
+    names = args.name or []
+    detected_by_name = {str(source["name"]): source for source in detected}
+    sources_data: list[dict[str, object]] = []
+    for index, path in enumerate(selected):
+        default_name = "root" if path == "/" else Path(path).name
+        prior = by_path.get(path) or by_name.get(default_name) or {}
+        name = names[index] if index < len(names) else str(prior.get("name") or default_name)
+        detected_source = detected_by_name.get(name, {})
+        exclude = list(prior.get("exclude") or detected_source.get("exclude") or [])
+        sources_data.append(
+            {
+                "subvolume": path,
+                "name": name,
+                "enabled": True,
+                "exclude": exclude,
+            }
+        )
+        print(f"  - {name} ({path})")
+    return sources_data
+
+
+def _setup_policy(args: argparse.Namespace) -> tuple[dict, dict, dict]:
+    from copy import deepcopy
+
+    from ..core.setup import PRESETS
+
+    seed = getattr(args, "setup_seed", {}) or {}
+    preset_name = args.retention_preset
+    if preset_name in PRESETS:
+        preset = deepcopy(PRESETS[preset_name])
+    else:
+        preset = deepcopy(PRESETS["balanced"])
+        remote = _seed_table(seed, "retention").get("remote") or {}
+        local = _seed_table(seed, "retention").get("local") or {}
+        if isinstance(remote, dict):
+            for key in (
+                "keep_all_hours",
+                "keep_hourly",
+                "keep_daily",
+                "keep_weekly",
+                "keep_monthly",
+                "keep_yearly",
+            ):
+                if key in remote:
+                    preset["retention"][key] = int(remote[key])
+        if isinstance(local, dict) and local.get("keep_snapshots") is not None:
+            preset["local_retention"]["keep_snapshots"] = int(local["keep_snapshots"])
+        schedule = seed.get("schedule")
+        if isinstance(schedule, dict) and schedule:
+            preset["schedule"] = {
+                "mode": schedule.get("mode", preset["schedule"].get("mode", "hourly")),
+                "on_ac_only": bool(schedule.get("on_ac_only", True)),
+                "require_network": schedule.get("require_network", "any"),
+                "skip_if_metered": bool(schedule.get("skip_if_metered", True)),
+            }
+            if schedule.get("custom"):
+                preset["schedule"]["custom"] = schedule["custom"]
+
+    retention = dict(preset["retention"])
+    for name in (
+        "keep_all_hours",
+        "keep_hourly",
+        "keep_daily",
+        "keep_weekly",
+        "keep_monthly",
+        "keep_yearly",
+    ):
+        value = getattr(args, name)
         if value is not None:
             if value < 0:
                 raise ConfigError(f"{name} must be >= 0")
@@ -260,41 +484,98 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if local_keep < 1:
             raise ConfigError("keep-local-snapshots must be >= 1")
         preset["local_retention"] = {"keep_snapshots": local_keep}
+    return preset["schedule"], retention, preset["local_retention"]
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    from ..core.setup import ensure_config_file
+
+    config_path = args.config or DEFAULT_CONFIG_PATH
+    created_example = ensure_config_file(config_path)
+    if created_example:
+        print(f"Created initial configuration from config.example.toml at {config_path}")
+
+    if args.gui:
+        try:
+            from PyQt6.QtWidgets import QApplication
+
+            from ..gui.wizard import WizardWindow
+
+            app = QApplication(sys.argv)
+            wizard = WizardWindow(config_path=config_path)
+            wizard.show()
+            return app.exec()
+        except ImportError:
+            log.error("PyQt6 is required for the GUI setup wizard")
+            return 1
+
+    from ..config import DEFAULT_SSH_KNOWN_HOSTS
+    from ..core.remote_provision import provision_remote
+    from ..core.setup import detect_subvolumes, generate_ssh_key, save_config_toml
+
+    seed = _read_setup_seed(config_path)
+    _apply_existing_setup_defaults(args, seed)
+    sources, warnings = detect_subvolumes()
+    print("=== Btrfs Remote Backup Setup ===")
+    if warnings:
+        print("\nWarnings:")
+        for warning in warnings:
+            print(f"  * {warning}")
+    if int(seed.get("version", CONFIG_VERSION) or CONFIG_VERSION) != CONFIG_VERSION:
+        print(f"Upgrading configuration version {seed.get('version')} to {CONFIG_VERSION}")
+
+    sources_data = _selected_setup_sources(args, sources, seed)
+    _complete_setup_inputs(args)
+    schedule, retention, local_retention = _setup_policy(args)
 
     host = args.host
-    if not host and args.admin:
-        host = args.admin.rsplit("@", 1)[-1]
-    destination_path = args.path or (
-        "/mnt/backup-disk/btrfs-remote-backup" if args.type == "ssh" else "/mnt/backup"
-    )
-    key_path = args.key
     destination = {
         "type": args.type,
-        "path": destination_path,
+        "path": args.path,
         "host": host if args.type == "ssh" else None,
         "port": args.port if args.type == "ssh" else 22,
         "user": args.user if args.type == "ssh" else None,
-        "key": str(key_path) if args.type == "ssh" else None,
-        "known_hosts": str(DEFAULT_SSH_KNOWN_HOSTS) if args.type == "ssh" else None,
-        "compression": "auto",
-        "bandwidth_limit_kbps": 0,
+        "key": str(args.key) if args.type == "ssh" and args.key else None,
+        "known_hosts": (
+            str(args.known_hosts or DEFAULT_SSH_KNOWN_HOSTS) if args.type == "ssh" else None
+        ),
+        "compression": args.compression,
+        "bandwidth_limit_kbps": args.bandwidth_limit_kbps,
     }
     public_key_path = None
     if args.type == "ssh":
         if not host:
             raise ConfigError("--host or --admin is required for an SSH destination")
-        key_path, _ = generate_ssh_key(key_path)
-        public_key_path = Path(f"{key_path}.pub")
+        try:
+            key_path, _public = generate_ssh_key(Path(args.key))
+        except BtrfsRemoteBackupError as exc:
+            if args.admin:
+                raise
+            print(f"Warning: could not create the SSH key at {args.key}: {exc}")
+        else:
+            args.key = key_path
+            destination["key"] = str(key_path)
+            public_key_path = Path(f"{key_path}.pub")
 
+    behaviour = _seed_table(seed, "behaviour") or {
+        "allow_full_send": "ask",
+        "notify": "errors",
+    }
+    paths = _seed_table(seed, "paths")
     data = {
-        "version": 2,
-        "schedule": preset["schedule"],
+        "version": CONFIG_VERSION,
+        "schedule": schedule,
         "sources": sources_data,
         "destination": destination,
         "retention": retention,
-        "local_retention": preset["local_retention"],
-        "behaviour": {"allow_full_send": "ask", "notify": "errors"},
+        "local_retention": local_retention,
+        "behaviour": {
+            "allow_full_send": behaviour.get("allow_full_send", "ask"),
+            "notify": behaviour.get("notify", "errors"),
+        },
     }
+    if paths:
+        data["paths"] = paths
 
     # Validate and provision before committing the local configuration.  This
     # keeps setup atomic: a failed administrator install does not leave a file
@@ -302,7 +583,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     candidate = parse_config(data)
     if args.admin:
         if public_key_path is None:
-            raise ConfigError("--admin is only valid with an SSH destination")
+            raise ConfigError("--admin requires an SSH destination and a generated runtime key")
         provision_remote(
             admin=args.admin,
             destination=candidate.destination,
@@ -310,13 +591,35 @@ def cmd_setup(args: argparse.Namespace) -> int:
             retention=retention,
         )
         print("Remote receiver installed and retention policy persisted")
+    elif args.type == "ssh":
+        print(
+            "Remote receiver was not provisioned. "
+            "Rerun with --admin user@host to install it."
+        )
 
-    config_path = args.config or Path("/etc/btrfs-remote-backup/config.toml")
-    config = save_config_toml(data, config_path)
-    print(f"\nInitial retention policy: {retention}; local snapshots: {config.local_retention.keep_snapshots}")
+    try:
+        config = save_config_toml(data, config_path)
+    except OSError as exc:
+        raise BtrfsRemoteBackupError(
+            f"cannot write {config_path}: {exc}. Re-run setup with sudo."
+        ) from exc
+    described = make_destination(config.destination, Runner()).describe()
+    print(f"\nDestination: {described}")
+    placeholder_hosts = {"backup.example.net", "backup.example.com", "backup.example"}
+    if args.type == "ssh" and host in placeholder_hosts:
+        print(
+            "Warning: the destination host is still the example placeholder. "
+            "Set --host before the first backup."
+        )
+    print(
+        f"Initial retention policy: {retention}; "
+        f"local snapshots: {config.local_retention.keep_snapshots}"
+    )
     print(f"Wrote setup configuration to {config_path}")
     if args.admin:
-        print("Remote provisioning completed; the forced receiver key is ready for the first backup.")
+        print(
+            "Remote provisioning completed; the forced receiver key is ready for the first backup."
+        )
     if args.no_first_backup:
         print("First full backup deferred. Run: sudo btrfs-remote-backup backup --full")
     else:
@@ -635,10 +938,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     setup_logging(args.verbose, args.quiet)
 
-    if args.command == "setup":
-        return cmd_setup(args)
-
     try:
+        if args.command == "setup":
+            return cmd_setup(args)
         config = load(args)
         return COMMANDS[args.command](args, config)
     except ConfigError as exc:

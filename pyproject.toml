@@ -36,6 +36,13 @@ Homepage = "https://github.com/euku/btrfs-remote-backup"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.data-files]
+"share/doc/btrfs-remote-backup" = ["data/config/config.example.toml"]
+"share/btrfs-remote-backup" = [
+  "remote/btrfs-remote-backup-helper",
+  "remote/setup-remote.sh",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests/unit-tests"]
 pythonpath = ["src"]

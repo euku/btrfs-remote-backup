@@ -26,7 +26,12 @@ log = logging.getLogger(__name__)
 class WizardWindow:  # pragma: no cover - requires display
     """Qt Setup Wizard window."""
 
-    def __init__(self, client: Any = None, presenter: WizardPresenter | None = None) -> None:
+    def __init__(
+        self,
+        client: Any = None,
+        presenter: WizardPresenter | None = None,
+        config_path: Path | None = None,
+    ) -> None:
         from PyQt6.QtWidgets import (
             QButtonGroup,
             QCheckBox,
@@ -43,6 +48,7 @@ class WizardWindow:  # pragma: no cover - requires display
         )
 
         self.client = client
+        self.config_path = config_path
         self.presenter = presenter or WizardPresenter()
 
         self.widget = QWidget()
@@ -206,7 +212,42 @@ class WizardWindow:  # pragma: no cover - requires display
         main_layout.addWidget(self.stack)
         main_layout.addLayout(nav_layout)
 
+        self._load_existing_destination()
         self._refresh_page()
+
+    def _load_existing_destination(self) -> None:
+        """Prefill the wizard from an example or previously saved config."""
+
+        path = self.config_path
+        if path is None or not Path(path).is_file():
+            return
+        try:
+            import tomllib
+
+            with Path(path).open("rb") as handle:
+                data = tomllib.load(handle)
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        destination = data.get("destination")
+        if not isinstance(destination, dict):
+            return
+        if destination.get("type") == "local":
+            self.rb_local.setChecked(True)
+        else:
+            self.rb_ssh.setChecked(True)
+        if destination.get("host"):
+            self.edit_host.setText(str(destination["host"]))
+        if destination.get("port") not in (None, ""):
+            self.edit_port.setText(str(destination["port"]))
+        if destination.get("user"):
+            self.edit_user.setText(str(destination["user"]))
+        if destination.get("path"):
+            self.edit_path.setText(str(destination["path"]))
+        if destination.get("key"):
+            self.edit_key_path.setText(str(destination["key"]))
+            self.presenter.state.ssh_key_path = str(destination["key"])
 
     def show(self) -> None:
         self.widget.show()
@@ -361,7 +402,10 @@ class WizardWindow:  # pragma: no cover - requires display
                     public_key=Path(f"{key_path}.pub"),
                     retention=config_dict["retention"],  # type: ignore[arg-type]
                 )
-            save_config_toml(config_dict)
+            save_config_toml(
+                config_dict,
+                self.config_path or Path("/etc/btrfs-remote-backup/config.toml"),
+            )
             QMessageBox.information(
                 self.widget,
                 "Setup Complete",

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -54,6 +56,49 @@ PRESETS = {
         "local_retention": {"keep_snapshots": 1},
     },
 }
+
+
+def _example_config_candidates() -> tuple[Path, ...]:
+    """Locations used by source checkouts and installed packages."""
+
+    return (
+        Path(__file__).resolve().parents[3] / "data/config/config.example.toml",
+        Path(sys.prefix) / "share/doc/btrfs-remote-backup/config.example.toml",
+        Path("/usr/share/doc/btrfs-remote-backup/config.example.toml"),
+        Path("/usr/share/btrfs-remote-backup/config.example.toml"),
+    )
+
+
+def ensure_config_file(path: Path) -> bool:
+    """Create the initial config from the packaged example if absent.
+
+    Returns ``True`` when a new file was created. Existing files are never
+    replaced; setup later writes the reviewed configuration atomically.
+    """
+
+    if path.exists():
+        return False
+    source = next(
+        (candidate for candidate in _example_config_candidates() if candidate.is_file()),
+        None,
+    )
+    if source is None:
+        raise BtrfsRemoteBackupError(
+            "cannot create the initial configuration: config.example.toml was not installed"
+        )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.initial.tmp")
+        shutil.copyfile(source, temporary)
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, path)
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except (UnboundLocalError, FileNotFoundError):
+            pass
+        raise BtrfsRemoteBackupError(f"cannot create {path}: {exc}") from exc
+    return True
 
 
 def detect_subvolumes(runner: Runner | None = None) -> tuple[list[dict[str, object]], list[str]]:
@@ -185,7 +230,10 @@ def generate_ssh_key(
     pub_path = Path(f"{key_path}.pub")
 
     if not key_path.exists():
-        key_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise BtrfsRemoteBackupError(f"cannot create {key_path.parent}: {exc}") from exc
         res = runner.run(
             [
                 "ssh-keygen",

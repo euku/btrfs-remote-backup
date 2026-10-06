@@ -51,6 +51,8 @@ for mo in po/*/LC_MESSAGES/btrfs-remote-backup.mo; do
 done
 
 echo ">> Installing data files"
+install -Dm644 data/config/config.example.toml \
+    "$PREFIX/share/doc/btrfs-remote-backup/config.example.toml"
 
 # Resolve where pip actually placed the console_script, because on Debian/
 # Ubuntu --break-system-packages installs into /usr/local/bin while the

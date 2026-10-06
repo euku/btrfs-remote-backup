@@ -47,11 +47,21 @@ pip install -e '.[dev]'    # development, with pytest and ruff
 
 ## Configuration
 
-Run the setup wizard interactively:
+Run the setup wizard. If `/etc/btrfs-remote-backup/config.toml` is missing, setup
+creates it from `config.example.toml`. If that file already exists, including
+the unmodified example installed by `install.sh`, setup uses its destination
+and retention instead of failing for a missing `--host`:
 
 ```bash
-btrfs-remote-backup setup         # CLI mode
-btrfs-remote-backup setup --gui   # GUI mode
+sudo btrfs-remote-backup setup         # CLI mode
+sudo btrfs-remote-backup setup --gui   # GUI mode
+```
+
+For automation, provide the destination flags explicitly, for example:
+
+```bash
+sudo btrfs-remote-backup setup --type local --path /mnt/backup \
+  --retention-preset balanced
 ```
 
 Or copy and edit the configuration file manually:
