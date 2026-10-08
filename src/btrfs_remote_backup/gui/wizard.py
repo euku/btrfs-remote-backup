@@ -16,8 +16,15 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from ..core.remote_provision import provision_remote
-from ..core.setup import generate_ssh_key, save_config_toml, test_destination_connection
+from ..config import DEFAULT_SSH_KEY
+from ..core.remote_provision import run_remote_setup
+from ..core.setup import (
+    generate_ssh_key,
+    guess_admin_target,
+    guess_private_key,
+    save_config_toml,
+    test_destination_connection,
+)
 from .wizard_presenter import WizardPresenter
 
 log = logging.getLogger(__name__)
@@ -126,12 +133,14 @@ class WizardWindow:  # pragma: no cover - requires display
         access_layout = QVBoxLayout(self.page_access)
         access_layout.addWidget(QLabel("<h3>Step 3: Set Up Remote Access</h3>"))
 
-        self.edit_key_path = QLineEdit("/var/lib/btrfs-remote-backup/ssh/id_ed25519")
+        self.edit_key_path = QLineEdit(str(DEFAULT_SSH_KEY))
         self.edit_admin_target = QLineEdit()
-        self.edit_admin_target.setPlaceholderText("administrator@backup-host")
+        self.edit_admin_target.setPlaceholderText(f"e.g. {guess_admin_target('backup-host')}")
+        self.edit_admin_key = QLineEdit(str(guess_private_key()))
 
         access_form = QFormLayout()
         access_form.addRow("Administrator SSH target:", self.edit_admin_target)
+        access_form.addRow("Administrator SSH key:", self.edit_admin_key)
         access_form.addRow("Runtime SSH key location:", self.edit_key_path)
 
         btn_gen_key = QPushButton("Generate SSH Key")
@@ -385,6 +394,8 @@ class WizardWindow:  # pragma: no cover - requires display
     def _finish_wizard(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
+        from .auth_helper import write_file_privileged
+
         config_dict = self.presenter.build_config_dict()
         try:
             if self.presenter.state.dest_type == "ssh":
@@ -396,11 +407,22 @@ class WizardWindow:  # pragma: no cover - requires display
                 from ..config import parse_config
 
                 candidate = parse_config(config_dict)
-                provision_remote(
+                admin_key_text = self.edit_admin_key.text().strip()
+                result = run_remote_setup(
                     admin=self.presenter.state.admin_target,
+                    admin_key=Path(admin_key_text) if admin_key_text else None,
                     destination=candidate.destination,
                     public_key=Path(f"{key_path}.pub"),
                     retention=config_dict["retention"],  # type: ignore[arg-type]
+                    write_file=write_file_privileged,
+                    echo=log.info,
+                )
+                log.info("remote setup: %s", "; ".join(result.messages))
+                for warning in result.warnings:
+                    log.warning("remote setup: %s", warning)
+                # The values that worked for the setup become the configuration.
+                config_dict["destination"].update(  # type: ignore[union-attr]
+                    {key: value for key, value in result.destination.items() if value is not None}
                 )
             save_config_toml(
                 config_dict,

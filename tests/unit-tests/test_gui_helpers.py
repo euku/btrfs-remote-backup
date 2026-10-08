@@ -152,3 +152,62 @@ def test_describe_config_rows():
 def test_describe_config_shows_dash_for_local():
     rows = dict(describe_config({"destination": "local:/mnt/backup", "host": ""}))
     assert rows["Host"] == "—"
+
+
+# ---- wifi SSID listing (settings window) --------------------------------
+
+
+def _run_result(stdout="", returncode=0):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+
+def test_list_wifi_ssids_scans_and_finds_networks_on_the_first_try():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    list_calls = {"n": 0}
+    commands = []
+    sleeps = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        commands.append(list(cmd))
+        if "rescan" in cmd:
+            return _run_result()
+        list_calls["n"] += 1
+        if list_calls["n"] > 1:  # only the post-rescan poll sees networks
+            return _run_result("CafeWifi\nHomeNet\nHomeNet\n")
+        return _run_result("")
+
+    ssids = list_wifi_ssids(run=fake_run, sleep=sleeps.append)
+
+    assert ssids == ["CafeWifi", "HomeNet"]
+    assert any("rescan" in cmd for cmd in commands), "a cold cache must trigger a scan"
+    assert sleeps, "the cached list must be polled after the scan"
+
+
+def test_list_wifi_ssids_uses_cached_results_without_rescan():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    commands = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        commands.append(list(cmd))
+        return _run_result("HomeNet\n")
+
+    ssids = list_wifi_ssids(run=fake_run, sleep=lambda _s: None)
+
+    assert ssids == ["HomeNet"]
+    assert not any("rescan" in cmd for cmd in commands)
+
+
+def test_list_wifi_ssids_degrades_to_empty_list_on_errors():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    def fake_run(cmd, **kwargs):
+        del cmd, kwargs
+        raise FileNotFoundError("nmcli")
+
+    assert list_wifi_ssids(run=fake_run, sleep=lambda _s: None) == []

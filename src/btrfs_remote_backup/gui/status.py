@@ -18,6 +18,35 @@ from .presenter import build_view
 log = logging.getLogger(__name__)
 
 
+def run_check_command(timeout: float = 45.0) -> str:
+    """Run ``btrfs-remote-backup check`` and return its combined output.
+
+    Shown in the status window when the daemon is unreachable: a live report
+    (configuration, destination reachability, daemon health) instead of stale
+    journal lines.  Never raises; failures are rendered as text.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    exe = shutil.which("btrfs-remote-backup")
+    cmd = (
+        [exe, "check"]
+        if exe
+        else [sys.executable, "-m", "btrfs_remote_backup.cli.main", "check"]
+    )
+    header = "$ " + " ".join(cmd)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"{header}\n(timed out after {timeout:.0f} seconds)"
+    except OSError as exc:
+        return f"{header}\n(could not run: {exc})"
+    parts = [part.strip() for part in (result.stdout, result.stderr) if part and part.strip()]
+    body = "\n".join(parts) or "(no output)"
+    return f"{header}\n{body}\n(exit code {result.returncode})"
+
+
 def _html_escape(text: str) -> str:
     return _html.escape(text).replace("  ", "&nbsp; ").replace("\t", "&nbsp;&nbsp;&nbsp;&nbsp;")
 
@@ -152,7 +181,7 @@ class StatusWindow:  # pragma: no cover - requires a display
 
         self.widget = QWidget()
         self.widget.setWindowTitle("Btrfs Remote Backup — Status & Overview")
-        self.widget.resize(760, 580)
+        self.widget.resize(760, 660)
 
         # Status Summary Box
         self.status_box = QGroupBox("Current Status")
@@ -179,7 +208,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         mono = QFont("monospace")
         mono.setPointSizeF(mono.pointSizeF() - 0.5)
         self.lbl_daemon_warning.setFont(mono)
-        self.lbl_daemon_warning.setMaximumHeight(200)
+        self.lbl_daemon_warning.setMinimumHeight(80)
         self.lbl_daemon_warning.setStyleSheet(
             "QTextEdit { color: #b00020; background: #fce8ea; "
             "border: 1px solid #b00020; border-radius: 4px; padding: 6px; }"
@@ -306,6 +335,7 @@ class StatusWindow:  # pragma: no cover - requires a display
     def _set_warning_html(self, html: str) -> None:
         self.lbl_daemon_warning.setHtml(html)
         self.lbl_daemon_warning.setVisible(True)
+        self._fit_warning_height()
         try:
             from PyQt6.QtGui import QTextCursor
 
@@ -314,6 +344,13 @@ class StatusWindow:  # pragma: no cover - requires a display
             self.lbl_daemon_warning.setTextCursor(cursor)
         except Exception:  # noqa: BLE001
             pass
+
+    def _fit_warning_height(self) -> None:
+        """Grow the warning area vertically so the whole report fits."""
+        doc = self.lbl_daemon_warning.document()
+        doc.setTextWidth(max(self.lbl_daemon_warning.viewport().width(), 360))
+        needed = int(doc.size().height()) + 24
+        self.lbl_daemon_warning.setFixedHeight(max(120, min(needed, 520)))
 
     def show(self) -> None:
         self.widget.show()
@@ -334,29 +371,25 @@ class StatusWindow:  # pragma: no cover - requires a display
         "  systemctl status btrfs-remote-backup-daemon\n"
     )
 
-    def _daemon_unreachable_message(self, err: str) -> str:
+    def _daemon_unreachable_message(self, err: str, check_output: str) -> str:
         """Build the full message shown when the daemon D-Bus API is
-        unreachable.  This mirrors what `btrfs-remote-backup check` prints
-        on the CLI: a short headline, live systemd diagnostics (binary
-        existence, recent journal), and recovery commands -- not a static
-        block of text that is almost always wrong."""
-        from ..core.sysd import daemon_diagnostic
-
-        diag = ""
-        try:
-            diag = daemon_diagnostic()
-        except Exception as diag_exc:  # noqa: BLE001
-            diag = f"(could not collect daemon diagnostics: {diag_exc})"
-        if diag:
-            log.warning("daemon diagnostics:\n%s", diag)
+        unreachable.  ``check_output`` is the live output of
+        `btrfs-remote-backup check` -- a current report of the configuration,
+        the destination reachability and daemon health -- rather than a stale
+        block of journal lines."""
         return (
             "The btrfs-remote-backup daemon is not running or not reachable.\n"
             "Backups (scheduled or manual) will not run until it is started.\n\n"
             + self.RECOVERY_HINT
-            + "\nDiagnostics:\n"
-            + (diag if diag else "(systemd query failed)")
+            + "\n\nbtrfs-remote-backup check:\n"
+            + check_output
             + (f"\n\nD-Bus error: {err}" if err and "not connected" not in err.lower() else "")
         )
+
+    async def _daemon_unreachable_full_message(self, err: str) -> str:
+        check_output = await asyncio.to_thread(run_check_command)
+        log.warning("daemon unreachable; btrfs-remote-backup check reported:\n%s", check_output)
+        return self._daemon_unreachable_message(err, check_output)
 
     async def _reload_status(self) -> None:
         connection_error: str | None = None
@@ -373,7 +406,7 @@ class StatusWindow:  # pragma: no cover - requires a display
             err = str(exc)
             status = {"state": "error", "last_error": err}
             if "not connected" in err.lower() or self.client.connected is False:
-                connection_error = self._daemon_unreachable_message(err)
+                connection_error = await self._daemon_unreachable_full_message(err)
             else:
                 connection_error = err
 

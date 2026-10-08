@@ -213,3 +213,53 @@ def test_lock_is_held_during_backup(config_file, tmp_path):
         assert main(["-c", path, "backup", "--dry-run", "--full"]) == 2
     finally:
         lock.release()
+
+
+def test_setup_interactive_asks_for_admin_with_guessed_key(monkeypatch, tmp_path):
+    args = build_parser().parse_args(["setup", "--host", "backup.example"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.setup.guess_private_key",
+        lambda: tmp_path / "id_ed25519",
+    )
+    # admin target, admin key (empty -> guessed default), port, user, path,
+    # retention preset -- all remaining answers accept their defaults.
+    answers = iter(["root@backup.example", "", "", "", "", ""])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+
+    _apply_existing_setup_defaults(args, {})
+    _complete_setup_inputs(args)
+
+    assert args.type == "ssh"
+    assert args.admin == "root@backup.example"
+    assert args.admin_key == tmp_path / "id_ed25519"
+    assert args.user == "btrfs-backup"
+    assert args.retention_preset == "balanced"
+
+
+def test_setup_interactive_skips_provisioning_without_admin(monkeypatch):
+    args = build_parser().parse_args(["setup", "--host", "backup.example"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    answers = iter(["", "", "", "", ""])  # empty admin -> no provisioning
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+
+    _apply_existing_setup_defaults(args, {})
+    _complete_setup_inputs(args)
+
+    assert args.admin is None
+    assert args.admin_key is None
+
+
+def test_setup_admin_key_flag_is_kept(monkeypatch, tmp_path):
+    key = tmp_path / "custom_key"
+    args = build_parser().parse_args(
+        ["setup", "--admin", "root@backup.example", "--admin-key", str(key)]
+    )
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+    _apply_existing_setup_defaults(args, {})
+    _complete_setup_inputs(args)
+
+    assert args.admin == "root@backup.example"
+    assert args.admin_key == key
+    assert args.host == "backup.example"

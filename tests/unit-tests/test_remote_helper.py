@@ -11,8 +11,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 HELPER = Path(__file__).resolve().parents[2] / "remote" / "btrfs-remote-backup-helper"
 
 
@@ -73,7 +71,8 @@ def isolated_helper(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     # setup and the real receiver still require EUID 0 and root-owned config.
     text = text.replace('    [[ $EUID -eq 0 ]] || fail "receiver must run as root"\n', "")
     text = text.replace(
-        '    [[ "$config_uid" == "0" && "$config_gid" == "0" ]] || fail "receiver configuration is not root-owned"\n'
+        '    [[ "$config_uid" == "0" && "$config_gid" == "0" ]] '
+        '|| fail "receiver configuration is not root-owned"\n'
         '    [[ "$config_mode" =~ ^[0-7]+$ && $((8#$config_mode & 7)) -eq 0 ]] \\\n'
         '        || fail "receiver configuration is writable by non-root"\n',
         "",
@@ -88,8 +87,7 @@ def run_helper(script: Path, env: dict[str, str], payload: bytes, *args: str):
     return subprocess.run(
         [str(script), *args],
         input=payload,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         env=env,
         check=False,
     )
@@ -164,7 +162,9 @@ def test_receive_rejects_uuid_collision(tmp_path):
     final.mkdir(parents=True)
     # The fake reports a different received UUID for this collision.
     fake = next(path for path in (tmp_path / "bin").iterdir() if path.name == "btrfs")
-    fake.write_text(FAKE_BTRFS.replace('echo "Received UUID: source-uuid"', 'echo "Received UUID: other-uuid"'))
+    fake.write_text(
+        FAKE_BTRFS.replace('echo "Received UUID: source-uuid"', 'echo "Received UUID: other-uuid"')
+    )
     payload = b"BRB/1\tRECEIVE\thome\t2026-09-05_11-00-00\tsource-uuid\tnone\n"
     result = run_helper(script, env, payload, "--stdio")
     assert result.returncode != 0

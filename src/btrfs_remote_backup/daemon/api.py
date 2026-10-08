@@ -13,11 +13,10 @@ string maps, matching the D-Bus signatures.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import timedelta
 
-from dataclasses import replace
-
-from ..config import RetentionPolicy, Schedule
+from ..config import RetentionPolicy
 from ..restore import RestoreService
 from .authz import ACTION_BACKUP, ACTION_CONFIGURE, ACTION_RESTORE, PolkitAuthorizer
 from .manager import JobManager

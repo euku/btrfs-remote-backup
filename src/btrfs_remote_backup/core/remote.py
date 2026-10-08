@@ -24,7 +24,6 @@ from .btrfs import SubvolumeInfo, parse_subvolume_show
 from .protocol import (
     ProtocolError,
     decode_text,
-    encode_text,
     frame,
     parse_message,
     request_argv,
@@ -122,7 +121,9 @@ class DestinationBackend(ABC):
         return f"local:{self.root}"
 
     def ensure_dirs(self, source_name: str) -> None:
-        self.exec(["mkdir", "-p", str(self.source_dir(source_name)), str(self.transfer_dir(source_name))])
+        self.exec(
+            ["mkdir", "-p", str(self.source_dir(source_name)), str(self.transfer_dir(source_name))]
+        )
 
     def list_snapshot_names(self, source_name: str) -> list[str]:
         result = self.exec(
@@ -392,7 +393,11 @@ class SshDestination(DestinationBackend):
 
     def _stat(self, source_name: str, name: str) -> SubvolumeInfo | None:
         messages = self._run_request(
-            frame("STAT", validate_token(source_name, "source name"), validate_token(name, "snapshot name")),
+            frame(
+                "STAT",
+                validate_token(source_name, "source name"),
+                validate_token(name, "snapshot name"),
+            ),
             check=False,
         )
         for message in messages:
@@ -497,16 +502,19 @@ class SshDestination(DestinationBackend):
         return request_argv(header, self.ssh_base())
 
     def ensure_dirs(self, source_name: str) -> None:
-        self._ok(self._run_request(frame("PREPARE", validate_token(source_name, "source name"))), "PREPARE")
+        request = frame("PREPARE", validate_token(source_name, "source name"))
+        self._ok(self._run_request(request), "PREPARE")
 
     def clean_transfer_dir(self, source_name: str) -> None:
-        self._ok(self._run_request(frame("RECOVER", validate_token(source_name, "source name"))), "RECOVER")
+        request = frame("RECOVER", validate_token(source_name, "source name"))
+        self._ok(self._run_request(request), "RECOVER")
 
     def list_snapshot_names(self, source_name: str) -> list[str]:
         return [snapshot.name for snapshot in self._inventory(source_name)]
 
     def list_snapshots(self, source_name: str) -> list[Snapshot]:
-        return sorted(self._inventory(source_name), key=lambda snapshot: snapshot.created, reverse=True)
+        inventory = self._inventory(source_name)
+        return sorted(inventory, key=lambda snapshot: snapshot.created, reverse=True)
 
     def received_uuid(self, path: Path) -> str | None:
         source, name = self._path_identity(path)
@@ -552,7 +560,8 @@ class SshDestination(DestinationBackend):
         del now, protected
         self.set_retention(policy)
         before = {snapshot.name for snapshot in self._inventory(source_name)}
-        self._ok(self._run_request(frame("PRUNE", validate_token(source_name, "source name"))), "PRUNE")
+        request = frame("PRUNE", validate_token(source_name, "source name"))
+        self._ok(self._run_request(request), "PRUNE")
         after = {snapshot.name for snapshot in self._inventory(source_name)}
         return tuple(sorted(before - after))
 

@@ -51,7 +51,8 @@ def test_generate_ssh_key(tmp_path, runner):
 def test_get_remote_setup_one_liner():
     pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA1234 user@host"
     line = get_remote_setup_one_liner(pub, "/mnt/backups")
-    assert 'command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio"' in line
+    forced = 'command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio"'
+    assert forced in line
     assert "no-port-forwarding" in line
     assert "no-pty" in line
     assert "/mnt/backups" not in line
@@ -193,3 +194,195 @@ def test_active_swapfiles_missing_proc(tmp_path):
     from btrfs_remote_backup.core.setup import active_swapfiles
 
     assert active_swapfiles(tmp_path / "missing") == []
+
+
+# ---- guessed setup values ----------------------------------------------
+
+
+def test_guess_private_key_prefers_first_existing_identity(tmp_path, monkeypatch):
+    from btrfs_remote_backup.core.setup import guess_private_key
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "id_rsa").write_text("private")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+
+    assert guess_private_key() == ssh / "id_rsa"
+
+
+def test_guess_private_key_falls_back_to_conventional_path(tmp_path, monkeypatch):
+    from btrfs_remote_backup.core.setup import guess_private_key
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+
+    assert guess_private_key() == tmp_path / ".ssh" / "id_ed25519"
+
+
+def test_guess_private_key_sees_sudo_users_home(tmp_path, monkeypatch):
+    import pwd
+
+    from btrfs_remote_backup.core.setup import guess_private_key
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "id_ed25519").write_text("private")
+    monkeypatch.setenv("HOME", str(tmp_path / "root-home"))
+    monkeypatch.setenv("SUDO_USER", "alice")
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: type("pw", (), {"pw_dir": str(tmp_path)})(), raising=False
+    )
+
+    assert guess_private_key() == ssh / "id_ed25519"
+
+
+def test_guess_admin_target_uses_sudo_user(monkeypatch):
+    import getpass
+
+    from btrfs_remote_backup.core.setup import guess_admin_target
+
+    monkeypatch.setenv("SUDO_USER", "alice")
+    monkeypatch.setattr(getpass, "getuser", lambda: "root")
+    assert guess_admin_target("backup.example") == "alice@backup.example"
+    assert guess_admin_target() == "alice@<host>"
+
+
+# ---- guided remote setup (shared by CLI setup and the GUI wizard) --------
+
+RETENTION = {
+    "keep_all_hours": 24,
+    "keep_hourly": 48,
+    "keep_daily": 14,
+    "keep_weekly": 8,
+    "keep_monthly": 12,
+    "keep_yearly": 3,
+}
+
+
+def _ssh_destination(tmp_path):
+    from btrfs_remote_backup.config import Destination
+
+    return Destination(
+        type="ssh",
+        path=Path("/mnt/backup-disk/btrfs-remote-backup"),
+        host="backup.example",
+        port=2222,
+        user="btrfs-backup",
+        key=tmp_path / "id_ed25519",
+        known_hosts=tmp_path / "known_hosts",
+    )
+
+
+def test_run_remote_setup_returns_the_values_that_worked(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from btrfs_remote_backup.core.remote_provision import run_remote_setup
+
+    provisioned = {}
+
+    def fake_provision(**kwargs):
+        provisioned.update(kwargs)
+
+    verified = []
+
+    def fake_verify(destination):
+        verified.append(destination)
+        return []
+
+    written = {}
+
+    def fake_write(path_str, content):
+        written[path_str] = content
+
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.remote_provision.subprocess.run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0,
+            stdout="backup.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEk=\n",
+            stderr="",
+        ),
+    )
+
+    destination = _ssh_destination(tmp_path)
+    result = run_remote_setup(
+        admin="root@backup.example",
+        admin_key=tmp_path / "personal_key",
+        destination=destination,
+        public_key=tmp_path / "id_ed25519.pub",
+        retention=RETENTION,
+        provision=fake_provision,
+        verify=fake_verify,
+        write_file=fake_write,
+    )
+
+    assert provisioned["admin"] == "root@backup.example"
+    assert provisioned["ssh_key"] == tmp_path / "personal_key"
+    assert provisioned["retention"] == RETENTION
+    assert verified == [destination]
+    assert result.destination["host"] == "backup.example"
+    assert result.destination["port"] == 2222
+    assert result.destination["user"] == "btrfs-backup"
+    assert result.destination["path"] == "/mnt/backup-disk/btrfs-remote-backup"
+    assert result.destination["key"] == str(tmp_path / "id_ed25519")
+    assert any("pinned" in message for message in result.messages)
+    assert "ssh-ed25519" in written[str(tmp_path / "known_hosts")]
+    assert result.warnings == ()
+
+
+def test_run_remote_setup_reports_verify_failure_as_warning(tmp_path):
+    from btrfs_remote_backup.core.remote_provision import run_remote_setup
+
+    def fake_provision(**kwargs):
+        del kwargs
+
+    def failing_verify(destination):
+        del destination
+        raise RuntimeError("receiver handshake failed")
+
+    result = run_remote_setup(
+        admin="root@backup.example",
+        admin_key=None,
+        destination=_ssh_destination(tmp_path),
+        public_key=tmp_path / "id_ed25519.pub",
+        retention=RETENTION,
+        provision=fake_provision,
+        verify=failing_verify,
+    )
+
+    assert result.destination["host"] == "backup.example"
+    assert any("receiver handshake failed" in warning for warning in result.warnings)
+    assert any("installed" in message for message in result.messages)
+
+
+def test_run_remote_setup_rejects_local_destination(tmp_path):
+    import pytest
+
+    from btrfs_remote_backup.config import Destination
+    from btrfs_remote_backup.core.remote_provision import run_remote_setup
+    from btrfs_remote_backup.errors import ConfigError
+
+    with pytest.raises(ConfigError):
+        run_remote_setup(
+            admin="root@backup.example",
+            admin_key=None,
+            destination=Destination(type="local", path=tmp_path),
+            public_key=tmp_path / "id_ed25519.pub",
+            retention=RETENTION,
+        )
+
+
+def test_pin_host_key_warns_when_keyscan_finds_nothing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from btrfs_remote_backup.core.remote_provision import pin_host_key
+
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.remote_provision.subprocess.run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="no route"),
+    )
+    warnings, fingerprint = pin_host_key(
+        "backup.example", 22, tmp_path / "known_hosts", write_file=lambda p, c: None
+    )
+    assert fingerprint is None
+    assert any("no host key" in warning for warning in warnings)

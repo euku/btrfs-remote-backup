@@ -1,0 +1,338 @@
+"""Guided remote-setup wizard for the settings window.
+
+Mirrors the flow of ``btrfs-remote-backup setup --type ssh --admin ...``: the
+destination values, the administrator connection used once to install the
+canonical receiver, and the runtime key.  Afterwards the values that worked
+for the setup are handed back so the current configuration can be updated.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from ..config import DEFAULT_SSH_KEY, DEFAULT_SSH_KNOWN_HOSTS, DEFAULT_SSH_USER
+from ..core.remote_provision import run_remote_setup
+from ..core.setup import (
+    DEFAULT_DEST_PATH,
+    PRESETS,
+    generate_ssh_key,
+    guess_admin_target,
+    guess_private_key,
+)
+from ..errors import BtrfsRemoteBackupError
+
+log = logging.getLogger(__name__)
+
+
+def generate_runtime_key(key_path: Path) -> Path:
+    """Create the runtime SSH key, elevating once via pkexec when needed.
+
+    ``generate_ssh_key`` works for root (the CLI flow).  A user-session GUI
+    cannot write ``/var/lib`` directly, so the same Ed25519 key is created
+    through a one-shot polkit authorization in that case.  Returns the final
+    key path either way.
+    """
+    try:
+        path, _public = generate_ssh_key(key_path)
+        return path
+    except (BtrfsRemoteBackupError, OSError) as exc:
+        if key_path.exists():
+            raise
+        log.info("direct key generation failed (%s); retrying with pkexec", exc)
+    pkexec = shutil.which("pkexec")
+    ssh_keygen = shutil.which("ssh-keygen")
+    if not pkexec or not ssh_keygen:
+        raise BtrfsRemoteBackupError(
+            f"cannot create {key_path}: administrator privileges are required "
+            "(install polkit/pkexec or run the setup wizard as root)"
+        )
+    subprocess.run(
+        [
+            pkexec,
+            ssh_keygen,
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-f",
+            str(key_path),
+            "-C",
+            "btrfs-remote-backup",
+        ],
+        check=True,
+    )
+    pub_path = Path(f"{key_path}.pub")
+    if not pub_path.is_file():
+        raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
+    return key_path
+
+
+class RemoteSetupWizard:  # pragma: no cover - requires a display
+    """Three-page wizard that provisions a remote SSH destination.
+
+    Page 1 collects the destination values (host, port, backup user, path),
+    page 2 the administrator connection and key material -- both prefilled
+    with values guessed from the system and the current configuration -- and
+    page 3 runs the remote setup and reports what happened.  On success
+    ``result`` carries the values that worked for the setup.
+    """
+
+    def __init__(
+        self,
+        current: dict[str, Any] | None = None,
+        retention: dict[str, int] | None = None,
+        parent: Any = None,
+    ) -> None:
+        current = dict(current or {})
+        retention = dict(retention or {})
+        for name, value in PRESETS["balanced"]["retention"].items():
+            retention.setdefault(name, value)
+        self.retention = retention
+        self.result: dict[str, Any] | None = None
+        self.messages: list[str] = []
+        self.warnings: list[str] = []
+        self._running = False
+        self._build(current, parent)
+
+    # ---- construction --------------------------------------------------
+
+    def _build(self, current: dict[str, Any], parent: Any) -> None:
+        from PyQt6.QtWidgets import (
+            QFormLayout,
+            QLabel,
+            QLineEdit,
+            QPushButton,
+            QSpinBox,
+            QTextEdit,
+            QVBoxLayout,
+            QWizard,
+            QWizardPage,
+        )
+
+        self.wizard = QWizard(parent)
+        self.wizard.setWindowTitle("Remote Setup Wizard")
+        self.wizard.resize(640, 480)
+
+        host = str(current.get("host") or "")
+        port = int(current.get("port") or 22)
+        user = str(current.get("user") or DEFAULT_SSH_USER)
+        path = str(current.get("path") or DEFAULT_DEST_PATH)
+        key = str(current.get("key") or DEFAULT_SSH_KEY)
+
+        # Page 1: where the backups go.
+        page_dest = QWizardPage()
+        page_dest.setTitle("Backup Destination")
+        page_dest.setSubTitle(
+            "Where snapshots are stored on the remote host. The dedicated backup "
+            "account is created on the destination during this wizard."
+        )
+        dest_layout = QVBoxLayout(page_dest)
+        dest_form = QFormLayout()
+        self.edit_host = QLineEdit(host)
+        self.edit_host.setPlaceholderText("backup.example.net")
+        self.spin_port = QSpinBox()
+        self.spin_port.setRange(1, 65535)
+        self.spin_port.setValue(port)
+        self.edit_user = QLineEdit(user)
+        self.edit_path = QLineEdit(path)
+        self.edit_path.setPlaceholderText(DEFAULT_DEST_PATH)
+        dest_form.addRow("Remote Host:", self.edit_host)
+        dest_form.addRow("SSH Port:", self.spin_port)
+        dest_form.addRow("Backup User:", self.edit_user)
+        dest_form.addRow("Destination Path:", self.edit_path)
+        dest_layout.addLayout(dest_form)
+        dest_layout.addStretch()
+
+        # Page 2: how the receiver gets installed.
+        page_access = QWizardPage()
+        page_access.setTitle("Administrator Access")
+        page_access.setSubTitle(
+            "One administrator SSH session installs the canonical receiver, "
+            "creates the backup account and validates sudoers. Normal backups "
+            "never use this account."
+        )
+        access_layout = QVBoxLayout(page_access)
+        access_form = QFormLayout()
+        self.edit_admin = QLineEdit()
+        self.edit_admin.setPlaceholderText(guess_admin_target(host))
+        admin_key_guess = str(guess_private_key())
+        self.edit_admin_key = QLineEdit(admin_key_guess)
+        self.edit_admin_key.setPlaceholderText(admin_key_guess)
+        self.edit_key = QLineEdit(key)
+        access_form.addRow("Administrator SSH target:", self.edit_admin)
+        access_form.addRow("Administrator SSH key:", self.edit_admin_key)
+        access_form.addRow("Runtime SSH key:", self.edit_key)
+        access_layout.addLayout(access_form)
+        hint = QLabel(
+            "The administrator key is your personal private key, e.g. "
+            f"{admin_key_guess}. The runtime key is generated for the backup "
+            "account if it does not exist yet."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 8pt; color: gray;")
+        access_layout.addWidget(hint)
+        access_layout.addStretch()
+
+        # Page 3: perform the setup.
+        page_run = QWizardPage()
+        page_run.setTitle("Install Remote Receiver")
+        page_run.setSubTitle(
+            "Review the summary, then run the remote setup. The working values "
+            "are written back into the configuration afterwards."
+        )
+        run_layout = QVBoxLayout(page_run)
+        self.lbl_summary = QLabel()
+        self.lbl_summary.setWordWrap(True)
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setPlaceholderText("Remote setup output appears here …")
+        self.btn_run = QPushButton("Run Remote Setup")
+        self.btn_run.clicked.connect(self._on_run)
+        run_layout.addWidget(self.lbl_summary)
+        run_layout.addWidget(self.btn_run)
+        run_layout.addWidget(self.log)
+
+        self.wizard.addPage(page_dest)
+        self.wizard.addPage(page_access)
+        self.wizard.addPage(page_run)
+        self.wizard.setOption(QWizard.WizardOption.NoBackButtonOnLastPage)
+
+        self.btn_finish = self.wizard.button(QWizard.WizardButton.FinishButton)
+        self.btn_back = self.wizard.button(QWizard.WizardButton.BackButton)
+        self.btn_finish.setEnabled(False)
+        self.wizard.currentIdChanged.connect(lambda _id: self._update_summary())
+
+    # ---- helpers -------------------------------------------------------
+
+    def _update_summary(self) -> None:
+        values = self._collect()
+        self.lbl_summary.setText(
+            f"<b>Host:</b> {values['host']} (port {values['port']})<br>"
+            f"<b>Backup user:</b> {values['user']}<br>"
+            f"<b>Destination path:</b> {values['path']}<br>"
+            f"<b>Administrator:</b> {values['admin'] or '—'}<br>"
+            f"<b>Runtime SSH key:</b> {values['key']}"
+        )
+
+    def _collect(self) -> dict[str, str]:
+        return {
+            "host": self.edit_host.text().strip(),
+            "port": str(self.spin_port.value()),
+            "user": self.edit_user.text().strip(),
+            "path": self.edit_path.text().strip(),
+            "admin": self.edit_admin.text().strip(),
+            "admin_key": self.edit_admin_key.text().strip(),
+            "key": self.edit_key.text().strip(),
+        }
+
+    def _validate(self, values: dict[str, str]) -> str | None:
+        if not values["host"]:
+            return "The remote host is required."
+        if not values["path"] or not values["path"].startswith("/"):
+            return "The destination path must be absolute."
+        if not values["user"]:
+            return "The backup user is required."
+        if not values["admin"]:
+            return (
+                "An administrator SSH target (user@host) is required to install "
+                "the remote receiver."
+            )
+        if "@" not in values["admin"]:
+            return "The administrator SSH target must look like user@host."
+        if not values["key"]:
+            return "The runtime SSH key location is required."
+        return None
+
+    def _append_log(self, line: str) -> None:
+        self.log.append(line)
+
+    def _set_nav_enabled(self, enabled: bool) -> None:
+        self.btn_back.setEnabled(enabled)
+        self.btn_finish.setEnabled(enabled and self.result is not None)
+
+    # ---- actions -------------------------------------------------------
+
+    def _on_run(self) -> None:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+
+        if self._running:
+            return
+        values = self._collect()
+        problem = self._validate(values)
+        if problem:
+            QMessageBox.warning(self.wizard, "Remote Setup", problem)
+            return
+
+        self._running = True
+        self.btn_run.setEnabled(False)
+        self._set_nav_enabled(False)
+        self._append_log("Starting remote setup …")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            from ..config import Destination
+
+            key_path = generate_runtime_key(Path(values["key"]))
+            self._append_log(f"Runtime SSH key ready: {key_path}")
+            destination = Destination(
+                type="ssh",
+                path=Path(values["path"]),
+                host=values["host"],
+                port=int(values["port"]),
+                user=values["user"],
+                key=key_path,
+                known_hosts=DEFAULT_SSH_KNOWN_HOSTS,
+            )
+            result = run_remote_setup(
+                admin=values["admin"],
+                admin_key=Path(values["admin_key"]) if values["admin_key"] else None,
+                destination=destination,
+                public_key=Path(f"{key_path}.pub"),
+                retention=self.retention,
+                write_file=self._write_file_privileged,
+                echo=self._append_log,
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced in the log and dialog
+            QApplication.restoreOverrideCursor()
+            self._running = False
+            self.btn_run.setEnabled(True)
+            self._set_nav_enabled(True)
+            self._append_log(f"Remote setup failed: {exc}")
+            QMessageBox.warning(self.wizard, "Remote Setup Failed", str(exc))
+            return
+
+        QApplication.restoreOverrideCursor()
+        self._running = False
+        self.result = dict(result.destination)
+        self.messages = list(result.messages)
+        self.warnings = list(result.warnings)
+        for line in result.messages:
+            self._append_log(line)
+        for line in result.warnings:
+            self._append_log(f"Warning: {line}")
+        self._append_log("Remote setup finished. Click Finish to update the configuration.")
+        self._set_nav_enabled(True)
+
+    @staticmethod
+    def _write_file_privileged(path_str: str, content: str) -> None:
+        from .auth_helper import write_file_privileged
+
+        write_file_privileged(path_str, content)
+
+    def exec(self) -> bool:
+        """Run the wizard modally; True when the remote setup succeeded."""
+        from PyQt6.QtWidgets import QDialog
+
+        accepted = self.wizard.exec() == QDialog.DialogCode.Accepted
+        return accepted and self.result is not None
+
+    def show(self) -> None:
+        self.wizard.show()
+
+    def raise_(self) -> None:
+        self.wizard.raise_()
+        self.wizard.activateWindow()

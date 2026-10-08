@@ -77,7 +77,8 @@ def encode_message(kind: str, *fields: str) -> str:
 
 def encode_text(value: str) -> str:
     """Represent diagnostic text as one safe protocol token."""
-    return base64.urlsafe_b64encode(value.encode("utf-8", "replace")).decode("ascii").rstrip("=") or "-"
+    encoded = base64.urlsafe_b64encode(value.encode("utf-8", "replace")).decode("ascii")
+    return encoded.rstrip("=") or "-"
 
 
 def decode_text(value: str) -> str:
@@ -173,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             separator = raw.index("--")
         except ValueError:
-            raise SystemExit("request requires -- followed by ssh argv")
+            raise SystemExit("request requires -- followed by ssh argv") from None
         if len(raw) < 3:
             raise SystemExit("request requires a header")
         return _request_main(raw[1], raw[separator + 1 :])

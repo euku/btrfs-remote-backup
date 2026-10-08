@@ -57,6 +57,64 @@ PRESETS = {
     },
 }
 
+#: Standard private-key names searched under ``~/.ssh`` (newest first).
+SSH_KEY_NAMES = ("id_ed25519", "id_ecdsa", "id_rsa", "id_dsa")
+
+#: Where a remote SSH destination is stored by default.
+DEFAULT_DEST_PATH = "/mnt/backup-disk/btrfs-remote-backup"
+
+
+def ssh_identity_dirs() -> list[Path]:
+    """``.ssh`` directories that may hold the current user's private keys.
+
+    Under ``sudo`` the interactive user is ``SUDO_USER``; their ``~/.ssh`` is
+    searched as well so setup can guess the key people actually use.
+    """
+    dirs = [Path.home() / ".ssh"]
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user:
+        try:
+            import pwd
+
+            sudo_home = Path(pwd.getpwnam(sudo_user).pw_dir)
+        except (ImportError, KeyError):  # pragma: no cover - non-POSIX or unknown user
+            sudo_home = Path("/home") / sudo_user
+        candidate = sudo_home / ".ssh"
+        if candidate not in dirs:
+            dirs.append(candidate)
+    return dirs
+
+
+def guess_private_key() -> Path:
+    """Guess the current user's private SSH key under ``~/.ssh/id_*``.
+
+    The first existing standard identity wins so setup prompts can show a
+    value taken from the system; without one the conventional
+    ``~/.ssh/id_ed25519`` path is suggested.
+    """
+    for directory in ssh_identity_dirs():
+        for name in SSH_KEY_NAMES:
+            candidate = directory / name
+            if candidate.is_file():
+                return candidate
+    return Path.home() / ".ssh" / "id_ed25519"
+
+
+def guess_admin_user() -> str:
+    """Account name suggested for the administrator SSH target."""
+    try:
+        import getpass
+
+        user = os.environ.get("SUDO_USER") or getpass.getuser()
+    except (ImportError, OSError, KeyError):  # pragma: no cover - exotic environments
+        user = os.environ.get("SUDO_USER") or ""
+    return user or "admin"
+
+
+def guess_admin_target(host: str = "") -> str:
+    """Suggested ``user@host`` administrator target for remote provisioning."""
+    return f"{guess_admin_user()}@{host}" if host else f"{guess_admin_user()}@<host>"
+
 
 def _example_config_candidates() -> tuple[Path, ...]:
     """Locations used by source checkouts and installed packages."""

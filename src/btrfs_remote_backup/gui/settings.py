@@ -78,6 +78,56 @@ COMPRESSION_CHOICES = (
 )
 
 
+def list_wifi_ssids(
+    run: Any | None = None, sleep: Any | None = None, attempts: int = 6
+) -> list[str]:
+    """List Wi-Fi SSIDs through NetworkManager (``nmcli``).
+
+    ``nmcli dev wifi`` with its default ``--rescan auto`` can block on an
+    initial scan long enough to time out, and a cold cache returns nothing at
+    all -- which is why a first click used to show an empty list.  The cached
+    list is therefore read first with ``--rescan no``; only when it is empty
+    is a scan triggered and the cached list polled until results appear.
+    Never raises; a failed scan yields an empty list.
+    """
+    import subprocess
+    import time
+
+    run = run or subprocess.run
+    sleep = sleep or time.sleep
+
+    def cached() -> list[str]:
+        res = run(
+            ["nmcli", "-t", "-f", "SSID", "dev", "wifi", "list", "--rescan", "no"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode != 0:
+            return []
+        return [s.strip() for s in res.stdout.splitlines() if s.strip()]
+
+    try:
+        ssids = cached()
+        if ssids:
+            return list(dict.fromkeys(ssids))
+        # Cold cache: kick off a scan, then poll the cached list for results.
+        run(
+            ["nmcli", "device", "wifi", "rescan"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        for _ in range(max(attempts, 1)):
+            sleep(1.5)
+            ssids = cached()
+            if ssids:
+                return list(dict.fromkeys(ssids))
+    except Exception as exc:  # noqa: BLE001 - the dialog degrades to "any"/"offline"
+        log.debug("could not list SSIDs via nmcli: %s", exc)
+    return []
+
+
 def schedule_index(mode: str) -> int:
     for index, (_label, value) in enumerate(SCHEDULE_CHOICES):
         if value == mode:
@@ -211,11 +261,24 @@ class SettingsWindow:  # pragma: no cover - requires a display
         dest_form.addRow("", self.lbl_bandwidth_hint)
         dest_form.addRow(self.lbl_compression, self.combo_compression)
 
-        self.btn_test_conn = QPushButton("Check Connection & Remote Setup")
+        self.btn_test_conn = QPushButton("Check Connection")
         self.btn_test_conn.clicked.connect(self._on_test_connection)
 
+        self.btn_remote_setup = QPushButton("Run Remote Setup Wizard…")
+        self.btn_remote_setup.setToolTip(
+            "Guided remote setup: install the receiver on the destination with "
+            "an administrator SSH account, then update this configuration with "
+            "the values that worked (same flow as 'btrfs-remote-backup setup')."
+        )
+        self.btn_remote_setup.clicked.connect(self._on_remote_setup)
+
+        dest_btn_layout = QHBoxLayout()
+        dest_btn_layout.addWidget(self.btn_remote_setup)
+        dest_btn_layout.addWidget(self.btn_test_conn)
+        dest_btn_layout.addStretch()
+
         dest_layout.addLayout(dest_form)
-        dest_layout.addWidget(self.btn_test_conn)
+        dest_layout.addLayout(dest_btn_layout)
         dest_layout.addStretch()
 
         # ---- Tab 3: Schedule & Behaviour ----
@@ -532,26 +595,22 @@ class SettingsWindow:  # pragma: no cover - requires a display
             self.edit_lock_path.setText(file_path)
 
     def _on_select_network(self) -> None:
-        from PyQt6.QtWidgets import QInputDialog
+        asyncio.get_event_loop().create_task(self._select_network_async())
+
+    async def _select_network_async(self) -> None:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication, QInputDialog
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ssids = await asyncio.to_thread(list_wifi_ssids)
+        finally:
+            QApplication.restoreOverrideCursor()
 
         items = ["any", "offline"]
-        # Attempt to scan or list available SSIDs using nmcli / iwgetid
-        try:
-            import subprocess
-
-            res = subprocess.run(
-                ["nmcli", "-t", "-f", "SSID", "dev", "wifi"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            if res.returncode == 0:
-                ssids = [s.strip() for s in res.stdout.splitlines() if s.strip()]
-                for ssid in ssids:
-                    if ssid not in items:
-                        items.append(ssid)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("could not scan SSIDs via nmcli: %s", exc)
+        for ssid in ssids:
+            if ssid not in items:
+                items.append(ssid)
 
         item, ok = QInputDialog.getItem(
             self.widget,
@@ -827,38 +886,99 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def _on_save(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
-        from ..core.setup import render_config_toml
-        from .auth_helper import write_file_privileged
-
-        config_dict = self.build_config_dict()
         try:
-            parse_config(config_dict)
-            toml_str = render_config_toml(config_dict)
-            write_file_privileged(str(self.config_path), toml_str)
-
-            if self.client and self.client.connected:
-                mode = config_dict["schedule"]["mode"]
-                custom = config_dict["schedule"].get("custom") or ""
-                asyncio.get_event_loop().create_task(
-                    self.client._require().call_set_schedule(mode, custom)
-                )
-                asyncio.get_event_loop().create_task(
-                    self.client.set_retention(
-                        config_dict["retention"]["keep_all_hours"],
-                        config_dict["retention"]["keep_hourly"],
-                        config_dict["retention"]["keep_daily"],
-                        config_dict["retention"]["keep_weekly"],
-                        config_dict["retention"]["keep_monthly"],
-                        config_dict["retention"]["keep_yearly"],
-                        config_dict["local_retention"]["keep_snapshots"],
-                    )
-                )
-            QMessageBox.information(
-                self.widget,
-                "Settings Saved",
-                f"Configuration successfully saved to {self.config_path}.",
-            )
+            self._save_settings()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
                 self.widget, "Invalid Configuration", f"Cannot save configuration:\n{exc}"
             )
+            return
+        QMessageBox.information(
+            self.widget,
+            "Settings Saved",
+            f"Configuration successfully saved to {self.config_path}.",
+        )
+
+    def _save_settings(self) -> None:
+        from ..core.setup import render_config_toml
+        from .auth_helper import write_file_privileged
+
+        config_dict = self.build_config_dict()
+        parse_config(config_dict)
+        toml_str = render_config_toml(config_dict)
+        write_file_privileged(str(self.config_path), toml_str)
+
+        if self.client and self.client.connected:
+            mode = config_dict["schedule"]["mode"]
+            custom = config_dict["schedule"].get("custom") or ""
+            asyncio.get_event_loop().create_task(
+                self.client._require().call_set_schedule(mode, custom)
+            )
+            asyncio.get_event_loop().create_task(
+                self.client.set_retention(
+                    config_dict["retention"]["keep_all_hours"],
+                    config_dict["retention"]["keep_hourly"],
+                    config_dict["retention"]["keep_daily"],
+                    config_dict["retention"]["keep_weekly"],
+                    config_dict["retention"]["keep_monthly"],
+                    config_dict["retention"]["keep_yearly"],
+                    config_dict["local_retention"]["keep_snapshots"],
+                )
+            )
+
+    def _on_remote_setup(self) -> None:
+        """Run the guided remote setup and adopt the values that worked."""
+        from PyQt6.QtWidgets import QMessageBox
+
+        from .remote_setup import RemoteSetupWizard
+
+        current = {
+            "host": self.edit_dest_host.text().strip(),
+            "port": self.spin_dest_port.value(),
+            "user": self.edit_dest_user.text().strip(),
+            "path": self.edit_dest_path.text().strip(),
+            "key": self.edit_dest_key.text().strip(),
+        }
+        retention = {
+            "keep_all_hours": self.spin_keep_all_hours.value(),
+            "keep_hourly": self.spin_keep_hourly.value(),
+            "keep_daily": self.spin_keep_daily.value(),
+            "keep_weekly": self.spin_keep_weekly.value(),
+            "keep_monthly": self.spin_keep_monthly.value(),
+            "keep_yearly": self.spin_keep_yearly.value(),
+        }
+        wizard = RemoteSetupWizard(
+            current=current, retention=retention, parent=self.widget
+        )
+        if not wizard.exec() or not wizard.result:
+            return
+
+        self._apply_remote_setup_values(wizard.result)
+        detail = "\n".join(f"• {line}" for line in wizard.messages)
+        if wizard.warnings:
+            detail += "\n" + "\n".join(f"• Warning: {line}" for line in wizard.warnings)
+        try:
+            self._save_settings()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(
+                self.widget,
+                "Remote Setup Finished",
+                "The remote setup succeeded and the values below were filled "
+                f"in, but saving the configuration failed:\n{exc}\n\n{detail}",
+            )
+            return
+        QMessageBox.information(
+            self.widget,
+            "Remote Setup Complete",
+            "The remote setup succeeded and the configuration was updated "
+            f"with the values that worked:\n\n{detail}",
+        )
+
+    def _apply_remote_setup_values(self, values: dict[str, Any]) -> None:
+        """Copy working setup values into the Destination tab fields."""
+        self.combo_dest_type.setCurrentText("ssh")
+        self.edit_dest_host.setText(str(values.get("host") or ""))
+        self.spin_dest_port.setValue(int(values.get("port") or 22))
+        self.edit_dest_user.setText(str(values.get("user") or ""))
+        self.edit_dest_path.setText(str(values.get("path") or ""))
+        self.edit_dest_key.setText(str(values.get("key") or ""))

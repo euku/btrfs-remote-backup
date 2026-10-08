@@ -164,6 +164,14 @@ sudo btrfs-remote-backup setup \
   --retention-preset balanced
 ```
 
+Run interactively, `btrfs-remote-backup setup` asks for exactly these
+parameters and shows values guessed from the system (the SSH port, the backup
+account name, and the private key of the current user under `~/.ssh/`, for
+example `~/.ssh/id_ed25519`). The same guided flow is available from the GUI:
+open **Settings → Destination → Run Remote Setup Wizard…**, which provisions
+the receiver and then updates the current configuration with the host, port,
+destination path and backup-user values that worked for the setup.
+
 The installer creates the dedicated `btrfs-backup` account, a root-owned
 `/etc/btrfs-remote-backup/receiver.conf`, the retention file, the exact sudoers
 rule, a forced SSH key, and the destination prune timer. Normal backup sessions

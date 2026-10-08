@@ -98,7 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p = sub.add_parser("setup", help="run the onboarding setup wizard")
     setup_p.add_argument("--gui", action="store_true", help="launch the Qt GUI wizard")
     setup_p.add_argument("--source", action="append", help="source subvolume path (repeatable)")
-    setup_p.add_argument("--name", action="append", help="source name matching --source (repeatable)")
+    setup_p.add_argument(
+        "--name", action="append", help="source name matching --source (repeatable)"
+    )
     setup_p.add_argument(
         "--type",
         choices=("ssh", "local"),
@@ -106,6 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="destination type; prompted when omitted in an interactive setup",
     )
     setup_p.add_argument("--admin", help="administrator SSH target used to provision a remote")
+    setup_p.add_argument(
+        "--admin-key",
+        type=Path,
+        default=None,
+        help="SSH key for the administrator connection (default: guessed from ~/.ssh)",
+    )
     setup_p.add_argument("--host", help="backup host (defaults from --admin)")
     setup_p.add_argument("--port", type=int, default=None)
     setup_p.add_argument("--user", default=None)
@@ -301,6 +309,8 @@ def _retention_overridden(args: argparse.Namespace) -> bool:
 def _complete_setup_inputs(args: argparse.Namespace) -> None:
     """Prompt only for values the existing configuration does not already have."""
 
+    from ..core.setup import DEFAULT_DEST_PATH, guess_admin_target, guess_private_key
+
     interactive = sys.stdin.isatty()
     if args.type is None:
         if args.admin or args.host:
@@ -316,6 +326,21 @@ def _complete_setup_inputs(args: argparse.Namespace) -> None:
     if args.type == "ssh":
         if not args.host and args.admin:
             args.host = str(args.admin).rsplit("@", 1)[-1]
+        if not args.host:
+            if interactive:
+                args.host = _setup_prompt("Backup host")
+            if not args.host:
+                raise ConfigError("--host or --admin is required for an SSH destination")
+        if args.admin is None and interactive:
+            guess = guess_admin_target(str(args.host))
+            args.admin = _setup_prompt(
+                "Administrator SSH target used to install the remote receiver "
+                f"(e.g. {guess}; leave empty to skip remote provisioning)"
+            ) or None
+        if args.admin and args.admin_key is None and interactive:
+            args.admin_key = Path(
+                _setup_prompt("Administrator SSH key", str(guess_private_key()))
+            )
         if args.port is None:
             args.port = int(_setup_prompt("SSH port", "22")) if interactive else 22
         if not args.user:
@@ -325,15 +350,10 @@ def _complete_setup_inputs(args: argparse.Namespace) -> None:
                 else DEFAULT_SSH_USER
             )
         if not args.path:
-            default_path = "/mnt/backup-disk/btrfs-remote-backup"
+            default_path = DEFAULT_DEST_PATH
             args.path = (
                 _setup_prompt("Destination path", default_path) if interactive else default_path
             )
-        if not args.host:
-            if interactive:
-                args.host = _setup_prompt("Backup host")
-            if not args.host:
-                raise ConfigError("--host or --admin is required for an SSH destination")
         if args.key is None:
             args.key = DEFAULT_SSH_KEY
     else:
@@ -510,7 +530,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             return 1
 
     from ..config import DEFAULT_SSH_KNOWN_HOSTS
-    from ..core.remote_provision import provision_remote
+    from ..core.remote_provision import run_remote_setup
     from ..core.setup import detect_subvolumes, generate_ssh_key, save_config_toml
 
     seed = _read_setup_seed(config_path)
@@ -584,13 +604,22 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if args.admin:
         if public_key_path is None:
             raise ConfigError("--admin requires an SSH destination and a generated runtime key")
-        provision_remote(
+        admin_key = Path(args.admin_key).expanduser() if args.admin_key else None
+        result = run_remote_setup(
             admin=args.admin,
+            admin_key=admin_key,
             destination=candidate.destination,
             public_key=public_key_path,
             retention=retention,
         )
-        print("Remote receiver installed and retention policy persisted")
+        for message in result.messages:
+            print(message)
+        for warning in result.warnings:
+            print(f"Warning: {warning}")
+        # The values that worked for provisioning become the configuration.
+        destination.update(
+            {key: value for key, value in result.destination.items() if value is not None}
+        )
     elif args.type == "ssh":
         print(
             "Remote receiver was not provisioned. "

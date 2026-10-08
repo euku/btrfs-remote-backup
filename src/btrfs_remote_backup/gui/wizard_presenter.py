@@ -83,7 +83,11 @@ class WizardPresenter:
                 if not self.state.ssh_key_path:
                     return False, "SSH key path is required."
                 if not self.state.admin_target:
-                    return False, "An administrator SSH target (user@host) is required to install the receiver."
+                    return (
+                        False,
+                        "An administrator SSH target (user@host) is required "
+                        "to install the receiver.",
+                    )
             return True, ""
         if step == 4:  # Schedule & Retention
             if self.state.selected_preset not in PRESETS and self.state.selected_preset != "custom":
