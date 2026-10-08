@@ -177,6 +177,15 @@ setup is missing or broken (an invalid destination configuration, a failing
 destination connection, or a missing configuration file), the status window
 launches this wizard automatically.
 
+Before anything is uploaded, simple preflight checks run over the
+administrator connection: the SSH connection itself, root access (the
+installer runs with root on the destination -- the administrator account
+needs passwordless sudo, or use `root` as the administrator user),
+`btrfs-progs`/`realpath` on the destination, and that the destination path's
+parent directory exists on a Btrfs filesystem. A failure leads with the
+highlighted root cause (e.g. `ROOT CAUSE: eugo@host: Permission denied
+(publickey).`) plus hints, both in the wizard and on the command line.
+
 The installer creates the dedicated `btrfs-backup` account, a root-owned
 `/etc/btrfs-remote-backup/receiver.conf`, the retention file, the exact sudoers
 rule, a forced SSH key, and the destination prune timer. Normal backup sessions

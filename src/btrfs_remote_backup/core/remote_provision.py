@@ -12,6 +12,7 @@ import hashlib
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,65 @@ from pathlib import Path
 
 from ..config import Destination
 from ..errors import BtrfsRemoteBackupError, ConfigError
+
+#: Phrases that make a diagnostic line the likely root cause of a failure.
+_CAUSE_MARKERS = (
+    "error",
+    "denied",
+    "fail",
+    "cannot",
+    "could not",
+    "not found",
+    "no such",
+    "not allowed",
+    "required",
+    "invalid",
+    "refused",
+    "timed out",
+)
+
+
+def _root_cause(*texts: str) -> str:
+    """The one line of remote output that explains a failure."""
+    lines = [
+        line.strip()
+        for text in texts
+        for line in (text or "").splitlines()
+        if line.strip()
+    ]
+    for line in lines:
+        lowered = line.lower()
+        if any(marker in lowered for marker in _CAUSE_MARKERS):
+            return line
+    return lines[0] if lines else "no output"
+
+
+def _remote_error(
+    summary: str,
+    argv: list[str],
+    result: subprocess.CompletedProcess[str],
+    hints: tuple[str, ...] = (),
+) -> BtrfsRemoteBackupError:
+    """Build a failure message that leads with the highlighted root cause."""
+    stdout = result.stdout or ""
+    stderr = result.stderr or ""
+    lines = [
+        f"ROOT CAUSE: {_root_cause(stderr, stdout)}",
+        f"{summary} (exit {result.returncode}): {shlex.join(argv)}",
+    ]
+    output = "\n".join(part for part in (stderr.strip(), stdout.strip()) if part)
+    if output:
+        lines.append("output:")
+        lines.extend(f"  {line}" for line in output.splitlines())
+    if hints:
+        lines.append("hints:")
+        lines.extend(f"  - {hint}" for hint in hints)
+    return BtrfsRemoteBackupError("\n".join(lines))
+
+
+def _check_script(check: str, error: str) -> str:
+    """One remote probe that prints ``error: ...`` itself when it fails."""
+    return f"{check} || {{ echo {shlex.quote('error: ' + error)} >&2; exit 1; }}"
 
 
 def _asset(name: str) -> Path:
@@ -55,8 +115,12 @@ def provision_remote(
     words and generated paths.  Backup operations subsequently use the forced
     receiver key and never call this function.
 
-    With ``echo`` the remote installer output is captured and forwarded line
-    by line (used by the GUI); without it the session streams to the terminal.
+    With ``echo`` the remote installer output is forwarded line by line (used
+    by the GUI); without it it is printed to the terminal.  Simple remote
+    preflight checks (connection, root access, tools, destination path) run
+    first and failures lead with the highlighted root cause.  Backup
+    operations subsequently use the forced receiver key and never call this
+    function.
     """
 
     if destination.type != "ssh":
@@ -80,6 +144,13 @@ def provision_remote(
     receiver_script = receiver_script or _asset("btrfs-remote-backup-helper")
     if not setup_script.is_file() or not receiver_script.is_file():
         raise ConfigError("remote setup assets are missing")
+    if ssh_key is not None and not ssh_key.is_file():
+        raise ConfigError(f"administrator key file does not exist: {ssh_key}")
+    if ssh_key is not None and stat.S_IMODE(ssh_key.stat().st_mode) & 0o077:
+        raise ConfigError(
+            f"administrator key file {ssh_key} is readable by group/others; "
+            f"ssh refuses such keys -- run: chmod 600 {ssh_key}"
+        )
 
     ssh = ["ssh", "-T", "-p", str(destination.port), "-o", "BatchMode=yes"]
     scp = ["scp", "-P", str(destination.port)]
@@ -88,29 +159,135 @@ def provision_remote(
         scp += ["-i", str(ssh_key), "-o", "IdentitiesOnly=yes"]
     ssh += [admin]
 
-    def run(argv: list[str], *, check: bool = True) -> None:
+    def announce(message: str) -> None:
+        if echo is not None:
+            echo(message)
+        else:
+            print(message)
+
+    def run(
+        argv: list[str], *, check: bool = True, forward: bool = True
+    ) -> subprocess.CompletedProcess[str]:
         # Output is always captured so a failure can quote the tool's own
         # diagnostics (e.g. "ssh: Could not resolve hostname ...") instead of
         # a bare exit status, then forwarded line by line.
         result = subprocess.run(argv, check=False, text=True, capture_output=True)
         out_lines = (result.stdout or "").splitlines()
         err_lines = (result.stderr or "").splitlines()
-        if echo is not None:
-            for line in out_lines:
-                echo(line)
-            for line in err_lines:
-                echo(line)
-        else:
-            for line in out_lines:
-                print(line)
-            for line in err_lines:
-                print(line, file=sys.stderr)
+        if forward:
+            if echo is not None:
+                for line in out_lines:
+                    echo(line)
+                for line in err_lines:
+                    echo(line)
+            else:
+                for line in out_lines:
+                    print(line)
+                for line in err_lines:
+                    print(line, file=sys.stderr)
         if check and result.returncode != 0:
-            detail = "\n".join(err_lines + out_lines).strip()
-            raise BtrfsRemoteBackupError(
-                f"remote setup command failed (exit {result.returncode}): "
-                f"{shlex.join(argv)}\n{detail}"
+            raise _remote_error("remote setup command failed", argv, result)
+        return result
+
+    def preflight(
+        argv: list[str],
+        ok_message: str,
+        summary: str,
+        hints: tuple[str, ...] = (),
+    ) -> subprocess.CompletedProcess[str]:
+        """Run one simple remote check and fail early with the root cause."""
+        result = run(argv, check=False, forward=False)
+        if result.returncode != 0:
+            raise _remote_error(
+                f"remote setup preflight failed: {summary}", argv, result, hints
             )
+        announce(f"Preflight: {ok_message}")
+        return result
+
+    connection_hints = (
+        "check that the administrator key is the correct private key for "
+        f"{admin}"
+        + (f" (tried {ssh_key})" if ssh_key else ""),
+        "if the key is protected by a passphrase, load it with ssh-add "
+        "before the setup",
+        "verify the public key is listed in ~/.ssh/authorized_keys on the "
+        "destination",
+    )
+    preflight(
+        ssh + ["true"],
+        f"administrator SSH connection OK ({admin})",
+        f"cannot connect to {admin}",
+        hints=connection_hints,
+    )
+    uid = (
+        preflight(
+            ssh + ["id -u"],
+            "checked the remote account",
+            "cannot query the remote account",
+        ).stdout
+        or ""
+    ).strip()
+    remote_root = uid == "0"
+    if not remote_root:
+        preflight(
+            ssh + ["sudo -n true"],
+            "root access via passwordless sudo OK",
+            "cannot run commands as root on the destination",
+            hints=(
+                "allow passwordless sudo for the administrator account "
+                "(e.g. a NOPASSWD rule in /etc/sudoers.d on the destination), "
+                "or use the root account as the administrator",
+            ),
+        )
+    preflight(
+        ssh + [
+            _check_script(
+                "command -v btrfs >/dev/null 2>&1",
+                "btrfs-progs is required on the destination",
+            )
+        ],
+        "btrfs-progs is available on the destination",
+        "btrfs-progs is required on the destination",
+    )
+    preflight(
+        ssh + [
+            _check_script(
+                "command -v realpath >/dev/null 2>&1",
+                "realpath is required on the destination",
+            )
+        ],
+        "realpath is available on the destination",
+        "realpath is required on the destination",
+    )
+    parent = destination.path.parent
+    quoted_parent = shlex.quote(str(parent))
+    preflight(
+        ssh + [
+            _check_script(
+                f"test -d {quoted_parent}",
+                f"remote destination parent does not exist: {parent}",
+            )
+        ],
+        f"remote destination parent exists: {parent}",
+        f"remote destination parent does not exist: {parent}",
+        hints=(
+            f"create or mount the backup disk at {parent} on the destination first",
+        ),
+    )
+    preflight(
+        ssh + [
+            _check_script(
+                f"btrfs filesystem usage -- {quoted_parent} >/dev/null 2>&1",
+                f"the destination path is not on a usable Btrfs filesystem: {parent}",
+            )
+        ],
+        f"remote destination is on Btrfs: {parent}",
+        f"the destination path is not on a usable Btrfs filesystem: {parent}",
+        hints=(
+            f"mount a Btrfs filesystem at {parent} -- btrfs-remote-backup "
+            "stores snapshots as Btrfs subvolumes",
+        ),
+    )
 
     with tempfile.TemporaryDirectory(prefix="brb-setup-") as local_tmp:
         local_pub = Path(local_tmp) / "receiver.pub"
@@ -135,6 +312,9 @@ def provision_remote(
         ]
         for key in required:
             setup_args.extend([f"--{key.replace('_', '-')}", str(retention[key])])
+        if not remote_root:
+            # The installer must run as root on the destination.
+            setup_args = ["sudo", "-n"] + setup_args
         try:
             run(ssh + [shlex.join(setup_args)])
         finally:

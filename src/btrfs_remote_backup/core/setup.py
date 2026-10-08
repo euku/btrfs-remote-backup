@@ -69,9 +69,9 @@ def ssh_identity_dirs() -> list[Path]:
     """``.ssh`` directories that may hold the current user's private keys.
 
     Under ``sudo`` the interactive user is ``SUDO_USER``; their ``~/.ssh`` is
-    searched as well so setup can guess the key people actually use.
+    searched FIRST so setup suggests the key people actually use.
     """
-    dirs = [Path.home() / ".ssh"]
+    dirs: list[Path] = []
     sudo_user = os.environ.get("SUDO_USER")
     if sudo_user:
         try:
@@ -83,6 +83,9 @@ def ssh_identity_dirs() -> list[Path]:
         candidate = sudo_home / ".ssh"
         if candidate not in dirs:
             dirs.append(candidate)
+    home_ssh = Path.home() / ".ssh"
+    if home_ssh not in dirs:
+        dirs.append(home_ssh)
     return dirs
 
 
@@ -98,7 +101,8 @@ def guess_private_key() -> Path:
             candidate = directory / name
             if candidate.is_file():
                 return candidate
-    return Path.home() / ".ssh" / "id_ed25519"
+    fallback_home = ssh_identity_dirs()[0].parent
+    return fallback_home / ".ssh" / "id_ed25519"
 
 
 def guess_admin_user() -> str:

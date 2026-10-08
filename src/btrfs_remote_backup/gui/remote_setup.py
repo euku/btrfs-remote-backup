@@ -479,8 +479,10 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             self._running = False
             self.btn_run.setEnabled(True)
             self._set_nav_enabled(True)
-            self._append_log(f"Remote setup failed: {exc}")
-            QMessageBox.warning(self.wizard, "Remote Setup Failed", str(exc))
+            self._append_failure(exc)
+            QMessageBox.warning(
+                self.wizard, "Remote Setup Failed", self._failure_html(exc)
+            )
             return
 
         QApplication.restoreOverrideCursor()
@@ -494,6 +496,34 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             self._append_log(f"Warning: {line}")
         self._append_log("Remote setup finished. Click Finish to update the configuration.")
         self._set_nav_enabled(True)
+
+    @staticmethod
+    def _failure_html(exc: BaseException) -> str:
+        """Render a failure with the ROOT CAUSE line highlighted."""
+        from html import escape
+
+        parts = []
+        for line in str(exc).splitlines():
+            if line.startswith("ROOT CAUSE:"):
+                parts.append(
+                    f'<span style="color:#b00020; font-weight:bold">{escape(line)}</span>'
+                )
+            else:
+                parts.append(escape(line))
+        return "<br>".join(parts)
+
+    def _append_failure(self, exc: BaseException) -> None:
+        """Log a failure with the ROOT CAUSE line highlighted in red/bold."""
+        from html import escape
+
+        for line in str(exc).splitlines():
+            if line.startswith("ROOT CAUSE:"):
+                self.log.append(
+                    f'<span style="color:#b00020; font-weight:bold">{escape(line)}</span>'
+                )
+            else:
+                self._append_log(escape(line))
+        self._append_log("Remote setup failed.")
 
     @staticmethod
     def _write_file_privileged(path_str: str, content: str) -> None:
