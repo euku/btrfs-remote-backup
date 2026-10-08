@@ -356,6 +356,66 @@ def test_destination_connection(
     return warnings, dest.test_command_line()
 
 
+def config_to_dict(config: Config) -> dict[str, object]:
+    """The Config as a plain mapping in :func:`render_config_toml`'s shape.
+
+    Lets callers rewrite one section (for example the destination after a
+    remote setup) without losing the rest of the configuration.
+    """
+    return {
+        "version": config.version,
+        "schedule": {
+            "mode": config.schedule.mode,
+            "custom": config.schedule.custom,
+            "on_ac_only": config.schedule.on_ac_only,
+            "require_network": config.schedule.require_network,
+            "skip_if_metered": config.schedule.skip_if_metered,
+        },
+        "sources": [
+            {
+                "subvolume": str(source.subvolume),
+                "name": source.name,
+                "enabled": source.enabled,
+                "exclude": list(source.exclude),
+            }
+            for source in config.sources
+        ],
+        "destination": {
+            "type": config.destination.type,
+            "path": str(config.destination.path),
+            "host": config.destination.host,
+            "port": config.destination.port,
+            "user": config.destination.user,
+            "key": str(config.destination.key) if config.destination.key else None,
+            "known_hosts": (
+                str(config.destination.known_hosts)
+                if config.destination.known_hosts
+                else None
+            ),
+            "bandwidth_limit_kbps": config.destination.bandwidth_limit_kbps,
+            "compression": config.destination.compression,
+        },
+        "retention": {
+            "keep_all_hours": config.retention.keep_all_hours,
+            "keep_hourly": config.retention.keep_hourly,
+            "keep_daily": config.retention.keep_daily,
+            "keep_weekly": config.retention.keep_weekly,
+            "keep_monthly": config.retention.keep_monthly,
+            "keep_yearly": config.retention.keep_yearly,
+        },
+        "local_retention": {"keep_snapshots": config.local_retention.keep_snapshots},
+        "behaviour": {
+            "allow_full_send": config.behaviour.allow_full_send,
+            "notify": config.behaviour.notify,
+        },
+        "paths": {
+            "snapshot_base": str(config.snapshot_base),
+            "state": str(config.state_path),
+            "lock": str(config.lock_path),
+        },
+    }
+
+
 def _toml_string(value: object) -> str:
     """Quote a TOML basic string without allowing data to alter the syntax."""
 

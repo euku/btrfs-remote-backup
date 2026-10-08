@@ -52,6 +52,18 @@ def test_setup_noninteractive_admin_arguments_get_canonical_defaults(monkeypatch
     assert args.retention_preset == "balanced"
 
 
+def test_setup_admin_user_name_composes_with_host(monkeypatch):
+    # A bare --admin user name is composed with the already-known host.
+    args = build_parser().parse_args(
+        ["setup", "--admin", "root", "--host", "backup.example"]
+    )
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    _apply_existing_setup_defaults(args, {})
+    _complete_setup_inputs(args)
+    assert args.host == "backup.example"
+    assert args.admin == "root@backup.example"
+
+
 ORIGINAL_EXAMPLE = """\
 version = 1
 [[source]]
@@ -222,9 +234,10 @@ def test_setup_interactive_asks_for_admin_with_guessed_key(monkeypatch, tmp_path
         "btrfs_remote_backup.core.setup.guess_private_key",
         lambda: tmp_path / "id_ed25519",
     )
-    # admin target, admin key (empty -> guessed default), port, user, path,
-    # retention preset -- all remaining answers accept their defaults.
-    answers = iter(["root@backup.example", "", "", "", "", ""])
+    # admin user name (bare -- the host is composed in), admin key (empty ->
+    # guessed default), port, user, path, retention preset -- all remaining
+    # answers accept their defaults.
+    answers = iter(["root", "", "", "", "", ""])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
 
     _apply_existing_setup_defaults(args, {})

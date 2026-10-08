@@ -386,3 +386,63 @@ def test_pin_host_key_warns_when_keyscan_finds_nothing(tmp_path, monkeypatch):
     )
     assert fingerprint is None
     assert any("no host key" in warning for warning in warnings)
+
+
+def test_config_to_dict_round_trips_through_render(tmp_path):
+    from btrfs_remote_backup.config import load_config
+    from btrfs_remote_backup.core.setup import config_to_dict, parse_config, render_config_toml
+
+    data = {
+        "version": 2,
+        "schedule": {
+            "mode": "custom",
+            "custom": "*-*-* 02:00:00",
+            "on_ac_only": False,
+            "require_network": "HomeNet",
+            "skip_if_metered": False,
+        },
+        "sources": [
+            {
+                "subvolume": str(tmp_path / "home"),
+                "name": "home",
+                "enabled": True,
+                "exclude": ["/home/cache"],
+            }
+        ],
+        "destination": {
+            "type": "ssh",
+            "path": "/mnt/backups",
+            "host": "backup.example.com",
+            "port": 2222,
+            "user": "backup",
+            "key": "/var/lib/key",
+            "known_hosts": "/var/lib/known_hosts",
+            "bandwidth_limit_kbps": 512,
+            "compression": "zstd",
+        },
+        "retention": {"remote": dict(RETENTION), "local": {"keep_snapshots": 4}},
+        "behaviour": {"allow_full_send": "always", "notify": "all"},
+        "paths": {
+            "snapshot_base": str(tmp_path / "snaps"),
+            "state": str(tmp_path / "state.db"),
+            "lock": str(tmp_path / "run.lock"),
+        },
+    }
+    config = parse_config(data)
+    rebuilt = config_to_dict(config)
+    assert rebuilt["schedule"]["mode"] == "custom"
+    assert rebuilt["schedule"]["require_network"] == "HomeNet"
+    assert rebuilt["sources"][0]["exclude"] == ["/home/cache"]
+    assert rebuilt["destination"]["host"] == "backup.example.com"
+    assert rebuilt["destination"]["port"] == 2222
+    assert rebuilt["destination"]["compression"] == "zstd"
+    assert rebuilt["retention"]["keep_daily"] == 14
+    assert rebuilt["local_retention"]["keep_snapshots"] == 4
+    assert rebuilt["behaviour"]["allow_full_send"] == "always"
+    assert rebuilt["paths"]["snapshot_base"] == str(tmp_path / "snaps")
+    # Rendering the rebuilt mapping and loading it back yields the same
+    # effective configuration -- nothing is lost on the way.
+    round_trip = tmp_path / "round-trip.toml"
+    round_trip.write_text(render_config_toml(rebuilt))
+    again = load_config(round_trip)
+    assert again == config

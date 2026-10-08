@@ -85,8 +85,8 @@ class WizardPresenter:
                 if not self.state.admin_target:
                     return (
                         False,
-                        "An administrator SSH target (user@host) is required "
-                        "to install the receiver.",
+                        "An administrator user name is required to install "
+                        "the receiver.",
                     )
             return True, ""
         if step == 4:  # Schedule & Retention

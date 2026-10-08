@@ -107,7 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="destination type; prompted when omitted in an interactive setup",
     )
-    setup_p.add_argument("--admin", help="administrator SSH target used to provision a remote")
+    setup_p.add_argument(
+        "--admin",
+        help="administrator user name (or user@host) used to provision a remote",
+    )
     setup_p.add_argument(
         "--admin-key",
         type=Path,
@@ -306,10 +309,24 @@ def _retention_overridden(args: argparse.Namespace) -> bool:
     return any(getattr(args, name) is not None for name in names)
 
 
+def _admin_target(user_or_target: str, host: str) -> str | None:
+    """Compose the administrator SSH target from a user name and the host.
+
+    Accepts a bare user name ("root") or a full "user@host" target; the host
+    already asked for is appended to the bare form.
+    """
+    text = (user_or_target or "").strip()
+    if not text:
+        return None
+    if "@" in text:
+        return text
+    return f"{text}@{host}"
+
+
 def _complete_setup_inputs(args: argparse.Namespace) -> None:
     """Prompt only for values the existing configuration does not already have."""
 
-    from ..core.setup import DEFAULT_DEST_PATH, guess_admin_target, guess_private_key
+    from ..core.setup import DEFAULT_DEST_PATH, guess_admin_user, guess_private_key
 
     interactive = sys.stdin.isatty()
     if args.type is None:
@@ -324,22 +341,26 @@ def _complete_setup_inputs(args: argparse.Namespace) -> None:
             )
 
     if args.type == "ssh":
-        if not args.host and args.admin:
-            args.host = str(args.admin).rsplit("@", 1)[-1]
+        admin_text = str(args.admin).strip() if args.admin else ""
+        if not args.host and admin_text and "@" in admin_text:
+            args.host = admin_text.rsplit("@", 1)[-1]
         if not args.host:
             if interactive:
                 args.host = _setup_prompt("Backup host")
             if not args.host:
                 raise ConfigError("--host or --admin is required for an SSH destination")
-        if args.admin is None and interactive:
-            guess = guess_admin_target(str(args.host))
-            args.admin = _setup_prompt(
-                "Administrator SSH target used to install the remote receiver "
-                f"(e.g. {guess}; leave empty to skip remote provisioning)"
-            ) or None
+        if not admin_text and interactive:
+            guess = guess_admin_user()
+            admin_text = _setup_prompt(
+                "User name (administrator account used to install the remote "
+                f"receiver; e.g. {guess}; leave empty to skip remote provisioning)"
+            )
+        args.admin = _admin_target(admin_text, str(args.host))
         if args.admin and args.admin_key is None and interactive:
             args.admin_key = Path(
-                _setup_prompt("Administrator SSH key", str(guess_private_key()))
+                _setup_prompt(
+                    "Key file (administrator's private key)", str(guess_private_key())
+                )
             )
         if args.port is None:
             args.port = int(_setup_prompt("SSH port", "22")) if interactive else 22

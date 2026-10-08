@@ -211,3 +211,80 @@ def test_list_wifi_ssids_degrades_to_empty_list_on_errors():
         raise FileNotFoundError("nmcli")
 
     assert list_wifi_ssids(run=fake_run, sleep=lambda _s: None) == []
+
+
+# ---- remote setup helpers -----------------------------------------------
+
+
+def test_shows_config_permission_error_detects_the_check_result():
+    from btrfs_remote_backup.gui.remote_setup import shows_config_permission_error
+
+    reported = (
+        "[2026-10-08 20:39:09] [ERROR] daemon operation failed: "
+        "[Errno 13] Permission denied: '/etc/btrfs-remote-backup/config.toml'"
+    )
+    assert shows_config_permission_error(reported) is True
+    assert shows_config_permission_error("config version 2: OK\n") is False
+    assert shows_config_permission_error("") is False
+    assert shows_config_permission_error("Permission denied: /run/lock") is False
+
+
+def test_save_setup_result_updates_readable_config(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "version = 2\n"
+        "[[source]]\n"
+        f'subvolume = "{tmp_path / "home"}"\n'
+        'name = "home"\n'
+        "enabled = true\n"
+        "[destination]\n"
+        'type = "local"\n'
+        f'path = "{tmp_path / "old-dest"}"\n'
+        "[retention.remote]\n"
+        "keep_daily = 7\n"
+        "[retention.local]\n"
+        "keep_snapshots = 3\n"
+    )
+    written = {}
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
+        lambda path_str, content: written.update({path_str: content}),
+    )
+
+    remote_setup.save_setup_result(
+        {"type": "ssh", "host": "backup.example", "port": 2222},
+        {"keep_all_hours": 1, "keep_hourly": 2, "keep_daily": 3,
+         "keep_weekly": 4, "keep_monthly": 5, "keep_yearly": 6},
+        config_path=config_path,
+    )
+
+    content = written[str(config_path)]
+    assert 'host = "backup.example"' in content
+    assert "port = 2222" in content
+    assert 'name = "home"' in content, "existing sources must be kept"
+    assert "keep_daily = 3" in content, "working retention must be applied"
+
+
+def test_save_setup_result_writes_fresh_config_when_unreadable(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("version = 2\n[[source]]\n")  # broken/unusable
+    written = {}
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
+        lambda path_str, content: written.update({path_str: content}),
+    )
+
+    remote_setup.save_setup_result(
+        {"type": "ssh", "host": "backup.example", "user": "btrfs-backup"},
+        {},
+        config_path=config_path,
+    )
+
+    content = written[str(config_path)]
+    assert 'host = "backup.example"' in content
+    assert "version = 2" in content
+    assert "[[source]]" in content

@@ -468,3 +468,56 @@ def test_worker_main_rejects_bad_argv():
 @pytest.mark.skipif(os.geteuid() == 0, reason="runs only for non-root users")
 def test_worker_main_refuses_non_root():
     assert auth_helper._worker_main(["--worker"]) == 1
+
+
+# ---- privileged diagnostic commands --------------------------------------
+
+
+def test_run_command_privileged_decodes_exit_code_and_output(monkeypatch):
+    payload = base64.b64encode(b"3\nconfig version 2: OK").decode("ascii")
+    spawn_recorder(monkeypatch, [[f"ok {payload}\n"]])
+    returncode, output = auth_helper.run_command_privileged("check")
+    assert returncode == 3
+    assert output == "config version 2: OK"
+    assert is_auth_valid() is True
+    assert auth_helper._HELPER.stdin.lines == ["run check\n"]
+
+
+def test_run_command_privileged_reuses_cached_helper(monkeypatch):
+    payload = base64.b64encode(b"0\nfine\n").decode("ascii")
+    spawned = spawn_recorder(monkeypatch, [[f"ok {payload}\n"], [f"ok {payload}\n"]])
+    auth_helper.run_command_privileged("check")
+    auth_helper.run_command_privileged("check")
+    assert len(spawned) == 1, "second call must reuse the cached helper"
+    assert auth_helper._HELPER.stdin.lines == ["run check\n", "run check\n"]
+
+
+def test_run_command_privileged_rejects_unknown_subcommand(monkeypatch):
+    monkeypatch.setattr(
+        auth_helper,
+        "_spawn_helper",
+        lambda: pytest.fail("an unknown command must be rejected before pkexec"),
+    )
+    with pytest.raises(ValueError, match="not allowed"):
+        auth_helper.run_command_privileged("backup --full")
+
+
+def test_worker_run_request_executes_allowlisted_command(monkeypatch):
+    import subprocess as sp
+
+    monkeypatch.setattr(
+        auth_helper.subprocess,
+        "run",
+        lambda cmd, **kwargs: sp.CompletedProcess(cmd, 0, stdout="config version 2: OK", stderr=""),
+    )
+    code, responses = run_worker([b"run check\n"])
+    assert code == 0
+    assert responses.startswith("ok ")
+    decoded = base64.b64decode(responses[3:].strip()).decode("utf-8")
+    assert decoded == "0\nconfig version 2: OK"
+
+
+def test_worker_run_request_rejects_unknown_subcommand():
+    code, responses = run_worker([b"run backup\n"])
+    assert code == 0, "a refused command is a reply, not a protocol violation"
+    assert responses.startswith("err command not allowed")

@@ -21,10 +21,22 @@ log = logging.getLogger(__name__)
 def run_check_command(timeout: float = 45.0) -> str:
     """Run ``btrfs-remote-backup check`` and return its combined output.
 
-    Shown in the status window when the daemon is unreachable: a live report
-    (configuration, destination reachability, daemon health) instead of stale
-    journal lines.  Never raises; failures are rendered as text.
+    The configuration is root-owned, so the command is run through the
+    privileged helper of :mod:`.auth_helper` whenever possible (one polkit
+    prompt per authorization window).  Without polkit the plain command is
+    attempted and its output -- typically a permission error -- is shown
+    instead.  Never raises; failures are rendered as text.
     """
+    header = "$ sudo btrfs-remote-backup check"
+    try:
+        from .auth_helper import run_command_privileged
+
+        returncode, output = run_command_privileged("check")
+        body = output.strip() or "(no output)"
+        return f"{header}\n{body}\n(exit code {returncode})"
+    except Exception as exc:  # noqa: BLE001 - fall back to an unprivileged run
+        log.debug("privileged check unavailable (%s); trying without elevation", exc)
+
     import shutil
     import subprocess
     import sys
@@ -178,6 +190,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.client = client
         self.applet = applet
         self._progress = progress
+        self._last_check_output: str = ""
+        self._setup_wizard_auto_launched = False
 
         self.widget = QWidget()
         self.widget.setWindowTitle("Btrfs Remote Backup — Status & Overview")
@@ -388,8 +402,37 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     async def _daemon_unreachable_full_message(self, err: str) -> str:
         check_output = await asyncio.to_thread(run_check_command)
+        self._last_check_output = check_output
         log.warning("daemon unreachable; btrfs-remote-backup check reported:\n%s", check_output)
         return self._daemon_unreachable_message(err, check_output)
+
+    def _maybe_auto_setup_wizard(self) -> None:
+        """Start the remote setup wizard when the check shows a config
+        permission error.
+
+        ``[Errno 13] Permission denied: '.../config.toml'`` means the setup
+        was never completed in an accessible way; the guided remote setup
+        wizard is then started automatically instead of leaving the user
+        with a dead end.
+        """
+        from .remote_setup import (
+            RemoteSetupWizard,
+            save_setup_result,
+            shows_config_permission_error,
+        )
+
+        if self._setup_wizard_auto_launched:
+            return
+        if not shows_config_permission_error(self._last_check_output):
+            return
+        self._setup_wizard_auto_launched = True
+        wizard = RemoteSetupWizard(parent=self.widget)
+        if wizard.exec() and wizard.result:
+            try:
+                save_setup_result(wizard.result, wizard.retention)
+            except Exception as exc:  # noqa: BLE001
+                log.error("could not save the remote setup result: %s", exc)
+        asyncio.get_event_loop().create_task(self.reload())
 
     async def _reload_status(self) -> None:
         connection_error: str | None = None
@@ -423,6 +466,7 @@ class StatusWindow:  # pragma: no cover - requires a display
                 "<b>Backup service unreachable</b><br><br>"
                 + _html_escape(connection_error).replace("\n", "<br>")
             )
+            self._maybe_auto_setup_wizard()
         else:
             state = status.get("state", "")
             dest_check = status.get("destination_check", "")

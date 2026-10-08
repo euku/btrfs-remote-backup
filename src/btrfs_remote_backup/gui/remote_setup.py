@@ -20,12 +20,74 @@ from ..core.setup import (
     DEFAULT_DEST_PATH,
     PRESETS,
     generate_ssh_key,
-    guess_admin_target,
+    guess_admin_user,
     guess_private_key,
 )
 from ..errors import BtrfsRemoteBackupError
 
 log = logging.getLogger(__name__)
+
+
+def shows_config_permission_error(output: str) -> bool:
+    """True when a report shows an unreadable configuration file.
+
+    ``[Errno 13] Permission denied: '/etc/btrfs-remote-backup/config.toml'``
+    means the setup was never completed in an accessible way -- the guided
+    remote setup wizard should run.
+    """
+    text = output or ""
+    return "Permission denied" in text and "config.toml" in text
+
+
+def save_setup_result(
+    destination: dict[str, Any],
+    retention: dict[str, int],
+    config_path: Path | None = None,
+) -> None:
+    """Persist working setup values into the configuration file.
+
+    The current configuration is loaded and updated when readable; otherwise
+    a fresh configuration is written so the guided setup can complete from an
+    unusable (e.g. permission-denied) state.  The write goes through the
+    privileged helper, so a root-owned file is fine.
+    """
+    from ..config import DEFAULT_CONFIG_PATH, load_config
+    from ..core.setup import config_to_dict, detect_subvolumes, render_config_toml
+    from .auth_helper import write_file_privileged
+
+    config_path = Path(config_path or DEFAULT_CONFIG_PATH)
+    try:
+        data = config_to_dict(load_config(config_path))
+    except Exception:  # noqa: BLE001 - unusable config: start from the guided values
+        detected, _warnings = detect_subvolumes()
+        sources = [
+            {
+                "subvolume": str(entry["subvolume"]),
+                "name": str(entry["name"]),
+                "enabled": bool(entry.get("enabled")),
+            }
+            for entry in detected
+        ] or [{"subvolume": "/", "name": "root", "enabled": True}]
+        data = {
+            "version": 2,
+            "schedule": {
+                "mode": "hourly",
+                "on_ac_only": True,
+                "require_network": "any",
+                "skip_if_metered": True,
+            },
+            "sources": sources,
+            "destination": {},
+            "retention": dict(PRESETS["balanced"]["retention"]),
+            "local_retention": dict(PRESETS["balanced"]["local_retention"]),
+            "behaviour": {"allow_full_send": "ask", "notify": "errors"},
+        }
+    merged = dict(data.get("destination") or {})
+    merged.update({key: value for key, value in destination.items() if value is not None})
+    data["destination"] = merged
+    if retention:
+        data["retention"] = dict(retention)
+    write_file_privileged(str(config_path), render_config_toml(data))
 
 
 def generate_runtime_key(key_path: Path) -> Path:
@@ -103,6 +165,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
     def _build(self, current: dict[str, Any], parent: Any) -> None:
         from PyQt6.QtWidgets import (
             QFormLayout,
+            QHBoxLayout,
             QLabel,
             QLineEdit,
             QPushButton,
@@ -147,7 +210,8 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         dest_layout.addLayout(dest_form)
         dest_layout.addStretch()
 
-        # Page 2: how the receiver gets installed.
+        # Page 2: how the receiver gets installed.  The host was asked on
+        # page 1, so only the administrator account name is needed here.
         page_access = QWizardPage()
         page_access.setTitle("Administrator Access")
         page_access.setSubTitle(
@@ -157,18 +221,32 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         )
         access_layout = QVBoxLayout(page_access)
         access_form = QFormLayout()
-        self.edit_admin = QLineEdit()
-        self.edit_admin.setPlaceholderText(guess_admin_target(host))
+        self.edit_admin_user = QLineEdit()
+        self.edit_admin_user.setPlaceholderText(guess_admin_user())
         admin_key_guess = str(guess_private_key())
         self.edit_admin_key = QLineEdit(admin_key_guess)
         self.edit_admin_key.setPlaceholderText(admin_key_guess)
+        self.btn_browse_admin_key = QPushButton("Browse…")
+        self.btn_browse_admin_key.clicked.connect(
+            lambda: self._browse_key_file(self.edit_admin_key)
+        )
+        admin_key_box = QHBoxLayout()
+        admin_key_box.addWidget(self.edit_admin_key)
+        admin_key_box.addWidget(self.btn_browse_admin_key)
+
         self.edit_key = QLineEdit(key)
-        access_form.addRow("Administrator SSH target:", self.edit_admin)
-        access_form.addRow("Administrator SSH key:", self.edit_admin_key)
-        access_form.addRow("Runtime SSH key:", self.edit_key)
+        self.btn_browse_key = QPushButton("Browse…")
+        self.btn_browse_key.clicked.connect(lambda: self._browse_key_file(self.edit_key))
+        key_box = QHBoxLayout()
+        key_box.addWidget(self.edit_key)
+        key_box.addWidget(self.btn_browse_key)
+
+        access_form.addRow("User name:", self.edit_admin_user)
+        access_form.addRow("Key file:", admin_key_box)
+        access_form.addRow("Runtime SSH key:", key_box)
         access_layout.addLayout(access_form)
         hint = QLabel(
-            "The administrator key is your personal private key, e.g. "
+            "The key file is your personal private key, e.g. "
             f"{admin_key_guess}. The runtime key is generated for the backup "
             "account if it does not exist yet."
         )
@@ -196,25 +274,41 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         run_layout.addWidget(self.btn_run)
         run_layout.addWidget(self.log)
 
+        self.page_run = page_run
         self.wizard.addPage(page_dest)
         self.wizard.addPage(page_access)
         self.wizard.addPage(page_run)
-        self.wizard.setOption(QWizard.WizardOption.NoBackButtonOnLastPage)
-
+        # The last step offers Back (values can still be corrected) but no
+        # Cancel: at that point the only meaningful actions are running the
+        # setup or stepping back.
         self.btn_finish = self.wizard.button(QWizard.WizardButton.FinishButton)
         self.btn_back = self.wizard.button(QWizard.WizardButton.BackButton)
+        self.btn_cancel = self.wizard.button(QWizard.WizardButton.CancelButton)
         self.btn_finish.setEnabled(False)
-        self.wizard.currentIdChanged.connect(lambda _id: self._update_summary())
+        self.wizard.currentIdChanged.connect(self._on_page_changed)
 
     # ---- helpers -------------------------------------------------------
 
+    def _on_page_changed(self, _page_id: int) -> None:
+        on_run_page = self.wizard.currentPage() is self.page_run
+        self.btn_cancel.setVisible(not on_run_page)
+        self._update_summary()
+
+    def _browse_key_file(self, edit: Any) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        file_path, _ = QFileDialog.getOpenFileName(self.wizard, "Select SSH Key File")
+        if file_path:
+            edit.setText(file_path)
+
     def _update_summary(self) -> None:
         values = self._collect()
+        admin = f"{values['admin_user']}@{values['host']}" if values["admin_user"] else "—"
         self.lbl_summary.setText(
             f"<b>Host:</b> {values['host']} (port {values['port']})<br>"
             f"<b>Backup user:</b> {values['user']}<br>"
             f"<b>Destination path:</b> {values['path']}<br>"
-            f"<b>Administrator:</b> {values['admin'] or '—'}<br>"
+            f"<b>Administrator:</b> {admin}<br>"
             f"<b>Runtime SSH key:</b> {values['key']}"
         )
 
@@ -224,7 +318,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             "port": str(self.spin_port.value()),
             "user": self.edit_user.text().strip(),
             "path": self.edit_path.text().strip(),
-            "admin": self.edit_admin.text().strip(),
+            "admin_user": self.edit_admin_user.text().strip(),
             "admin_key": self.edit_admin_key.text().strip(),
             "key": self.edit_key.text().strip(),
         }
@@ -236,13 +330,18 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             return "The destination path must be absolute."
         if not values["user"]:
             return "The backup user is required."
-        if not values["admin"]:
+        if not values["admin_user"]:
             return (
-                "An administrator SSH target (user@host) is required to install "
-                "the remote receiver."
+                "A user name is required: the administrator account that "
+                "installs the remote receiver."
             )
-        if "@" not in values["admin"]:
-            return "The administrator SSH target must look like user@host."
+        if "@" in values["admin_user"]:
+            return (
+                "Enter only the user name; the host was already asked "
+                "on the first page."
+            )
+        if any(char.isspace() for char in values["admin_user"]):
+            return "The user name must not contain spaces."
         if not values["key"]:
             return "The runtime SSH key location is required."
         return None
@@ -288,7 +387,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 known_hosts=DEFAULT_SSH_KNOWN_HOSTS,
             )
             result = run_remote_setup(
-                admin=values["admin"],
+                admin=f"{values['admin_user']}@{values['host']}",
                 admin_key=Path(values["admin_key"]) if values["admin_key"] else None,
                 destination=destination,
                 public_key=Path(f"{key_path}.pub"),
