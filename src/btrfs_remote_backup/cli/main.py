@@ -324,7 +324,12 @@ def _admin_target(user_or_target: str, host: str) -> str | None:
 
 
 def _complete_setup_inputs(args: argparse.Namespace) -> None:
-    """Prompt only for values the existing configuration does not already have."""
+    """Ask for the setup parameters interactively.
+
+    Values already known (command-line flags or the current configuration)
+    are offered as prompt defaults so nothing is used without being shown
+    first.  Non-interactive runs never prompt.
+    """
 
     from ..core.setup import DEFAULT_DEST_PATH, guess_admin_user, guess_private_key
 
@@ -344,37 +349,41 @@ def _complete_setup_inputs(args: argparse.Namespace) -> None:
         admin_text = str(args.admin).strip() if args.admin else ""
         if not args.host and admin_text and "@" in admin_text:
             args.host = admin_text.rsplit("@", 1)[-1]
-        if not args.host:
-            if interactive:
-                args.host = _setup_prompt("Backup host")
+        if interactive:
+            # Always ask for the destination parameters -- the host name,
+            # port and remote path must never be used without being asked
+            # for first.  Known values show up as prompt defaults.
+            args.host = _setup_prompt("Backup host", args.host or None) or args.host
             if not args.host:
                 raise ConfigError("--host or --admin is required for an SSH destination")
-        if not admin_text and interactive:
-            guess = guess_admin_user()
-            admin_text = _setup_prompt(
-                "User name (administrator account used to install the remote "
-                f"receiver; e.g. {guess}; leave empty to skip remote provisioning)"
+            args.port = int(_setup_prompt("SSH port", str(args.port or 22)))
+            args.user = _setup_prompt("Runtime SSH user", args.user or DEFAULT_SSH_USER)
+            args.path = _setup_prompt(
+                "Destination path", args.path or str(DEFAULT_DEST_PATH)
             )
-        args.admin = _admin_target(admin_text, str(args.host))
-        if args.admin and args.admin_key is None and interactive:
-            args.admin_key = Path(
-                _setup_prompt(
-                    "Key file (administrator's private key)", str(guess_private_key())
+            if not admin_text:
+                guess = guess_admin_user()
+                admin_text = _setup_prompt(
+                    "User name (administrator account used to install the remote "
+                    f"receiver; e.g. {guess}; leave empty to skip remote provisioning)"
                 )
-            )
+            args.admin = _admin_target(admin_text, str(args.host))
+            if args.admin and args.admin_key is None:
+                args.admin_key = Path(
+                    _setup_prompt(
+                        "Key file (administrator's private key)", str(guess_private_key())
+                    )
+                )
+        else:
+            if not args.host:
+                raise ConfigError("--host or --admin is required for an SSH destination")
+            args.admin = _admin_target(admin_text, str(args.host))
         if args.port is None:
-            args.port = int(_setup_prompt("SSH port", "22")) if interactive else 22
+            args.port = 22
         if not args.user:
-            args.user = (
-                _setup_prompt("Runtime SSH user", DEFAULT_SSH_USER)
-                if interactive
-                else DEFAULT_SSH_USER
-            )
+            args.user = DEFAULT_SSH_USER
         if not args.path:
-            default_path = DEFAULT_DEST_PATH
-            args.path = (
-                _setup_prompt("Destination path", default_path) if interactive else default_path
-            )
+            args.path = str(DEFAULT_DEST_PATH)
         if args.key is None:
             args.key = DEFAULT_SSH_KEY
     else:
@@ -999,8 +1008,8 @@ def main(argv: list[str] | None = None) -> int:
     except BtrfsRemoteBackupError as exc:
         log.error("%s", exc)
         return 1
-    except Exception as exc:  # noqa: BLE001 - client-facing daemon failures
-        log.error("daemon operation failed: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - client-facing operational failures
+        log.error("%s failed: %s", args.command or "operation", exc)
         return 1
     except KeyboardInterrupt:  # pragma: no cover
         log.warning("interrupted")

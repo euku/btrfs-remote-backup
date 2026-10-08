@@ -216,17 +216,54 @@ def test_list_wifi_ssids_degrades_to_empty_list_on_errors():
 # ---- remote setup helpers -----------------------------------------------
 
 
-def test_shows_config_permission_error_detects_the_check_result():
-    from btrfs_remote_backup.gui.remote_setup import shows_config_permission_error
+def test_shows_remote_setup_needed_detects_a_missing_remote_setup():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
 
     reported = (
-        "[2026-10-08 20:39:09] [ERROR] daemon operation failed: "
-        "[Errno 13] Permission denied: '/etc/btrfs-remote-backup/config.toml'"
+        "config version 2: OK\n"
+        "  source root -> / [enabled]\n"
+        "  source home -> /home [enabled]\n"
+        "destination ssh://btrfs-backup@backup.example.net:22022/mnt/backup-disk/"
+        "btrfs-remote-backup: FAILED\n"
+        "  destination configuration is invalid:\n"
+        "- SSH Key Path does not exist: /var/lib/btrfs-remote-backup/ssh/id_ed25519\n"
+        "- SSH known-hosts parent does not exist: /var/lib/btrfs-remote-backup/ssh\n"
+        "daemon: NOT RUNNING\n"
+        "  systemd: LoadState=loaded ActiveState=inactive SubState=dead\n"
     )
-    assert shows_config_permission_error(reported) is True
-    assert shows_config_permission_error("config version 2: OK\n") is False
-    assert shows_config_permission_error("") is False
-    assert shows_config_permission_error("Permission denied: /run/lock") is False
+    assert shows_remote_setup_needed(reported) is True
+
+
+def test_shows_remote_setup_needed_on_connection_failure_and_bad_config():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    connection_failed = (
+        "config version 2: OK\n"
+        "destination ssh://backup.example.net:22/mnt/backup: FAILED\n"
+        "  ssh: Could not resolve hostname backup.example.net\n"
+    )
+    assert shows_remote_setup_needed(connection_failed) is True
+    assert shows_remote_setup_needed(
+        "[ERROR] configuration error: configuration file not found: /etc/x/config.toml"
+    ) is True
+    assert shows_remote_setup_needed(
+        "[ERROR] operation failed: [Errno 13] Permission denied: "
+        "'/etc/btrfs-remote-backup/config.toml'"
+    ) is True
+
+
+def test_shows_remote_setup_needed_ignores_a_healthy_setup():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    healthy = (
+        "config version 2: OK\n"
+        "  source root -> / [enabled]\n"
+        "destination ssh://btrfs-backup@backup.example.net:22/mnt/backup: reachable\n"
+        "daemon: running\n"
+    )
+    assert shows_remote_setup_needed(healthy) is False
+    assert shows_remote_setup_needed("") is False
+    assert shows_remote_setup_needed("Permission denied: /run/lock") is False
 
 
 def test_save_setup_result_updates_readable_config(tmp_path, monkeypatch):
@@ -288,3 +325,83 @@ def test_save_setup_result_writes_fresh_config_when_unreadable(tmp_path, monkeyp
     assert 'host = "backup.example"' in content
     assert "version = 2" in content
     assert "[[source]]" in content
+
+
+# ---- runtime SSH key handling ---------------------------------------------
+
+
+def test_generate_runtime_key_reuses_existing_key_pair(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o600)
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o644)
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.remote_setup.subprocess.run",
+        lambda *args, **kwargs: pytest.fail("existing keys must not be regenerated"),
+    )
+    assert remote_setup.generate_runtime_key(key) == key
+
+
+def test_generate_runtime_key_surfaces_elevated_diagnostics(tmp_path, monkeypatch):
+    from btrfs_remote_backup.errors import BtrfsRemoteBackupError
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "ssh" / "id_ed25519"
+    key.parent.mkdir()
+    monkeypatch.setattr(
+        remote_setup,
+        "generate_ssh_key",
+        lambda _path: (_ for _ in ()).throw(
+            BtrfsRemoteBackupError("failed to generate SSH key: denied")
+        ),
+    )
+    monkeypatch.setattr(
+        remote_setup.shutil, "which", lambda name: f"/usr/bin/{name}"
+    )
+
+    def fake_run(cmd, **kwargs):
+        import subprocess as sp
+
+        return sp.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="Saving key /var/lib/btrfs-remote-backup/ssh/id_ed25519 failed",
+        )
+
+    monkeypatch.setattr(remote_setup.subprocess, "run", fake_run)
+    with pytest.raises(BtrfsRemoteBackupError) as excinfo:
+        remote_setup.generate_runtime_key(key)
+    message = str(excinfo.value)
+    assert "exit 1" in message
+    assert "Saving key" in message
+
+
+def test_generate_runtime_key_secures_existing_key_via_helper(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o644)  # wrong mode, and chmod is denied in this test
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o600)  # wrong mode as well
+
+    def deny(self, mode):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    secured = []
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.chmod_file_privileged",
+        lambda path_str, mode: secured.append((path_str, mode)),
+    )
+    assert remote_setup.generate_runtime_key(key) == key
+    assert (str(key), 0o600) in secured
+    assert (str(pub), 0o644) in secured

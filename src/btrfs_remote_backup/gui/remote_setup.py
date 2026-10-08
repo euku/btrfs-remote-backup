@@ -9,7 +9,9 @@ for the setup are handed back so the current configuration can be updated.
 from __future__ import annotations
 
 import logging
+import shlex
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -28,14 +30,30 @@ from ..errors import BtrfsRemoteBackupError
 log = logging.getLogger(__name__)
 
 
-def shows_config_permission_error(output: str) -> bool:
-    """True when a report shows an unreadable configuration file.
+def shows_remote_setup_needed(output: str) -> bool:
+    """True when a report shows the remote setup is missing or broken.
 
-    ``[Errno 13] Permission denied: '/etc/btrfs-remote-backup/config.toml'``
-    means the setup was never completed in an accessible way -- the guided
-    remote setup wizard should run.
+    Used to launch the Remote Setup Wizard automatically.  Triggered by any
+    error that makes clear the connection and the remote setup are not in
+    place: an invalid destination configuration (missing key material, a
+    missing known-hosts parent), a failing destination connection, a missing
+    configuration file, or an unreadable ``config.toml``.
     """
     text = output or ""
+    if not text:
+        return False
+    markers = (
+        "destination configuration is invalid",
+        "SSH Key Path does not exist",
+        "SSH known-hosts parent does not exist",
+        "configuration file not found",
+    )
+    if any(marker in text for marker in markers):
+        return True
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("destination ") and stripped.endswith(": FAILED"):
+            return True
     return "Permission denied" in text and "config.toml" in text
 
 
@@ -95,16 +113,37 @@ def generate_runtime_key(key_path: Path) -> Path:
 
     ``generate_ssh_key`` works for root (the CLI flow).  A user-session GUI
     cannot write ``/var/lib`` directly, so the same Ed25519 key is created
-    through a one-shot polkit authorization in that case.  Returns the final
+    through a one-shot polkit authorization in that case.  An existing key
+    pair (possibly root-owned from an earlier elevated run) is reused as-is;
+    regenerating would only prompt for overwrite and fail.  Returns the final
     key path either way.
     """
+    key_path = key_path.expanduser()
+    pub_path = Path(f"{key_path}.pub")
     try:
         path, _public = generate_ssh_key(key_path)
         return path
     except (BtrfsRemoteBackupError, OSError) as exc:
-        if key_path.exists():
-            raise
-        log.info("direct key generation failed (%s); retrying with pkexec", exc)
+        error = exc
+    if not key_path.exists():
+        log.info("direct key generation failed (%s); retrying with pkexec", error)
+        _generate_key_elevated(key_path)
+        _secure_key_permissions(key_path, elevate=True)
+        return key_path
+    if not pub_path.is_file():
+        raise BtrfsRemoteBackupError(f"public key missing at {pub_path}") from error
+    # The pair exists -- the failure was about permissions (root-owned files
+    # from an earlier elevated run).  Secure them through the helper instead.
+    _secure_key_permissions(key_path, elevate=True)
+    return key_path
+
+
+def _generate_key_elevated(key_path: Path) -> None:
+    """Run ssh-keygen through pkexec, creating the parent directory first.
+
+    Every subprocess failure carries the tool's own diagnostics -- a bare
+    exit status is never enough to understand what went wrong.
+    """
     pkexec = shutil.which("pkexec")
     ssh_keygen = shutil.which("ssh-keygen")
     if not pkexec or not ssh_keygen:
@@ -112,7 +151,11 @@ def generate_runtime_key(key_path: Path) -> Path:
             f"cannot create {key_path}: administrator privileges are required "
             "(install polkit/pkexec or run the setup wizard as root)"
         )
-    subprocess.run(
+    commands: list[list[str]] = []
+    install = shutil.which("install")
+    if not key_path.parent.is_dir() and install:
+        commands.append([pkexec, install, "-d", "-m", "755", str(key_path.parent)])
+    commands.append(
         [
             pkexec,
             ssh_keygen,
@@ -124,13 +167,41 @@ def generate_runtime_key(key_path: Path) -> Path:
             str(key_path),
             "-C",
             "btrfs-remote-backup",
-        ],
-        check=True,
+        ]
     )
+    for cmd in commands:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()
+            raise BtrfsRemoteBackupError(
+                f"remote setup command failed (exit {res.returncode}): "
+                f"{shlex.join(cmd)}\n{detail}"
+            )
     pub_path = Path(f"{key_path}.pub")
     if not pub_path.is_file():
         raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
-    return key_path
+
+
+def _secure_key_permissions(key_path: Path, *, elevate: bool) -> None:
+    """Bring the key pair to 0600/0644, elevating only when necessary."""
+    pub_path = Path(f"{key_path}.pub")
+    for path, mode in ((key_path, 0o600), (pub_path, 0o644)):
+        try:
+            if stat.S_IMODE(path.stat().st_mode) != mode:
+                path.chmod(mode)
+        except OSError as exc:
+            if not elevate:
+                raise BtrfsRemoteBackupError(
+                    f"could not secure SSH key permissions: {exc}"
+                ) from exc
+            try:
+                from .auth_helper import chmod_file_privileged
+
+                chmod_file_privileged(str(path), mode)
+            except Exception as priv_exc:  # noqa: BLE001 - surfaced below
+                raise BtrfsRemoteBackupError(
+                    f"could not secure SSH key permissions: {exc}"
+                ) from priv_exc
 
 
 class RemoteSetupWizard:  # pragma: no cover - requires a display
@@ -324,17 +395,19 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         }
 
     def _validate(self, values: dict[str, str]) -> str | None:
-        if not values["host"]:
-            return "The remote host is required."
-        if not values["path"] or not values["path"].startswith("/"):
+        empty = {
+            "host": "host",
+            "user": "backup user",
+            "path": "destination path",
+            "admin_user": "user name",
+            "admin_key": "key file",
+            "key": "runtime SSH key",
+        }
+        for field, label in empty.items():
+            if not values[field]:
+                return f"The {label} must not be empty."
+        if not values["path"].startswith("/"):
             return "The destination path must be absolute."
-        if not values["user"]:
-            return "The backup user is required."
-        if not values["admin_user"]:
-            return (
-                "A user name is required: the administrator account that "
-                "installs the remote receiver."
-            )
         if "@" in values["admin_user"]:
             return (
                 "Enter only the user name; the host was already asked "
@@ -342,8 +415,14 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             )
         if any(char.isspace() for char in values["admin_user"]):
             return "The user name must not contain spaces."
-        if not values["key"]:
-            return "The runtime SSH key location is required."
+        admin_key = Path(values["admin_key"]).expanduser()
+        if not admin_key.is_file():
+            return f"Local path does not exist: {admin_key}"
+        key_path = Path(values["key"]).expanduser()
+        if key_path.exists() and not key_path.is_file():
+            return f"The runtime SSH key is not a file: {key_path}"
+        if not key_path.exists() and not key_path.parent.is_dir():
+            return f"Local path does not exist: {key_path.parent}"
         return None
 
     def _append_log(self, line: str) -> None:
@@ -388,7 +467,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             )
             result = run_remote_setup(
                 admin=f"{values['admin_user']}@{values['host']}",
-                admin_key=Path(values["admin_key"]) if values["admin_key"] else None,
+                admin_key=Path(values["admin_key"]).expanduser(),
                 destination=destination,
                 public_key=Path(f"{key_path}.pub"),
                 retention=self.retention,

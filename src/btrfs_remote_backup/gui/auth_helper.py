@@ -52,6 +52,7 @@ MAX_PATH_BYTES: int = 4096
 _REQUEST_VERB = "write"
 _SYSTEMCTL_VERB = "systemctl"
 _RUN_VERB = "run"
+_CHMOD_VERB = "chmod"
 
 #: Read-only ``btrfs-remote-backup`` diagnostics the helper may run as root.
 #: The configuration is root-owned, so these need elevation to produce a
@@ -265,6 +266,62 @@ def write_file_privileged(path_str: str, content: str) -> None:
         log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
 
 
+def chmod_file_privileged(path_str: str, mode: int) -> None:
+    """Set ``path_str``'s permissions, prompting for admin rights at most
+    once per ``AUTH_CACHE_SECONDS`` window.
+
+    Used to secure SSH key material that was created by an elevated run and
+    is owned by root inside a user session.  A direct chmod is attempted
+    first; root is requested only when the file really needs it.
+    """
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
+
+    if not 0 <= mode <= 0o777:
+        raise ValueError(f"invalid mode: {mode:o}")
+    try:
+        os.chmod(path_str, mode)
+        return
+    except PermissionError:
+        pass
+    except FileNotFoundError:
+        raise
+    request = f"{_CHMOD_VERB} {_encode_path_token(path_str)} {mode:o}\n"
+
+    with _LOCK:
+        helper = _HELPER
+        if is_auth_valid() and helper is not None:
+            try:
+                _request_simple(helper, request, f"Could not chmod {path_str}")
+                return
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+
+        _stop_helper()
+        helper = _spawn_helper()
+        _HELPER = helper
+        try:
+            _request_simple(helper, request, f"Could not chmod {path_str}")
+        except _TransportError as exc:
+            _stop_helper()
+            raise PermissionError(
+                f"Could not chmod {path_str} with administrator privileges: {exc}"
+            ) from exc
+        except PermissionError:
+            _LAST_AUTH_TIME = time.time()
+            raise
+        _LAST_AUTH_TIME = time.time()
+        log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+
+
+def _encode_path_token(path_str: str) -> str:
+    """Encode one path as a protocol token."""
+    path_bytes = path_str.encode("utf-8")
+    if len(path_bytes) > MAX_PATH_BYTES:
+        raise ValueError(f"path too long: {len(path_bytes)} bytes")
+    return base64.b64encode(path_bytes).decode("ascii")
+
+
 def _encode_request(path_str: str, content: str) -> str:
     """Frame one write request as a single protocol line."""
     data = content.encode("utf-8")
@@ -350,6 +407,25 @@ def _request_write(helper: subprocess.Popen[str], request: str, path_str: str) -
         raise PermissionError(
             f"Could not write {path_str} with administrator privileges: "
             f"{message or 'authorization failed'}"
+        )
+
+
+def _request_simple(helper: subprocess.Popen[str], request: str, description: str) -> None:
+    """Send one request and require an ``ok`` reply."""
+    if helper.stdin is None or helper.stdout is None:
+        raise _TransportError("helper has no pipes")
+    try:
+        helper.stdin.write(request)
+        helper.stdin.flush()
+    except (BrokenPipeError, ValueError, OSError) as exc:
+        raise _TransportError(f"privileged helper is gone ({exc})") from exc
+    line = helper.stdout.readline()
+    if not line:
+        raise _TransportError(_helper_error(helper))
+    status, _, message = line.rstrip("\n").partition(" ")
+    if status != "ok":
+        raise PermissionError(
+            f"{description} with administrator privileges: {message or 'authorization failed'}"
         )
 
 
@@ -504,6 +580,8 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
         return _handle_systemctl_request(stdout_fd)
     if len(parts) == 2 and parts[0] == _RUN_VERB:
         return _handle_run_request(parts[1], stdout_fd)
+    if len(parts) == 3 and parts[0] == _CHMOD_VERB:
+        return _handle_chmod_request(parts[1], parts[2], stdout_fd)
     if len(parts) != 3 or parts[0] != _REQUEST_VERB:
         _respond(stdout_fd, "err protocol: unsupported request")
         return False
@@ -566,6 +644,37 @@ def _handle_run_request(subcommand: str, stdout_fd: int) -> bool:
     payload = f"{res.returncode}\n{output}"
     b64_out = base64.b64encode(payload.encode("utf-8")).decode("ascii")
     _respond(stdout_fd, f"ok {b64_out}")
+    return True
+
+
+def _handle_chmod_request(path_token: str, mode_text: str, stdout_fd: int) -> bool:
+    """Set permissions on one absolute path; refusals are replies, not exits."""
+    try:
+        path_str = base64.b64decode(path_token, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        _respond(stdout_fd, "err protocol: invalid encoding")
+        return False
+    if (
+        not os.path.isabs(path_str)
+        or "\0" in path_str
+        or len(path_str.encode("utf-8")) > MAX_PATH_BYTES
+    ):
+        _respond(stdout_fd, "err invalid path")
+        return True
+    try:
+        mode = int(mode_text, 8)
+    except ValueError:
+        _respond(stdout_fd, "err invalid mode")
+        return True
+    if not 0 <= mode <= 0o777:
+        _respond(stdout_fd, "err invalid mode")
+        return True
+    try:
+        os.chmod(path_str, mode)
+    except OSError as exc:
+        _respond(stdout_fd, f"err chmod failed: {exc}")
+        return True
+    _respond(stdout_fd, "ok")
     return True
 
 

@@ -406,24 +406,28 @@ class StatusWindow:  # pragma: no cover - requires a display
         log.warning("daemon unreachable; btrfs-remote-backup check reported:\n%s", check_output)
         return self._daemon_unreachable_message(err, check_output)
 
-    def _maybe_auto_setup_wizard(self) -> None:
-        """Start the remote setup wizard when the check shows a config
-        permission error.
+    def _maybe_auto_setup_wizard(self, hint: str = "") -> None:
+        """Start the remote setup wizard when the report shows the remote
+        setup is missing or broken.
 
-        ``[Errno 13] Permission denied: '.../config.toml'`` means the setup
-        was never completed in an accessible way; the guided remote setup
-        wizard is then started automatically instead of leaving the user
+        Any error that makes clear the connection and the remote setup are
+        not in place -- an invalid destination configuration, a failing
+        destination connection, a missing configuration file -- launches the
+        guided remote setup wizard automatically instead of leaving the user
         with a dead end.
         """
         from .remote_setup import (
             RemoteSetupWizard,
             save_setup_result,
-            shows_config_permission_error,
+            shows_remote_setup_needed,
         )
 
         if self._setup_wizard_auto_launched:
             return
-        if not shows_config_permission_error(self._last_check_output):
+        if not (
+            shows_remote_setup_needed(self._last_check_output)
+            or shows_remote_setup_needed(hint)
+        ):
             return
         self._setup_wizard_auto_launched = True
         wizard = RemoteSetupWizard(parent=self.widget)
@@ -466,7 +470,7 @@ class StatusWindow:  # pragma: no cover - requires a display
                 "<b>Backup service unreachable</b><br><br>"
                 + _html_escape(connection_error).replace("\n", "<br>")
             )
-            self._maybe_auto_setup_wizard()
+            self._maybe_auto_setup_wizard(connection_error)
         else:
             state = status.get("state", "")
             dest_check = status.get("destination_check", "")
@@ -476,12 +480,14 @@ class StatusWindow:  # pragma: no cover - requires a display
                 has_error = True
                 first = last_error.splitlines()[0]
                 self._set_warning_html(f"<b>Backup error</b><br>{_html_escape(first)}")
+                self._maybe_auto_setup_wizard(last_error)
             elif dest_check == "failed" and dest_err:
                 has_error = True
                 self._set_warning_html(
                     "<b>Destination check failed</b><br>"
                     + _html_escape(dest_err.splitlines()[0])
                 )
+                self._maybe_auto_setup_wizard(dest_err)
             else:
                 self.lbl_daemon_warning.setVisible(False)
 

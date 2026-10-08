@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import Destination
-from ..errors import ConfigError
+from ..errors import BtrfsRemoteBackupError, ConfigError
 
 
 def _asset(name: str) -> Path:
@@ -89,17 +89,27 @@ def provision_remote(
     ssh += [admin]
 
     def run(argv: list[str], *, check: bool = True) -> None:
-        if echo is None:
-            subprocess.run(argv, check=check, text=True)
-            return
+        # Output is always captured so a failure can quote the tool's own
+        # diagnostics (e.g. "ssh: Could not resolve hostname ...") instead of
+        # a bare exit status, then forwarded line by line.
         result = subprocess.run(argv, check=False, text=True, capture_output=True)
-        for line in (result.stdout or "").splitlines():
-            echo(line)
-        for line in (result.stderr or "").splitlines():
-            echo(line)
+        out_lines = (result.stdout or "").splitlines()
+        err_lines = (result.stderr or "").splitlines()
+        if echo is not None:
+            for line in out_lines:
+                echo(line)
+            for line in err_lines:
+                echo(line)
+        else:
+            for line in out_lines:
+                print(line)
+            for line in err_lines:
+                print(line, file=sys.stderr)
         if check and result.returncode != 0:
-            raise subprocess.CalledProcessError(
-                result.returncode, argv, result.stdout, result.stderr
+            detail = "\n".join(err_lines + out_lines).strip()
+            raise BtrfsRemoteBackupError(
+                f"remote setup command failed (exit {result.returncode}): "
+                f"{shlex.join(argv)}\n{detail}"
             )
 
     with tempfile.TemporaryDirectory(prefix="brb-setup-") as local_tmp:

@@ -234,26 +234,85 @@ def test_setup_interactive_asks_for_admin_with_guessed_key(monkeypatch, tmp_path
         "btrfs_remote_backup.core.setup.guess_private_key",
         lambda: tmp_path / "id_ed25519",
     )
-    # admin user name (bare -- the host is composed in), admin key (empty ->
-    # guessed default), port, user, path, retention preset -- all remaining
-    # answers accept their defaults.
-    answers = iter(["root", "", "", "", "", ""])
+    # host, port, user, path accept their shown defaults; then a bare admin
+    # user name (composed with the host) and the guessed key default; the
+    # retention preset accepts its default last.
+    answers = iter(["", "", "", "", "root", "", ""])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
 
     _apply_existing_setup_defaults(args, {})
     _complete_setup_inputs(args)
 
     assert args.type == "ssh"
+    assert args.host == "backup.example"
+    assert args.port == 22
     assert args.admin == "root@backup.example"
     assert args.admin_key == tmp_path / "id_ed25519"
     assert args.user == "btrfs-backup"
     assert args.retention_preset == "balanced"
 
 
+def test_setup_interactive_asks_for_host_port_and_path(monkeypatch):
+    # Regression: host name, port and remote path must always be asked for
+    # interactively -- nothing may be used without being shown first.
+    args = build_parser().parse_args(["setup"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    answers = iter(
+        [
+            "ssh",
+            "backup.example.net",
+            "22022",
+            "btrfs-backup",
+            "/mnt/backup-disk/btrfs-remote-backup",
+            "root",
+            "",
+            "",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+
+    _apply_existing_setup_defaults(args, {})
+    _complete_setup_inputs(args)
+
+    assert args.type == "ssh"
+    assert args.host == "backup.example.net"
+    assert args.port == 22022
+    assert args.user == "btrfs-backup"
+    assert args.path == "/mnt/backup-disk/btrfs-remote-backup"
+    assert args.admin == "root@backup.example.net"
+
+
+def test_setup_interactive_asks_even_when_config_knows_values(monkeypatch):
+    # Values from the current configuration become prompt defaults, but the
+    # prompts still happen.
+    args = build_parser().parse_args(["setup"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    answers = iter(["", "", "", "", "", ""])  # accept every shown default
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+
+    seed = {
+        "destination": {
+            "type": "ssh",
+            "host": "backup.example.net",
+            "port": 22022,
+            "user": "btrfs-backup",
+            "path": "/mnt/backup-disk/btrfs-remote-backup",
+        }
+    }
+    _apply_existing_setup_defaults(args, seed)
+    _complete_setup_inputs(args)
+
+    assert args.host == "backup.example.net"
+    assert args.port == 22022
+    assert args.user == "btrfs-backup"
+    assert args.path == "/mnt/backup-disk/btrfs-remote-backup"
+    assert args.admin is None, "empty admin answer still skips provisioning"
+
+
 def test_setup_interactive_skips_provisioning_without_admin(monkeypatch):
     args = build_parser().parse_args(["setup", "--host", "backup.example"])
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    answers = iter(["", "", "", "", ""])  # empty admin -> no provisioning
+    answers = iter(["", "", "", "", "", ""])  # empty admin -> no provisioning
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
 
     _apply_existing_setup_defaults(args, {})

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -307,18 +308,26 @@ def generate_ssh_key(
             check=False,
         )
         if not res.ok:
-            raise BtrfsRemoteBackupError(f"failed to generate SSH key: {res.stderr}")
+            detail = (res.stderr or res.stdout or "").strip()
+            raise BtrfsRemoteBackupError(f"failed to generate SSH key: {detail}")
 
     if not pub_path.exists():
         raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
     try:
+        # chmod only when the mode is wrong: a root-owned key from an earlier
+        # elevated run must stay usable without forcing a re-authentication.
         if key_path.exists():
-            key_path.chmod(0o600)
-        pub_path.chmod(0o644)
+            _secure_mode(key_path, 0o600)
+        _secure_mode(pub_path, 0o644)
     except OSError as exc:
         raise BtrfsRemoteBackupError(f"could not secure SSH key permissions: {exc}") from exc
 
     return key_path, pub_path.read_text().strip()
+
+
+def _secure_mode(path: Path, mode: int) -> None:
+    if stat.S_IMODE(path.stat().st_mode) != mode:
+        path.chmod(mode)
 
 
 def get_remote_setup_one_liner(

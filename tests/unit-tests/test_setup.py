@@ -446,3 +446,102 @@ def test_config_to_dict_round_trips_through_render(tmp_path):
     round_trip.write_text(render_config_toml(rebuilt))
     again = load_config(round_trip)
     assert again == config
+
+
+# ---- SSH key material -----------------------------------------------------
+
+
+def test_generate_ssh_key_reuses_existing_key_without_chmod(tmp_path, monkeypatch):
+    from btrfs_remote_backup.core.setup import generate_ssh_key
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o600)
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o644)
+
+    def no_chmod(self, mode):
+        raise AssertionError("chmod must be skipped when the modes are already correct")
+
+    monkeypatch.setattr(Path, "chmod", no_chmod)
+    path, public = generate_ssh_key(key)
+    assert path == key
+    assert public == "ssh-ed25519 AAAA"
+
+
+def test_generate_ssh_key_reports_chmod_failure(tmp_path, monkeypatch):
+    import pytest
+
+    from btrfs_remote_backup.core.setup import generate_ssh_key
+    from btrfs_remote_backup.errors import BtrfsRemoteBackupError
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o644)  # wrong mode for a private key
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o644)
+
+    def deny(self, mode):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    with pytest.raises(BtrfsRemoteBackupError, match="could not secure SSH key permissions"):
+        generate_ssh_key(key)
+
+
+# ---- provisioning subprocess diagnostics ----------------------------------
+
+
+def test_provision_remote_reports_subprocess_diagnostics(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    import pytest
+
+    from btrfs_remote_backup.config import Destination
+    from btrfs_remote_backup.core.remote_provision import provision_remote
+    from btrfs_remote_backup.errors import BtrfsRemoteBackupError
+
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.remote_provision.subprocess.run",
+        lambda cmd, **kwargs: sp.CompletedProcess(
+            cmd,
+            255,
+            stdout="",
+            stderr="ssh: Could not resolve hostname backup.example.net",
+        ),
+    )
+    destination = Destination(
+        type="ssh",
+        path=Path("/mnt/backup"),
+        host="backup.example.net",
+        port=22022,
+        user="btrfs-backup",
+    )
+    pub = tmp_path / "receiver.pub"
+    pub.write_text("ssh-ed25519 AAAA")
+    setup_script = tmp_path / "setup-remote.sh"
+    setup_script.write_text("#!/bin/bash\n")
+    receiver = tmp_path / "receiver"
+    receiver.write_text("#!/bin/bash\n")
+
+    with pytest.raises(BtrfsRemoteBackupError) as excinfo:
+        provision_remote(
+            admin="root@backup.example.net",
+            destination=destination,
+            public_key=pub,
+            retention={
+                "keep_all_hours": 1,
+                "keep_hourly": 1,
+                "keep_daily": 1,
+                "keep_weekly": 1,
+                "keep_monthly": 1,
+                "keep_yearly": 1,
+            },
+            setup_script=setup_script,
+            receiver_script=receiver,
+        )
+    message = str(excinfo.value)
+    assert "exit 255" in message
+    assert "Could not resolve hostname backup.example.net" in message

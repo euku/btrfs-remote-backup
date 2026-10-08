@@ -172,7 +172,10 @@ given as a user name — the host is the one already asked for. The same guided
 flow is available from the GUI: open **Settings → Destination → Run Remote
 Setup Wizard…**, which provisions the receiver and then updates the current
 configuration with the host, port, destination path and backup-user values that
-worked for the setup.
+worked for the setup. When `btrfs-remote-backup check` reports that the remote
+setup is missing or broken (an invalid destination configuration, a failing
+destination connection, or a missing configuration file), the status window
+launches this wizard automatically.
 
 The installer creates the dedicated `btrfs-backup` account, a root-owned
 `/etc/btrfs-remote-backup/receiver.conf`, the retention file, the exact sudoers
