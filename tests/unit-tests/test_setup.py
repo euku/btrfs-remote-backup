@@ -330,7 +330,7 @@ def test_run_remote_setup_returns_the_values_that_worked(tmp_path, monkeypatch):
     assert result.warnings == ()
 
 
-def test_run_remote_setup_reports_verify_failure_as_warning(tmp_path):
+def test_run_remote_setup_reports_verify_failure_as_error(tmp_path):
     from btrfs_remote_backup.core.remote_provision import run_remote_setup
 
     def fake_provision(**kwargs):
@@ -351,7 +351,8 @@ def test_run_remote_setup_reports_verify_failure_as_warning(tmp_path):
     )
 
     assert result.destination["host"] == "backup.example"
-    assert any("receiver handshake failed" in warning for warning in result.warnings)
+    assert any("receiver handshake failed" in error for error in result.errors)
+    assert not any("receiver handshake failed" in w for w in result.warnings)
     assert any("installed" in message for message in result.messages)
 
 

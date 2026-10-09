@@ -327,13 +327,15 @@ class RemoteSetupResult:
 
     ``destination`` holds the values that worked for provisioning and can be
     merged into the current configuration.  ``messages`` narrate the run and
-    ``warnings`` collect non-fatal follow-ups (host-key pinning problems, a
-    failing post-setup connection check).
+    ``warnings`` collect non-fatal follow-ups (host-key pinning problems).
+    ``errors`` hold a failing post-setup connection check: the receiver is
+    installed but the setup is not complete and must not be reported as done.
     """
 
     destination: dict[str, object]
     messages: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    errors: tuple[str, ...] = ()
 
 
 def destination_values(destination: Destination) -> dict[str, object]:
@@ -447,6 +449,7 @@ def run_remote_setup(
     )
     messages = ["Remote receiver installed and retention policy persisted."]
     warnings: list[str] = []
+    errors: list[str] = []
     if destination.known_hosts:
         pin_warnings, fingerprint = pin_host_key(
             str(destination.host),
@@ -465,9 +468,10 @@ def run_remote_setup(
         verify(destination)
         messages.append("Destination check after setup: OK")
     except Exception as exc:  # noqa: BLE001 - a check problem is reported, not fatal
-        warnings.append(f"destination check after setup failed: {exc}")
+        errors.append(f"destination check after setup failed: {exc}")
     return RemoteSetupResult(
         destination=destination_values(destination),
         messages=tuple(messages),
         warnings=tuple(warnings),
+        errors=tuple(errors),
     )

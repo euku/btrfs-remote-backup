@@ -9,6 +9,7 @@ for the setup are handed back so the current configuration can be updated.
 from __future__ import annotations
 
 import logging
+import os
 import shlex
 import shutil
 import stat
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import DEFAULT_SSH_KEY, DEFAULT_SSH_KNOWN_HOSTS, DEFAULT_SSH_USER
-from ..core.remote_provision import run_remote_setup
+from ..core.remote_provision import destination_values, run_remote_setup
 from ..core.setup import (
     DEFAULT_DEST_PATH,
     PRESETS,
@@ -106,6 +107,19 @@ def save_setup_result(
     if retention:
         data["retention"] = dict(retention)
     write_file_privileged(str(config_path), render_config_toml(data))
+
+
+def _is_error_line(line: str) -> bool:
+    """True for lines that carry the cause of a failure (shown in red)."""
+    text = line.strip()
+    lowered = text.lower()
+    return (
+        text.startswith("ROOT CAUSE:")
+        or "permission denied" in lowered
+        or lowered.startswith(("error", "ssh:", "destination check"))
+        or "failed" in lowered
+        or "not reachable" in lowered
+    )
 
 
 def generate_runtime_key(key_path: Path) -> Path:
@@ -471,6 +485,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 destination=destination,
                 public_key=Path(f"{key_path}.pub"),
                 retention=self.retention,
+                verify=self._verify_destination,
                 write_file=self._write_file_privileged,
                 echo=self._append_log,
             )
@@ -487,13 +502,27 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
 
         QApplication.restoreOverrideCursor()
         self._running = False
-        self.result = dict(result.destination)
-        self.messages = list(result.messages)
-        self.warnings = list(result.warnings)
         for line in result.messages:
             self._append_log(line)
         for line in result.warnings:
             self._append_log(f"Warning: {line}")
+        if result.errors:
+            # The receiver is installed but the end-to-end check failed: the
+            # setup is not complete, so no Finish and no success message.
+            self.result = None
+            self.btn_run.setEnabled(True)
+            self._set_nav_enabled(True)
+            error_text = "\n".join(result.errors)
+            self._append_failure(RuntimeError(error_text), summary="Remote setup incomplete.")
+            QMessageBox.warning(
+                self.wizard,
+                "Remote Setup Incomplete",
+                self._failure_html(RuntimeError(error_text)),
+            )
+            return
+        self.result = dict(result.destination)
+        self.messages = list(result.messages)
+        self.warnings = list(result.warnings)
         self._append_log("Remote setup finished. Click Finish to update the configuration.")
         self._set_nav_enabled(True)
 
@@ -504,7 +533,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
 
         parts = []
         for line in str(exc).splitlines():
-            if line.startswith("ROOT CAUSE:"):
+            if _is_error_line(line):
                 parts.append(
                     f'<span style="color:#b00020; font-weight:bold">{escape(line)}</span>'
                 )
@@ -512,18 +541,40 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 parts.append(escape(line))
         return "<br>".join(parts)
 
-    def _append_failure(self, exc: BaseException) -> None:
-        """Log a failure with the ROOT CAUSE line highlighted in red/bold."""
+    def _append_failure(
+        self, exc: BaseException, summary: str = "Remote setup failed."
+    ) -> None:
+        """Log a failure with every error line highlighted in red/bold."""
         from html import escape
 
         for line in str(exc).splitlines():
-            if line.startswith("ROOT CAUSE:"):
+            if _is_error_line(line):
                 self.log.append(
                     f'<span style="color:#b00020; font-weight:bold">{escape(line)}</span>'
                 )
             else:
                 self._append_log(escape(line))
-        self._append_log("Remote setup failed.")
+        self.log.append(
+            f'<span style="color:#b00020; font-weight:bold">{escape(summary)}</span>'
+        )
+
+    @staticmethod
+    def _verify_destination(destination: Any) -> None:
+        """End-to-end check as the user that will really use the key.
+
+        The runtime key is root-owned (0600), so a user-session GUI cannot
+        read it and ssh would answer "Permission denied (publickey)" even
+        though the key was just installed.  Use the privileged helper then.
+        """
+        key = destination.key
+        if key is None or os.access(key, os.R_OK):
+            from ..core.setup import test_destination_connection
+
+            test_destination_connection(destination)
+            return
+        from .auth_helper import verify_destination_privileged
+
+        verify_destination_privileged(destination_values(destination))
 
     @staticmethod
     def _write_file_privileged(path_str: str, content: str) -> None:

@@ -600,3 +600,28 @@ def test_worker_chmod_rejects_bad_mode(tmp_path):
     code, responses = run_worker([f"chmod {token} 10000\n".encode()])
     assert code == 0
     assert responses == "err invalid mode\n"
+
+
+def test_verify_request_reports_failure_cause(monkeypatch):
+    import base64
+    import json
+    import os
+
+    from btrfs_remote_backup.gui import auth_helper
+
+    def failing(destination):
+        raise RuntimeError("Permission denied (publickey).")
+
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.setup.test_destination_connection", failing
+    )
+    token = base64.b64encode(
+        json.dumps({"host": "h", "user": "u", "path": "/x", "key": "/k"}).encode()
+    ).decode()
+    read_fd, write_fd = os.pipe()
+    assert auth_helper._handle_verify_request(token, write_fd) is True
+    status, _, payload = os.read(read_fd, 4096).decode().strip().partition(" ")
+    assert status == "ok"
+    code, _, output = base64.b64decode(payload).decode().partition("\n")
+    assert code == "1"
+    assert "Permission denied (publickey)" in output

@@ -31,6 +31,7 @@ import atexit
 import base64
 import binascii
 import contextlib
+import json
 import logging
 import os
 import select
@@ -53,6 +54,7 @@ _REQUEST_VERB = "write"
 _SYSTEMCTL_VERB = "systemctl"
 _RUN_VERB = "run"
 _CHMOD_VERB = "chmod"
+_VERIFY_VERB = "verify"
 
 #: Read-only ``btrfs-remote-backup`` diagnostics the helper may run as root.
 #: The configuration is root-owned, so these need elevation to produce a
@@ -312,6 +314,48 @@ def chmod_file_privileged(path_str: str, mode: int) -> None:
             raise
         _LAST_AUTH_TIME = time.time()
         log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+
+
+def verify_destination_privileged(fields: dict[str, object]) -> None:
+    """Run the destination connection check as root; raise with the cause.
+
+    The runtime SSH key is root-owned (0600), so a user-session GUI cannot
+    use it.  The check therefore runs in the privileged helper, exactly like
+    the daemon will use the key.  ``fields`` are the destination values; they
+    travel as one base64 JSON token.
+    """
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
+
+    token = base64.b64encode(json.dumps(fields).encode("utf-8")).decode("ascii")
+    request = f"{_VERIFY_VERB} {token}\n"
+
+    with _LOCK:
+        helper = _HELPER
+        result: tuple[int, str] | None = None
+        if is_auth_valid() and helper is not None:
+            try:
+                result = _request_run(helper, request, "destination check")
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+        if result is None:
+            _stop_helper()
+            helper = _spawn_helper()
+            _HELPER = helper
+            try:
+                result = _request_run(helper, request, "destination check")
+            except _TransportError as exc:
+                _stop_helper()
+                raise PermissionError(
+                    f"Could not check the destination with administrator privileges: {exc}"
+                ) from exc
+            except PermissionError:
+                _LAST_AUTH_TIME = time.time()
+                raise
+            _LAST_AUTH_TIME = time.time()
+    returncode, output = result
+    if returncode != 0:
+        raise RuntimeError(output.strip() or "destination check failed")
 
 
 def _encode_path_token(path_str: str) -> str:
@@ -580,6 +624,8 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
         return _handle_systemctl_request(stdout_fd)
     if len(parts) == 2 and parts[0] == _RUN_VERB:
         return _handle_run_request(parts[1], stdout_fd)
+    if len(parts) == 2 and parts[0] == _VERIFY_VERB:
+        return _handle_verify_request(parts[1], stdout_fd)
     if len(parts) == 3 and parts[0] == _CHMOD_VERB:
         return _handle_chmod_request(parts[1], parts[2], stdout_fd)
     if len(parts) != 3 or parts[0] != _REQUEST_VERB:
@@ -642,6 +688,46 @@ def _handle_run_request(subcommand: str, stdout_fd: int) -> bool:
         if part
     )
     payload = f"{res.returncode}\n{output}"
+    b64_out = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    _respond(stdout_fd, f"ok {b64_out}")
+    return True
+
+
+def _handle_verify_request(token: str, stdout_fd: int) -> bool:
+    """Check one SSH destination with root's view of the runtime key.
+
+    The token is base64 JSON with the destination fields only; nothing in it
+    is executed -- it is turned into a ``Destination`` and probed with the
+    regular receiver HELLO request.  The reply is ``<exit code>\\n<output>``.
+    """
+    try:
+        fields = json.loads(base64.b64decode(token, validate=True).decode("utf-8"))
+        if not isinstance(fields, dict):
+            raise ValueError("not an object")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        _respond(stdout_fd, "err protocol: invalid encoding")
+        return False
+    try:
+        from ..config import Destination
+        from ..core.setup import test_destination_connection
+
+        def path_or_none(value: object) -> Path | None:
+            return Path(str(value)) if value else None
+
+        destination = Destination(
+            type="ssh",
+            path=Path(str(fields.get("path") or "/")),
+            host=str(fields.get("host") or "") or None,
+            port=int(fields.get("port") or 22),
+            user=str(fields.get("user") or "") or None,
+            key=path_or_none(fields.get("key")),
+            known_hosts=path_or_none(fields.get("known_hosts")),
+        )
+        test_destination_connection(destination)
+        code, output = 0, "OK"
+    except Exception as exc:  # noqa: BLE001 - the cause is reported to the client
+        code, output = 1, str(exc)
+    payload = f"{code}\n{output}"
     b64_out = base64.b64encode(payload.encode("utf-8")).decode("ascii")
     _respond(stdout_fd, f"ok {b64_out}")
     return True

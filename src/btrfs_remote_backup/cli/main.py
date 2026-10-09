@@ -646,6 +646,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(message)
         for warning in result.warnings:
             print(f"Warning: {warning}")
+        for error in result.errors:
+            print(f"Error: {error}", file=sys.stderr)
+        if result.errors:
+            print("Remote setup is NOT complete: the destination check failed.", file=sys.stderr)
         # The values that worked for provisioning become the configuration.
         destination.update(
             {key: value for key, value in result.destination.items() if value is not None}
