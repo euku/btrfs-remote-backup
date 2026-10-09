@@ -152,7 +152,8 @@ cat <<MSG
 Installed.
 
 Next steps:
-  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml (or run btrfs-remote-backup setup)
+  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml (or run btrfs-remote-backup setup,
+     or use the tray applet: Settings -> Destination -> Run Remote Setup Wizard)
   2. btrfs-remote-backup check
   3. sudo btrfs-remote-backup backup --full        # first, full transfer
   4. sudo systemctl enable --now btrfs-remote-backup.timer
@@ -160,8 +161,9 @@ Next steps:
   6. Log out and back in to start the tray applet (or run
      btrfs-remote-backup-tray manually).
 
-On the backup destination, install remote/btrfs-remote-backup-helper to
-/usr/local/sbin and restrict the SSH key to it; see README.md.
+For a remote destination the setup wizard provisions the receiver on the
+destination host through an administrator SSH account (see README.md,
+"Remote setup").
 MSG
 [[ -n "${NEW_CONFIG:-}" ]] && echo "Remember: the shipped config is an example, not a working setup."
 exit 0

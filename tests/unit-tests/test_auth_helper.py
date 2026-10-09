@@ -468,3 +468,135 @@ def test_worker_main_rejects_bad_argv():
 @pytest.mark.skipif(os.geteuid() == 0, reason="runs only for non-root users")
 def test_worker_main_refuses_non_root():
     assert auth_helper._worker_main(["--worker"]) == 1
+
+
+# ---- privileged diagnostic commands --------------------------------------
+
+
+def test_run_command_privileged_decodes_exit_code_and_output(monkeypatch):
+    payload = base64.b64encode(b"3\nconfig version 2: OK").decode("ascii")
+    spawn_recorder(monkeypatch, [[f"ok {payload}\n"]])
+    returncode, output = auth_helper.run_command_privileged("check")
+    assert returncode == 3
+    assert output == "config version 2: OK"
+    assert is_auth_valid() is True
+    assert auth_helper._HELPER.stdin.lines == ["run check\n"]
+
+
+def test_run_command_privileged_reuses_cached_helper(monkeypatch):
+    payload = base64.b64encode(b"0\nfine\n").decode("ascii")
+    spawned = spawn_recorder(monkeypatch, [[f"ok {payload}\n"], [f"ok {payload}\n"]])
+    auth_helper.run_command_privileged("check")
+    auth_helper.run_command_privileged("check")
+    assert len(spawned) == 1, "second call must reuse the cached helper"
+    assert auth_helper._HELPER.stdin.lines == ["run check\n", "run check\n"]
+
+
+def test_run_command_privileged_rejects_unknown_subcommand(monkeypatch):
+    monkeypatch.setattr(
+        auth_helper,
+        "_spawn_helper",
+        lambda: pytest.fail("an unknown command must be rejected before pkexec"),
+    )
+    with pytest.raises(ValueError, match="not allowed"):
+        auth_helper.run_command_privileged("backup --full")
+
+
+def test_worker_run_request_executes_allowlisted_command(monkeypatch):
+    import subprocess as sp
+
+    monkeypatch.setattr(
+        auth_helper.subprocess,
+        "run",
+        lambda cmd, **kwargs: sp.CompletedProcess(cmd, 0, stdout="config version 2: OK", stderr=""),
+    )
+    code, responses = run_worker([b"run check\n"])
+    assert code == 0
+    assert responses.startswith("ok ")
+    decoded = base64.b64decode(responses[3:].strip()).decode("utf-8")
+    assert decoded == "0\nconfig version 2: OK"
+
+
+def test_worker_run_request_rejects_unknown_subcommand():
+    code, responses = run_worker([b"run backup\n"])
+    assert code == 0, "a refused command is a reply, not a protocol violation"
+    assert responses.startswith("err command not allowed")
+
+
+# ---- privileged chmod -----------------------------------------------------
+
+
+def test_chmod_file_privileged_applies_mode_directly(monkeypatch, tmp_path):
+    import stat
+
+    monkeypatch.setattr(
+        auth_helper,
+        "_spawn_helper",
+        lambda: pytest.fail("a chmod-able file must not spawn a privileged helper"),
+    )
+    target = tmp_path / "id_ed25519"
+    target.write_text("key")
+    target.chmod(0o644)
+    auth_helper.chmod_file_privileged(str(target), 0o600)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert is_auth_valid() is False
+
+
+def test_chmod_file_privileged_uses_helper_when_denied(monkeypatch):
+    spawned = spawn_recorder(monkeypatch, [["ok\n"]])
+
+    def deny(_path, _mode):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(auth_helper.os, "chmod", deny)
+    auth_helper.chmod_file_privileged(
+        "/var/lib/btrfs-remote-backup/ssh/id_ed25519", 0o600
+    )
+    assert is_auth_valid() is True
+    verb, token, mode = spawned[0].stdin.lines[0].rstrip("\n").split(" ")
+    assert verb == "chmod"
+    assert base64.b64decode(token).decode() == "/var/lib/btrfs-remote-backup/ssh/id_ed25519"
+    assert mode == "600"
+
+
+def test_chmod_file_privileged_rejects_invalid_mode():
+    with pytest.raises(ValueError, match="invalid mode"):
+        auth_helper.chmod_file_privileged("/etc/passwd", 0o1000)
+
+
+def test_worker_chmod_request_sets_mode(tmp_path):
+    import stat
+
+    target = tmp_path / "id_ed25519"
+    target.write_text("key")
+    target.chmod(0o644)
+    token = base64.b64encode(str(target).encode()).decode("ascii")
+    code, responses = run_worker([f"chmod {token} 600\n".encode()])
+    assert code == 0
+    assert responses == "ok\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_worker_chmod_rejects_relative_path_but_keeps_serving(tmp_path):
+    import stat
+
+    token = base64.b64encode(b"relative/id_ed25519").decode("ascii")
+    target = tmp_path / "k"
+    target.write_text("x")
+    target.chmod(0o644)
+    good = base64.b64encode(str(target).encode()).decode("ascii")
+    code, responses = run_worker(
+        [f"chmod {token} 600\n".encode(), f"chmod {good} 600\n".encode()]
+    )
+    assert code == 0
+    assert responses == "err invalid path\nok\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_worker_chmod_rejects_bad_mode(tmp_path):
+    target = tmp_path / "k"
+    target.write_text("x")
+    token = base64.b64encode(str(target).encode()).decode("ascii")
+    code, responses = run_worker([f"chmod {token} 10000\n".encode()])
+    assert code == 0
+    assert responses == "err invalid mode\n"

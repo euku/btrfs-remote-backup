@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -56,6 +57,68 @@ PRESETS = {
         "local_retention": {"keep_snapshots": 1},
     },
 }
+
+#: Standard private-key names searched under ``~/.ssh`` (newest first).
+SSH_KEY_NAMES = ("id_ed25519", "id_ecdsa", "id_rsa", "id_dsa")
+
+#: Where a remote SSH destination is stored by default.
+DEFAULT_DEST_PATH = "/mnt/backup-disk/btrfs-remote-backup"
+
+
+def ssh_identity_dirs() -> list[Path]:
+    """``.ssh`` directories that may hold the current user's private keys.
+
+    Under ``sudo`` the interactive user is ``SUDO_USER``; their ``~/.ssh`` is
+    searched FIRST so setup suggests the key people actually use.
+    """
+    dirs: list[Path] = []
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user:
+        try:
+            import pwd
+
+            sudo_home = Path(pwd.getpwnam(sudo_user).pw_dir)
+        except (ImportError, KeyError):  # pragma: no cover - non-POSIX or unknown user
+            sudo_home = Path("/home") / sudo_user
+        candidate = sudo_home / ".ssh"
+        if candidate not in dirs:
+            dirs.append(candidate)
+    home_ssh = Path.home() / ".ssh"
+    if home_ssh not in dirs:
+        dirs.append(home_ssh)
+    return dirs
+
+
+def guess_private_key() -> Path:
+    """Guess the current user's private SSH key under ``~/.ssh/id_*``.
+
+    The first existing standard identity wins so setup prompts can show a
+    value taken from the system; without one the conventional
+    ``~/.ssh/id_ed25519`` path is suggested.
+    """
+    for directory in ssh_identity_dirs():
+        for name in SSH_KEY_NAMES:
+            candidate = directory / name
+            if candidate.is_file():
+                return candidate
+    fallback_home = ssh_identity_dirs()[0].parent
+    return fallback_home / ".ssh" / "id_ed25519"
+
+
+def guess_admin_user() -> str:
+    """Account name suggested for the administrator SSH target."""
+    try:
+        import getpass
+
+        user = os.environ.get("SUDO_USER") or getpass.getuser()
+    except (ImportError, OSError, KeyError):  # pragma: no cover - exotic environments
+        user = os.environ.get("SUDO_USER") or ""
+    return user or "admin"
+
+
+def guess_admin_target(host: str = "") -> str:
+    """Suggested ``user@host`` administrator target for remote provisioning."""
+    return f"{guess_admin_user()}@{host}" if host else f"{guess_admin_user()}@<host>"
 
 
 def _example_config_candidates() -> tuple[Path, ...]:
@@ -249,18 +312,26 @@ def generate_ssh_key(
             check=False,
         )
         if not res.ok:
-            raise BtrfsRemoteBackupError(f"failed to generate SSH key: {res.stderr}")
+            detail = (res.stderr or res.stdout or "").strip()
+            raise BtrfsRemoteBackupError(f"failed to generate SSH key: {detail}")
 
     if not pub_path.exists():
         raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
     try:
+        # chmod only when the mode is wrong: a root-owned key from an earlier
+        # elevated run must stay usable without forcing a re-authentication.
         if key_path.exists():
-            key_path.chmod(0o600)
-        pub_path.chmod(0o644)
+            _secure_mode(key_path, 0o600)
+        _secure_mode(pub_path, 0o644)
     except OSError as exc:
         raise BtrfsRemoteBackupError(f"could not secure SSH key permissions: {exc}") from exc
 
     return key_path, pub_path.read_text().strip()
+
+
+def _secure_mode(path: Path, mode: int) -> None:
+    if stat.S_IMODE(path.stat().st_mode) != mode:
+        path.chmod(mode)
 
 
 def get_remote_setup_one_liner(
@@ -296,6 +367,66 @@ def test_destination_connection(
     dest = make_destination(destination, runner)
     warnings = dest.check_reachable()
     return warnings, dest.test_command_line()
+
+
+def config_to_dict(config: Config) -> dict[str, object]:
+    """The Config as a plain mapping in :func:`render_config_toml`'s shape.
+
+    Lets callers rewrite one section (for example the destination after a
+    remote setup) without losing the rest of the configuration.
+    """
+    return {
+        "version": config.version,
+        "schedule": {
+            "mode": config.schedule.mode,
+            "custom": config.schedule.custom,
+            "on_ac_only": config.schedule.on_ac_only,
+            "require_network": config.schedule.require_network,
+            "skip_if_metered": config.schedule.skip_if_metered,
+        },
+        "sources": [
+            {
+                "subvolume": str(source.subvolume),
+                "name": source.name,
+                "enabled": source.enabled,
+                "exclude": list(source.exclude),
+            }
+            for source in config.sources
+        ],
+        "destination": {
+            "type": config.destination.type,
+            "path": str(config.destination.path),
+            "host": config.destination.host,
+            "port": config.destination.port,
+            "user": config.destination.user,
+            "key": str(config.destination.key) if config.destination.key else None,
+            "known_hosts": (
+                str(config.destination.known_hosts)
+                if config.destination.known_hosts
+                else None
+            ),
+            "bandwidth_limit_kbps": config.destination.bandwidth_limit_kbps,
+            "compression": config.destination.compression,
+        },
+        "retention": {
+            "keep_all_hours": config.retention.keep_all_hours,
+            "keep_hourly": config.retention.keep_hourly,
+            "keep_daily": config.retention.keep_daily,
+            "keep_weekly": config.retention.keep_weekly,
+            "keep_monthly": config.retention.keep_monthly,
+            "keep_yearly": config.retention.keep_yearly,
+        },
+        "local_retention": {"keep_snapshots": config.local_retention.keep_snapshots},
+        "behaviour": {
+            "allow_full_send": config.behaviour.allow_full_send,
+            "notify": config.behaviour.notify,
+        },
+        "paths": {
+            "snapshot_base": str(config.snapshot_base),
+            "state": str(config.state_path),
+            "lock": str(config.lock_path),
+        },
+    }
 
 
 def _toml_string(value: object) -> str:

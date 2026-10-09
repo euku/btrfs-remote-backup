@@ -1,14 +1,13 @@
 """Tests for the canonical local and BRB/1 SSH destinations."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 
 from btrfs_remote_backup.config import Destination, RetentionPolicy
 from btrfs_remote_backup.core.remote import LocalDestination, SshDestination, make_destination
 from btrfs_remote_backup.errors import RemoteError
-
 
 LOCAL_CONFIG = Destination(type="local", path=Path("/mnt/backup"))
 

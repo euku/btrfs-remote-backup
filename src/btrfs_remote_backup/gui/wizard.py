@@ -16,8 +16,15 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from ..core.remote_provision import provision_remote
-from ..core.setup import generate_ssh_key, save_config_toml, test_destination_connection
+from ..config import DEFAULT_SSH_KEY
+from ..core.remote_provision import run_remote_setup
+from ..core.setup import (
+    generate_ssh_key,
+    guess_admin_user,
+    guess_private_key,
+    save_config_toml,
+    test_destination_connection,
+)
 from .wizard_presenter import WizardPresenter
 
 log = logging.getLogger(__name__)
@@ -126,13 +133,30 @@ class WizardWindow:  # pragma: no cover - requires display
         access_layout = QVBoxLayout(self.page_access)
         access_layout.addWidget(QLabel("<h3>Step 3: Set Up Remote Access</h3>"))
 
-        self.edit_key_path = QLineEdit("/var/lib/btrfs-remote-backup/ssh/id_ed25519")
-        self.edit_admin_target = QLineEdit()
-        self.edit_admin_target.setPlaceholderText("administrator@backup-host")
+        self.edit_key_path = QLineEdit(str(DEFAULT_SSH_KEY))
+        self.btn_browse_key_path = QPushButton("Browse…")
+        self.btn_browse_key_path.clicked.connect(
+            lambda: self._browse_key_file(self.edit_key_path)
+        )
+        key_path_box = QHBoxLayout()
+        key_path_box.addWidget(self.edit_key_path)
+        key_path_box.addWidget(self.btn_browse_key_path)
+
+        self.edit_admin_user = QLineEdit()
+        self.edit_admin_user.setPlaceholderText(guess_admin_user())
+        self.edit_admin_key = QLineEdit(str(guess_private_key()))
+        self.btn_browse_admin_key = QPushButton("Browse…")
+        self.btn_browse_admin_key.clicked.connect(
+            lambda: self._browse_key_file(self.edit_admin_key)
+        )
+        admin_key_box = QHBoxLayout()
+        admin_key_box.addWidget(self.edit_admin_key)
+        admin_key_box.addWidget(self.btn_browse_admin_key)
 
         access_form = QFormLayout()
-        access_form.addRow("Administrator SSH target:", self.edit_admin_target)
-        access_form.addRow("Runtime SSH key location:", self.edit_key_path)
+        access_form.addRow("User name:", self.edit_admin_user)
+        access_form.addRow("Key file:", admin_key_box)
+        access_form.addRow("Runtime SSH key location:", key_path_box)
 
         btn_gen_key = QPushButton("Generate SSH Key")
         btn_gen_key.clicked.connect(self._on_generate_key)
@@ -264,6 +288,9 @@ class WizardWindow:  # pragma: no cover - requires display
 
         self.btn_back.setEnabled(step > 0)
         self.btn_next.setText("Finish" if step == WizardPresenter.TOTAL_STEPS - 1 else "Next")
+        # The last step offers Back but no Cancel: from the summary the only
+        # meaningful actions are finishing or stepping back to correct values.
+        self.btn_cancel.setVisible(step < WizardPresenter.TOTAL_STEPS - 1)
 
         if step == 1:  # What
             while self.sources_layout.count():
@@ -286,7 +313,9 @@ class WizardWindow:  # pragma: no cover - requires display
             self._sync_where_from_ui()
 
         elif step == 3:  # Access
-            self.edit_admin_target.setText(self.presenter.state.admin_target)
+            self.edit_admin_user.setText(
+                self.presenter.state.admin_target.split("@", 1)[0]
+            )
             self.edit_key_path.setText(self.presenter.state.ssh_key_path)
 
         elif step == 5:  # Summary
@@ -310,6 +339,13 @@ class WizardWindow:  # pragma: no cover - requires display
         self.edit_host.setEnabled(is_ssh)
         self.edit_port.setEnabled(is_ssh)
         self.edit_user.setEnabled(is_ssh)
+
+    def _browse_key_file(self, edit: Any) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        file_path, _ = QFileDialog.getOpenFileName(self.widget, "Select SSH Key File")
+        if file_path:
+            edit.setText(file_path)
 
     def _on_generate_key(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
@@ -358,7 +394,11 @@ class WizardWindow:  # pragma: no cover - requires display
         if self.presenter.current_step() == 2:
             self._sync_where_from_ui()
         elif self.presenter.current_step() == 3:
-            self.presenter.state.admin_target = self.edit_admin_target.text().strip()
+            admin_user = self.edit_admin_user.text().strip()
+            host = self.presenter.state.dest_host
+            self.presenter.state.admin_target = (
+                f"{admin_user}@{host}" if admin_user and host else ""
+            )
             self.presenter.state.ssh_key_path = self.edit_key_path.text().strip()
 
         if self.presenter.current_step() == 4:
@@ -385,6 +425,8 @@ class WizardWindow:  # pragma: no cover - requires display
     def _finish_wizard(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
+        from .auth_helper import write_file_privileged
+
         config_dict = self.presenter.build_config_dict()
         try:
             if self.presenter.state.dest_type == "ssh":
@@ -396,11 +438,22 @@ class WizardWindow:  # pragma: no cover - requires display
                 from ..config import parse_config
 
                 candidate = parse_config(config_dict)
-                provision_remote(
+                admin_key_text = self.edit_admin_key.text().strip()
+                result = run_remote_setup(
                     admin=self.presenter.state.admin_target,
+                    admin_key=Path(admin_key_text) if admin_key_text else None,
                     destination=candidate.destination,
                     public_key=Path(f"{key_path}.pub"),
                     retention=config_dict["retention"],  # type: ignore[arg-type]
+                    write_file=write_file_privileged,
+                    echo=log.info,
+                )
+                log.info("remote setup: %s", "; ".join(result.messages))
+                for warning in result.warnings:
+                    log.warning("remote setup: %s", warning)
+                # The values that worked for the setup become the configuration.
+                config_dict["destination"].update(  # type: ignore[union-attr]
+                    {key: value for key, value in result.destination.items() if value is not None}
                 )
             save_config_toml(
                 config_dict,

@@ -159,10 +159,32 @@ selected destination path and initial retention policy:
 
 ```bash
 sudo btrfs-remote-backup setup \
-  --type ssh --admin administrator@backup.example \
-  --host backup.example --path /mnt/backup-disk/btrfs-remote-backup \
+  --type ssh --admin administrator --host backup.example \
+  --path /mnt/backup-disk/btrfs-remote-backup \
   --retention-preset balanced
 ```
+
+Run interactively, `btrfs-remote-backup setup` asks for exactly these
+parameters and shows values guessed from the system (the administrator's user
+name, the SSH port, the backup account name, and the private key of the current
+user under `~/.ssh/`, for example `~/.ssh/id_ed25519`). The administrator is
+given as a user name — the host is the one already asked for. The same guided
+flow is available from the GUI: open **Settings → Destination → Run Remote
+Setup Wizard…**, which provisions the receiver and then updates the current
+configuration with the host, port, destination path and backup-user values that
+worked for the setup. When `btrfs-remote-backup check` reports that the remote
+setup is missing or broken (an invalid destination configuration, a failing
+destination connection, or a missing configuration file), the status window
+launches this wizard automatically.
+
+Before anything is uploaded, simple preflight checks run over the
+administrator connection: the SSH connection itself, root access (the
+installer runs with root on the destination -- the administrator account
+needs passwordless sudo, or use `root` as the administrator user),
+`btrfs-progs`/`realpath` on the destination, and that the destination path's
+parent directory exists on a Btrfs filesystem. A failure leads with the
+highlighted root cause (e.g. `ROOT CAUSE: eugo@host: Permission denied
+(publickey).`) plus hints, both in the wizard and on the command line.
 
 The installer creates the dedicated `btrfs-backup` account, a root-owned
 `/etc/btrfs-remote-backup/receiver.conf`, the retention file, the exact sudoers

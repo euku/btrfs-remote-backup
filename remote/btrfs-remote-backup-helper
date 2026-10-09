@@ -80,7 +80,7 @@ source_dir() {
 snapshot_dir() {
     local source=$1 name=$2
     valid_token "$name" || fail "invalid snapshot id"
-    printf '%s/%s/%s' "$(source_dir "$source")" "$name"
+    printf '%s/%s' "$(source_dir "$source")" "$name"
 }
 
 received_field() {
@@ -273,7 +273,9 @@ prune_source() {
         [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || continue
         names+=("$name")
     done
-    IFS=$'\n' names=($(sort -r <<<"${names[*]}"))
+    if ((${#names[@]})); then
+        mapfile -t names < <(printf '%s\n' "${names[@]}" | sort -r)
+    fi
     for name in "${names[@]}"; do
         stamp=$(date -d "${name:0:10} ${name:11:2}:${name:14:2}:${name:17:2}" +%s 2>/dev/null || true)
         [[ "$stamp" =~ ^[0-9]+$ ]] || continue

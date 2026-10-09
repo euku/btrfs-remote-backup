@@ -18,6 +18,47 @@ from .presenter import build_view
 log = logging.getLogger(__name__)
 
 
+def run_check_command(timeout: float = 45.0) -> str:
+    """Run ``btrfs-remote-backup check`` and return its combined output.
+
+    The configuration is root-owned, so the command is run through the
+    privileged helper of :mod:`.auth_helper` whenever possible (one polkit
+    prompt per authorization window).  Without polkit the plain command is
+    attempted and its output -- typically a permission error -- is shown
+    instead.  Never raises; failures are rendered as text.
+    """
+    header = "$ sudo btrfs-remote-backup check"
+    try:
+        from .auth_helper import run_command_privileged
+
+        returncode, output = run_command_privileged("check")
+        body = output.strip() or "(no output)"
+        return f"{header}\n{body}\n(exit code {returncode})"
+    except Exception as exc:  # noqa: BLE001 - fall back to an unprivileged run
+        log.debug("privileged check unavailable (%s); trying without elevation", exc)
+
+    import shutil
+    import subprocess
+    import sys
+
+    exe = shutil.which("btrfs-remote-backup")
+    cmd = (
+        [exe, "check"]
+        if exe
+        else [sys.executable, "-m", "btrfs_remote_backup.cli.main", "check"]
+    )
+    header = "$ " + " ".join(cmd)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"{header}\n(timed out after {timeout:.0f} seconds)"
+    except OSError as exc:
+        return f"{header}\n(could not run: {exc})"
+    parts = [part.strip() for part in (result.stdout, result.stderr) if part and part.strip()]
+    body = "\n".join(parts) or "(no output)"
+    return f"{header}\n{body}\n(exit code {result.returncode})"
+
+
 def _html_escape(text: str) -> str:
     return _html.escape(text).replace("  ", "&nbsp; ").replace("\t", "&nbsp;&nbsp;&nbsp;&nbsp;")
 
@@ -149,10 +190,12 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.client = client
         self.applet = applet
         self._progress = progress
+        self._last_check_output: str = ""
+        self._setup_wizard_auto_launched = False
 
         self.widget = QWidget()
         self.widget.setWindowTitle("Btrfs Remote Backup — Status & Overview")
-        self.widget.resize(760, 580)
+        self.widget.resize(760, 660)
 
         # Status Summary Box
         self.status_box = QGroupBox("Current Status")
@@ -179,7 +222,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         mono = QFont("monospace")
         mono.setPointSizeF(mono.pointSizeF() - 0.5)
         self.lbl_daemon_warning.setFont(mono)
-        self.lbl_daemon_warning.setMaximumHeight(200)
+        self.lbl_daemon_warning.setMinimumHeight(80)
         self.lbl_daemon_warning.setStyleSheet(
             "QTextEdit { color: #b00020; background: #fce8ea; "
             "border: 1px solid #b00020; border-radius: 4px; padding: 6px; }"
@@ -306,6 +349,7 @@ class StatusWindow:  # pragma: no cover - requires a display
     def _set_warning_html(self, html: str) -> None:
         self.lbl_daemon_warning.setHtml(html)
         self.lbl_daemon_warning.setVisible(True)
+        self._fit_warning_height()
         try:
             from PyQt6.QtGui import QTextCursor
 
@@ -314,6 +358,13 @@ class StatusWindow:  # pragma: no cover - requires a display
             self.lbl_daemon_warning.setTextCursor(cursor)
         except Exception:  # noqa: BLE001
             pass
+
+    def _fit_warning_height(self) -> None:
+        """Grow the warning area vertically so the whole report fits."""
+        doc = self.lbl_daemon_warning.document()
+        doc.setTextWidth(max(self.lbl_daemon_warning.viewport().width(), 360))
+        needed = int(doc.size().height()) + 24
+        self.lbl_daemon_warning.setFixedHeight(max(120, min(needed, 520)))
 
     def show(self) -> None:
         self.widget.show()
@@ -334,29 +385,58 @@ class StatusWindow:  # pragma: no cover - requires a display
         "  systemctl status btrfs-remote-backup-daemon\n"
     )
 
-    def _daemon_unreachable_message(self, err: str) -> str:
+    def _daemon_unreachable_message(self, err: str, check_output: str) -> str:
         """Build the full message shown when the daemon D-Bus API is
-        unreachable.  This mirrors what `btrfs-remote-backup check` prints
-        on the CLI: a short headline, live systemd diagnostics (binary
-        existence, recent journal), and recovery commands -- not a static
-        block of text that is almost always wrong."""
-        from ..core.sysd import daemon_diagnostic
-
-        diag = ""
-        try:
-            diag = daemon_diagnostic()
-        except Exception as diag_exc:  # noqa: BLE001
-            diag = f"(could not collect daemon diagnostics: {diag_exc})"
-        if diag:
-            log.warning("daemon diagnostics:\n%s", diag)
+        unreachable.  ``check_output`` is the live output of
+        `btrfs-remote-backup check` -- a current report of the configuration,
+        the destination reachability and daemon health -- rather than a stale
+        block of journal lines."""
         return (
             "The btrfs-remote-backup daemon is not running or not reachable.\n"
             "Backups (scheduled or manual) will not run until it is started.\n\n"
             + self.RECOVERY_HINT
-            + "\nDiagnostics:\n"
-            + (diag if diag else "(systemd query failed)")
+            + "\n\nbtrfs-remote-backup check:\n"
+            + check_output
             + (f"\n\nD-Bus error: {err}" if err and "not connected" not in err.lower() else "")
         )
+
+    async def _daemon_unreachable_full_message(self, err: str) -> str:
+        check_output = await asyncio.to_thread(run_check_command)
+        self._last_check_output = check_output
+        log.warning("daemon unreachable; btrfs-remote-backup check reported:\n%s", check_output)
+        return self._daemon_unreachable_message(err, check_output)
+
+    def _maybe_auto_setup_wizard(self, hint: str = "") -> None:
+        """Start the remote setup wizard when the report shows the remote
+        setup is missing or broken.
+
+        Any error that makes clear the connection and the remote setup are
+        not in place -- an invalid destination configuration, a failing
+        destination connection, a missing configuration file -- launches the
+        guided remote setup wizard automatically instead of leaving the user
+        with a dead end.
+        """
+        from .remote_setup import (
+            RemoteSetupWizard,
+            save_setup_result,
+            shows_remote_setup_needed,
+        )
+
+        if self._setup_wizard_auto_launched:
+            return
+        if not (
+            shows_remote_setup_needed(self._last_check_output)
+            or shows_remote_setup_needed(hint)
+        ):
+            return
+        self._setup_wizard_auto_launched = True
+        wizard = RemoteSetupWizard(parent=self.widget)
+        if wizard.exec() and wizard.result:
+            try:
+                save_setup_result(wizard.result, wizard.retention)
+            except Exception as exc:  # noqa: BLE001
+                log.error("could not save the remote setup result: %s", exc)
+        asyncio.get_event_loop().create_task(self.reload())
 
     async def _reload_status(self) -> None:
         connection_error: str | None = None
@@ -373,7 +453,7 @@ class StatusWindow:  # pragma: no cover - requires a display
             err = str(exc)
             status = {"state": "error", "last_error": err}
             if "not connected" in err.lower() or self.client.connected is False:
-                connection_error = self._daemon_unreachable_message(err)
+                connection_error = await self._daemon_unreachable_full_message(err)
             else:
                 connection_error = err
 
@@ -390,6 +470,7 @@ class StatusWindow:  # pragma: no cover - requires a display
                 "<b>Backup service unreachable</b><br><br>"
                 + _html_escape(connection_error).replace("\n", "<br>")
             )
+            self._maybe_auto_setup_wizard(connection_error)
         else:
             state = status.get("state", "")
             dest_check = status.get("destination_check", "")
@@ -399,12 +480,14 @@ class StatusWindow:  # pragma: no cover - requires a display
                 has_error = True
                 first = last_error.splitlines()[0]
                 self._set_warning_html(f"<b>Backup error</b><br>{_html_escape(first)}")
+                self._maybe_auto_setup_wizard(last_error)
             elif dest_check == "failed" and dest_err:
                 has_error = True
                 self._set_warning_html(
                     "<b>Destination check failed</b><br>"
                     + _html_escape(dest_err.splitlines()[0])
                 )
+                self._maybe_auto_setup_wizard(dest_err)
             else:
                 self.lbl_daemon_warning.setVisible(False)
 

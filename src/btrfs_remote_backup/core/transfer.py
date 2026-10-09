@@ -17,8 +17,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import TypeAlias
 from dataclasses import dataclass
+from typing import TypeAlias
 
 from ..errors import TransferError
 from .runner import Runner

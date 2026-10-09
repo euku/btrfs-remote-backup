@@ -152,3 +152,256 @@ def test_describe_config_rows():
 def test_describe_config_shows_dash_for_local():
     rows = dict(describe_config({"destination": "local:/mnt/backup", "host": ""}))
     assert rows["Host"] == "—"
+
+
+# ---- wifi SSID listing (settings window) --------------------------------
+
+
+def _run_result(stdout="", returncode=0):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+
+def test_list_wifi_ssids_scans_and_finds_networks_on_the_first_try():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    list_calls = {"n": 0}
+    commands = []
+    sleeps = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        commands.append(list(cmd))
+        if "rescan" in cmd:
+            return _run_result()
+        list_calls["n"] += 1
+        if list_calls["n"] > 1:  # only the post-rescan poll sees networks
+            return _run_result("CafeWifi\nHomeNet\nHomeNet\n")
+        return _run_result("")
+
+    ssids = list_wifi_ssids(run=fake_run, sleep=sleeps.append)
+
+    assert ssids == ["CafeWifi", "HomeNet"]
+    assert any("rescan" in cmd for cmd in commands), "a cold cache must trigger a scan"
+    assert sleeps, "the cached list must be polled after the scan"
+
+
+def test_list_wifi_ssids_uses_cached_results_without_rescan():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    commands = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        commands.append(list(cmd))
+        return _run_result("HomeNet\n")
+
+    ssids = list_wifi_ssids(run=fake_run, sleep=lambda _s: None)
+
+    assert ssids == ["HomeNet"]
+    assert not any("rescan" in cmd for cmd in commands)
+
+
+def test_list_wifi_ssids_degrades_to_empty_list_on_errors():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    def fake_run(cmd, **kwargs):
+        del cmd, kwargs
+        raise FileNotFoundError("nmcli")
+
+    assert list_wifi_ssids(run=fake_run, sleep=lambda _s: None) == []
+
+
+# ---- remote setup helpers -----------------------------------------------
+
+
+def test_shows_remote_setup_needed_detects_a_missing_remote_setup():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    reported = (
+        "config version 2: OK\n"
+        "  source root -> / [enabled]\n"
+        "  source home -> /home [enabled]\n"
+        "destination ssh://btrfs-backup@backup.example.net:22022/mnt/backup-disk/"
+        "btrfs-remote-backup: FAILED\n"
+        "  destination configuration is invalid:\n"
+        "- SSH Key Path does not exist: /var/lib/btrfs-remote-backup/ssh/id_ed25519\n"
+        "- SSH known-hosts parent does not exist: /var/lib/btrfs-remote-backup/ssh\n"
+        "daemon: NOT RUNNING\n"
+        "  systemd: LoadState=loaded ActiveState=inactive SubState=dead\n"
+    )
+    assert shows_remote_setup_needed(reported) is True
+
+
+def test_shows_remote_setup_needed_on_connection_failure_and_bad_config():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    connection_failed = (
+        "config version 2: OK\n"
+        "destination ssh://backup.example.net:22/mnt/backup: FAILED\n"
+        "  ssh: Could not resolve hostname backup.example.net\n"
+    )
+    assert shows_remote_setup_needed(connection_failed) is True
+    assert shows_remote_setup_needed(
+        "[ERROR] configuration error: configuration file not found: /etc/x/config.toml"
+    ) is True
+    assert shows_remote_setup_needed(
+        "[ERROR] operation failed: [Errno 13] Permission denied: "
+        "'/etc/btrfs-remote-backup/config.toml'"
+    ) is True
+
+
+def test_shows_remote_setup_needed_ignores_a_healthy_setup():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    healthy = (
+        "config version 2: OK\n"
+        "  source root -> / [enabled]\n"
+        "destination ssh://btrfs-backup@backup.example.net:22/mnt/backup: reachable\n"
+        "daemon: running\n"
+    )
+    assert shows_remote_setup_needed(healthy) is False
+    assert shows_remote_setup_needed("") is False
+    assert shows_remote_setup_needed("Permission denied: /run/lock") is False
+
+
+def test_save_setup_result_updates_readable_config(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "version = 2\n"
+        "[[source]]\n"
+        f'subvolume = "{tmp_path / "home"}"\n'
+        'name = "home"\n'
+        "enabled = true\n"
+        "[destination]\n"
+        'type = "local"\n'
+        f'path = "{tmp_path / "old-dest"}"\n'
+        "[retention.remote]\n"
+        "keep_daily = 7\n"
+        "[retention.local]\n"
+        "keep_snapshots = 3\n"
+    )
+    written = {}
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
+        lambda path_str, content: written.update({path_str: content}),
+    )
+
+    remote_setup.save_setup_result(
+        {"type": "ssh", "host": "backup.example", "port": 2222},
+        {"keep_all_hours": 1, "keep_hourly": 2, "keep_daily": 3,
+         "keep_weekly": 4, "keep_monthly": 5, "keep_yearly": 6},
+        config_path=config_path,
+    )
+
+    content = written[str(config_path)]
+    assert 'host = "backup.example"' in content
+    assert "port = 2222" in content
+    assert 'name = "home"' in content, "existing sources must be kept"
+    assert "keep_daily = 3" in content, "working retention must be applied"
+
+
+def test_save_setup_result_writes_fresh_config_when_unreadable(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("version = 2\n[[source]]\n")  # broken/unusable
+    written = {}
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
+        lambda path_str, content: written.update({path_str: content}),
+    )
+
+    remote_setup.save_setup_result(
+        {"type": "ssh", "host": "backup.example", "user": "btrfs-backup"},
+        {},
+        config_path=config_path,
+    )
+
+    content = written[str(config_path)]
+    assert 'host = "backup.example"' in content
+    assert "version = 2" in content
+    assert "[[source]]" in content
+
+
+# ---- runtime SSH key handling ---------------------------------------------
+
+
+def test_generate_runtime_key_reuses_existing_key_pair(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o600)
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o644)
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.remote_setup.subprocess.run",
+        lambda *args, **kwargs: pytest.fail("existing keys must not be regenerated"),
+    )
+    assert remote_setup.generate_runtime_key(key) == key
+
+
+def test_generate_runtime_key_surfaces_elevated_diagnostics(tmp_path, monkeypatch):
+    from btrfs_remote_backup.errors import BtrfsRemoteBackupError
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "ssh" / "id_ed25519"
+    key.parent.mkdir()
+    monkeypatch.setattr(
+        remote_setup,
+        "generate_ssh_key",
+        lambda _path: (_ for _ in ()).throw(
+            BtrfsRemoteBackupError("failed to generate SSH key: denied")
+        ),
+    )
+    monkeypatch.setattr(
+        remote_setup.shutil, "which", lambda name: f"/usr/bin/{name}"
+    )
+
+    def fake_run(cmd, **kwargs):
+        import subprocess as sp
+
+        return sp.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="Saving key /var/lib/btrfs-remote-backup/ssh/id_ed25519 failed",
+        )
+
+    monkeypatch.setattr(remote_setup.subprocess, "run", fake_run)
+    with pytest.raises(BtrfsRemoteBackupError) as excinfo:
+        remote_setup.generate_runtime_key(key)
+    message = str(excinfo.value)
+    assert "exit 1" in message
+    assert "Saving key" in message
+
+
+def test_generate_runtime_key_secures_existing_key_via_helper(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o644)  # wrong mode, and chmod is denied in this test
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o600)  # wrong mode as well
+
+    def deny(self, mode):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    secured = []
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.chmod_file_privileged",
+        lambda path_str, mode: secured.append((path_str, mode)),
+    )
+    assert remote_setup.generate_runtime_key(key) == key
+    assert (str(key), 0o600) in secured
+    assert (str(pub), 0o644) in secured

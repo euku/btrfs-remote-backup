@@ -2,10 +2,10 @@
 
 # ================= CONFIGURATION =================
 # Remote User and Host
-REMOTE_USER="eugo"
+REMOTE_USER="backup"
 REMOTE_HOST="192.168.178.100"
 REMOTE_PORT="33322"
-SSH_KEY="/home/eugo/.ssh/id_rsync_backup_to_raspi"
+SSH_KEY="$HOME/.ssh/id_rsync_backup_to_raspi"
 
 # Remote Destination Directory (Must be a Btrfs filesystem!)
 REMOTE_DEST="/mnt/1tb_ssd/btrfs-send-tuxedo-nb-2025"
