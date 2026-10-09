@@ -847,8 +847,10 @@ def cmd_check(args: argparse.Namespace, config: Config) -> int:
         if source.enabled and not exists:
             problems += 1
     try:
-        destination.check_reachable()
+        reach_warnings = destination.check_reachable()
         print(f"destination {destination.describe()}: reachable")
+        for warning in reach_warnings:
+            print(f"  warning: {warning}")
     except BtrfsRemoteBackupError as exc:
         print(f"destination {destination.describe()}: FAILED\n  {exc}")
         problems += 1

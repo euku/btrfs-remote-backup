@@ -18,6 +18,7 @@ BACKUP_PATH=""
 PUBLIC_KEY_FILE=""
 PUBLIC_KEY=""
 RECEIVER_SOURCE=""
+UNINSTALL_SOURCE=""
 KEEP_ALL_HOURS=24
 KEEP_HOURLY=48
 KEEP_DAILY=14
@@ -34,6 +35,8 @@ Options:
   --public-key-file FILE   client public key to authorize
   --public-key-stdin       read one public key line from stdin
   --receiver-source FILE  receiver script to install (default: repository copy)
+  --uninstall-source FILE uninstall script to place in the account home
+                           (default: uninstall-remote.sh next to this script)
   --keep-all-hours N       initial retention policy
   --keep-hourly N
   --keep-daily N
@@ -53,6 +56,7 @@ while [[ $# -gt 0 ]]; do
         --public-key-file) [[ $# -ge 2 ]] || die "--public-key-file requires a value"; PUBLIC_KEY_FILE=$2; shift 2 ;;
         --public-key-stdin) PUBLIC_KEY_FILE=-; shift ;;
         --receiver-source) [[ $# -ge 2 ]] || die "--receiver-source requires a value"; RECEIVER_SOURCE=$2; shift 2 ;;
+        --uninstall-source) [[ $# -ge 2 ]] || die "--uninstall-source requires a value"; UNINSTALL_SOURCE=$2; shift 2 ;;
         --keep-all-hours) KEEP_ALL_HOURS=$2; shift 2 ;;
         --keep-hourly) KEEP_HOURLY=$2; shift 2 ;;
         --keep-daily) KEEP_DAILY=$2; shift 2 ;;
@@ -154,6 +158,35 @@ fi
 chown root:root "$AUTH_KEYS"
 chmod 0600 "$AUTH_KEYS"
 
+# Uninstall instructions for the administrator, kept in the helper account's
+# home.  Both files are root-owned so the SSH account cannot alter them.
+UNINSTALL_SCRIPT="$USER_HOME/uninstall-btrfs-remote-backup.sh"
+[[ -n "$UNINSTALL_SOURCE" ]] || UNINSTALL_SOURCE="$SCRIPT_DIR/uninstall-remote.sh"
+if [[ -f "$UNINSTALL_SOURCE" ]]; then
+    install -o root -g root -m 0755 "$UNINSTALL_SOURCE" "$UNINSTALL_SCRIPT"
+else
+    echo "warning: uninstall script not found: $UNINSTALL_SOURCE" >&2
+fi
+write_atomic "$USER_HOME/UNINSTALL.txt" 0644 <<EOF
+Uninstalling the btrfs-remote-backup remote helper
+===================================================
+
+Run as root (or with sudo) on this host:
+
+    sudo $UNINSTALL_SCRIPT
+
+This removes the receiver ($HELPER_DEST), the configuration in $CONFIG_DIR,
+the sudoers rule, the prune timer and service, and the authorized SSH key.
+Your backups in $BACKUP_PATH are NOT deleted.
+
+Options:
+    --remove-user   also delete the "$BACKUP_USER" account and this home directory
+    --yes           do not ask for confirmation
+
+To delete the backup data as well, remove the subvolumes yourself, e.g.:
+    sudo btrfs subvolume delete $BACKUP_PATH/<source>/<snapshot>
+EOF
+
 # Retention runs on the destination as root as well as after successful daemon
 # jobs.  The timer is a safety net, not an SSH command surface.
 install -d -o root -g root -m 0755 /etc/systemd/system
@@ -191,5 +224,7 @@ Account          : $BACKUP_USER
 Destination root : $BACKUP_PATH
 Receiver         : $HELPER_DEST
 Protocol         : BRB/1
+Helper version   : $("$HELPER_DEST" --version 2>/dev/null || echo unknown)
+Uninstall        : see $USER_HOME/UNINSTALL.txt
 Retention        : all ${KEEP_ALL_HOURS}h, hourly ${KEEP_HOURLY}, daily ${KEEP_DAILY}, weekly ${KEEP_WEEKLY}, monthly ${KEEP_MONTHLY}, yearly ${KEEP_YEARLY}
 MSG

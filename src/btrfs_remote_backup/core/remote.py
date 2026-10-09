@@ -36,6 +36,50 @@ log = logging.getLogger(__name__)
 
 RECEIVER_PROTOCOL = "BRB/1"
 
+# Version of ``remote/btrfs-remote-backup-helper`` this release is built for.
+# A helper older than this works but lacks improvements: the user is warned.
+EXPECTED_HELPER_VERSION = "1.1.0"
+# Oldest helper that is still safe to use.  Raise this when a change to the
+# helper or the protocol is critical or breaking; backups then stop until the
+# remote setup is run again.  A helper that reports no version is 1.0.0.
+MINIMUM_HELPER_VERSION = "1.0.0"
+LEGACY_HELPER_VERSION = "1.0.0"
+_UPDATE_HINT = "run the remote setup again to update the helper"
+
+
+def parse_helper_version(value: str) -> tuple[int, ...] | None:
+    parts = value.split(".")
+    if not 1 <= len(parts) <= 3 or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts) + (0,) * (3 - len(parts))
+
+
+def check_helper_version(reported: str | None) -> list[str]:
+    """Compare the remote helper version; return warnings or raise if breaking."""
+    version = reported or LEGACY_HELPER_VERSION
+    parsed = parse_helper_version(version)
+    if parsed is None:
+        raise RemoteError(f"remote helper reports an invalid version {version!r}; {_UPDATE_HINT}")
+    minimum = parse_helper_version(MINIMUM_HELPER_VERSION)
+    expected = parse_helper_version(EXPECTED_HELPER_VERSION)
+    assert minimum is not None and expected is not None
+    if parsed < minimum:
+        raise RemoteError(
+            f"remote helper version {version} is too old (required: "
+            f"{MINIMUM_HELPER_VERSION} or newer); {_UPDATE_HINT}"
+        )
+    if parsed[0] > expected[0]:
+        raise RemoteError(
+            f"remote helper version {version} is newer than this application "
+            f"supports ({EXPECTED_HELPER_VERSION}); update btrfs-remote-backup"
+        )
+    if parsed < expected:
+        return [
+            f"remote helper version {version} is outdated (current: "
+            f"{EXPECTED_HELPER_VERSION}); {_UPDATE_HINT}"
+        ]
+    return []
+
 
 class DestinationBackend(ABC):
     """Operations shared by local and remote destinations."""
@@ -263,6 +307,7 @@ class SshDestination(DestinationBackend):
         super().__init__(config, runner)
         self.protocol_version: str | None = None
         self.receiver_capabilities: set[str] = set()
+        self.helper_version: str | None = None
         self._inventory_cache: dict[str, list[Snapshot]] = {}
 
     def ssh_base(self) -> list[str]:
@@ -451,7 +496,8 @@ class SshDestination(DestinationBackend):
         if len(hello.fields) > 1:
             self.receiver_capabilities = set(hello.fields[1].split(",")) - {"", "-"}
         self._can_decompress = "zstd" in self.receiver_capabilities
-        return warnings
+        self.helper_version = hello.fields[2] if len(hello.fields) > 2 else None
+        return warnings + check_helper_version(self.helper_version)
 
     def test_command_line(self) -> str:
         # There is intentionally no remote command.  The receiver is selected

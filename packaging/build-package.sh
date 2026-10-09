@@ -67,6 +67,8 @@ install -Dm755 remote/btrfs-remote-backup-helper \
     "$STAGE/usr/share/$NAME/btrfs-remote-backup-helper"
 install -Dm755 remote/setup-remote.sh \
     "$STAGE/usr/share/$NAME/setup-remote.sh"
+install -Dm755 remote/uninstall-remote.sh \
+    "$STAGE/usr/share/$NAME/uninstall-remote.sh"
 install -Dm644 README.md "$STAGE/usr/share/doc/$NAME/README.md"
 
 mkdir -p "$STAGE/var/lib/$NAME"

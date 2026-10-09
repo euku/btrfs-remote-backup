@@ -221,9 +221,9 @@ class JobManager:
     def _check_destination(self) -> None:
         try:
             destination = make_destination(self.config.destination, Runner())
-            destination.check_reachable()
+            warnings = destination.check_reachable()
             self.status.destination_check = "reachable"
-            self.status.destination_error = ""
+            self.status.destination_error = "\n".join(warnings)
         except Exception as exc:  # noqa: BLE001 - any failure is worth showing
             self.status.destination_check = "failed"
             self.status.destination_error = str(exc)

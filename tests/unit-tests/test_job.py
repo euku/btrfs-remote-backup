@@ -89,8 +89,8 @@ class FakeDestination(LocalDestination):
 
         return CompletedCommand(list(argv), 0, "", "")
 
-    def check_reachable(self) -> None:
-        return None
+    def check_reachable(self) -> list[str]:
+        return []
 
     def ensure_dirs(self, source_name: str) -> None:
         return None

@@ -6,7 +6,14 @@ from pathlib import Path
 import pytest
 
 from btrfs_remote_backup.config import Destination, RetentionPolicy
-from btrfs_remote_backup.core.remote import LocalDestination, SshDestination, make_destination
+from btrfs_remote_backup.core import remote as remote_module
+from btrfs_remote_backup.core.remote import (
+    EXPECTED_HELPER_VERSION,
+    LocalDestination,
+    SshDestination,
+    check_helper_version,
+    make_destination,
+)
 from btrfs_remote_backup.errors import RemoteError
 
 LOCAL_CONFIG = Destination(type="local", path=Path("/mnt/backup"))
@@ -28,8 +35,8 @@ def ssh_config(tmp_path: Path, **overrides) -> Destination:
     return Destination(**values)
 
 
-def hello() -> str:
-    return "BRB/1\tHELLO\t1\tzstd\n"
+def hello(version: str = EXPECTED_HELPER_VERSION) -> str:
+    return f"BRB/1\tHELLO\t1\tzstd\t{version}\n"
 
 
 def test_make_destination_dispatch(runner, tmp_path):
@@ -56,6 +63,35 @@ def test_check_reachable_requires_and_negotiates_hello(runner, tmp_path):
     assert dest.protocol_version == "BRB/1"
     assert dest.receiver_capabilities == {"zstd"}
     assert dest.can_compress
+
+
+def test_helper_version_current_has_no_warning(runner, tmp_path):
+    runner.expect("ssh -T", stdout=hello())
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    assert dest.check_reachable() == []
+    assert dest.helper_version == EXPECTED_HELPER_VERSION
+
+
+def test_helper_without_version_warns_to_rerun_setup(runner, tmp_path):
+    runner.expect("ssh -T", stdout="BRB/1\tHELLO\t1\tzstd\n")
+    warnings = SshDestination(ssh_config(tmp_path), runner).check_reachable()
+    assert len(warnings) == 1 and "setup again" in warnings[0]
+
+
+def test_helper_below_minimum_is_refused(monkeypatch):
+    monkeypatch.setattr(remote_module, "MINIMUM_HELPER_VERSION", "1.1.0")
+    with pytest.raises(RemoteError, match="too old.*setup again"):
+        check_helper_version("1.0.5")
+
+
+def test_helper_with_newer_major_is_refused():
+    with pytest.raises(RemoteError, match="update btrfs-remote-backup"):
+        check_helper_version("99.0.0")
+
+
+def test_helper_garbage_version_is_refused():
+    with pytest.raises(RemoteError, match="invalid version"):
+        check_helper_version("banana")
 
 
 def test_protocol_version_mismatch_is_rejected(runner, tmp_path):

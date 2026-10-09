@@ -8,8 +8,11 @@ and transaction postconditions are exercised without a Btrfs filesystem.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
+
+from btrfs_remote_backup.core.remote import EXPECTED_HELPER_VERSION
 
 HELPER = Path(__file__).resolve().parents[2] / "remote" / "btrfs-remote-backup-helper"
 
@@ -98,6 +101,20 @@ def test_hello_is_versioned_and_reports_capabilities(tmp_path):
     result = run_helper(script, env, b"BRB/1\tHELLO\n", "--stdio")
     assert result.returncode == 0
     assert result.stdout.startswith(b"BRB/1\tHELLO\t1\t")
+
+
+def test_hello_reports_helper_version(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    result = run_helper(script, env, b"BRB/1\tHELLO\n", "--stdio")
+    version = result.stdout.decode().split("\t")[-1].strip()
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
+    assert version == EXPECTED_HELPER_VERSION
+    assert run_helper(script, env, b"", "--version").stdout.decode().strip() == version
+
+
+def test_uninstall_script_is_valid_bash():
+    path = Path(__file__).resolve().parents[2] / "remote" / "uninstall-remote.sh"
+    assert subprocess.run(["bash", "-n", str(path)]).returncode == 0
 
 
 def test_nonempty_ssh_original_command_is_refused(tmp_path):

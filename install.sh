@@ -113,6 +113,8 @@ install -Dm755 remote/btrfs-remote-backup-helper \
     "$PREFIX/share/btrfs-remote-backup/btrfs-remote-backup-helper"
 install -Dm755 remote/setup-remote.sh \
     "$PREFIX/share/btrfs-remote-backup/setup-remote.sh"
+install -Dm755 remote/uninstall-remote.sh \
+    "$PREFIX/share/btrfs-remote-backup/uninstall-remote.sh"
 install -Dm644 data/systemd/btrfs-remote-backup.timer \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer"
 install -Dm644 data/dbus/org.btrfs.RemoteBackup1.conf \

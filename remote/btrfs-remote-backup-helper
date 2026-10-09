@@ -12,6 +12,11 @@
 set -euo pipefail
 
 PROTOCOL="BRB/1"
+# Helper version (MAJOR.MINOR.PATCH), reported in the HELLO response.  Bump it
+# on every significant change: PATCH for fixes, MINOR for compatible additions,
+# MAJOR for breaking changes.  The client compares it against the versions it
+# expects (see core/remote.py) and warns or refuses to back up.
+HELPER_VERSION="1.1.0"
 CONFIG_FILE="/etc/btrfs-remote-backup/receiver.conf"
 BACKUP_ROOT=""
 RETENTION_FILE="/etc/btrfs-remote-backup/retention.conf"
@@ -338,7 +343,7 @@ run_stdio() {
                 || fail "destination is not a usable Btrfs filesystem"
             local capabilities="-"
             command -v zstd >/dev/null 2>&1 && capabilities="zstd"
-            respond HELLO 1 "$capabilities"
+            respond HELLO 1 "$capabilities" "$HELPER_VERSION"
             ;;
         PREPARE)
             [[ ${#fields[@]} -eq 3 ]] || fail "PREPARE requires a source"
@@ -399,6 +404,9 @@ case "${1:-}" in
         shift
         [[ $# -eq 0 ]] || fail "unexpected receiver arguments"
         run_stdio
+        ;;
+    --version)
+        printf '%s\n' "$HELPER_VERSION"
         ;;
     --prune)
         shift

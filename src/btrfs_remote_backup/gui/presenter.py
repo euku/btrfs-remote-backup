@@ -55,6 +55,9 @@ def destination_info(status: dict[str, str]) -> str:
     """Render the daemon's destination health check for display."""
     check = status.get("destination_check", "")
     if check == "reachable":
+        warning = status.get("destination_error", "")
+        if warning:
+            return f"Destination: reachable (warning: {warning.splitlines()[0]})"
         return "Destination: reachable"
     if check == "failed":
         error = status.get("destination_error", "")

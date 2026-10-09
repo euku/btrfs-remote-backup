@@ -106,7 +106,9 @@ class BackupJob:
             raise BtrfsError(
                 f"{self.source.subvolume} is not a btrfs subvolume"
             )
-        self.destination.check_reachable()
+        for warning in self.destination.check_reachable():
+            log.warning("[%s] %s", self.source.name, warning)
+            self._progress("preflight", f"warning: {warning}")
         self.destination.ensure_dirs(self.source.name)
         self.destination.clean_transfer_dir(self.source.name)
 

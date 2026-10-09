@@ -203,6 +203,18 @@ sudo ./remote/setup-remote.sh \
   --public-key-file /var/lib/btrfs-remote-backup/ssh/id_ed25519.pub
 ```
 
+The receiver carries a version (`HELPER_VERSION` in
+`remote/btrfs-remote-backup-helper`, bump it on every significant change). At
+the start of each backup the application reads it from the `HELLO` response:
+an outdated helper only produces a warning, while a helper below
+`MINIMUM_HELPER_VERSION` (set in `core/remote.py` for critical or breaking
+changes) stops the backup. In both cases run the remote setup again to update it.
+
+Setup also leaves `UNINSTALL.txt` and `uninstall-btrfs-remote-backup.sh` in the
+home directory of the `btrfs-backup` account. Run the script with `sudo` to
+remove the receiver, configuration, sudoers rule, prune timer and SSH key
+(`--remove-user` also deletes the account). Backup data is never deleted.
+
 Do not pipe an unreviewed script from the network into `sudo`. Existing remote
 installations are intentionally not migrated; run setup again and perform an
 explicit first full backup.

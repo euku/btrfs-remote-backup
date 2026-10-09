@@ -142,6 +142,7 @@ def provision_remote(
 
     setup_script = setup_script or _asset("setup-remote.sh")
     receiver_script = receiver_script or _asset("btrfs-remote-backup-helper")
+    uninstall_script = setup_script.with_name("uninstall-remote.sh")
     if not setup_script.is_file() or not receiver_script.is_file():
         raise ConfigError("remote setup assets are missing")
     if ssh_key is not None and not ssh_key.is_file():
@@ -296,9 +297,13 @@ def provision_remote(
         remote_setup = f"{remote_dir}/setup-remote.sh"
         remote_receiver = f"{remote_dir}/btrfs-remote-backup-helper"
         remote_pub = f"{remote_dir}/receiver.pub"
+        remote_uninstall = f"{remote_dir}/uninstall-remote.sh"
         run(ssh + [shlex.join(["install", "-d", "-m", "700", remote_dir])])
         run(scp + [str(setup_script), f"{admin}:{remote_setup}"])
         run(scp + [str(receiver_script), f"{admin}:{remote_receiver}"])
+        has_uninstall = uninstall_script.is_file()
+        if has_uninstall:
+            run(scp + [str(uninstall_script), f"{admin}:{remote_uninstall}"])
         run(scp + [str(local_pub), f"{admin}:{remote_pub}"])
         setup_args = [
             "bash",
@@ -310,6 +315,8 @@ def provision_remote(
             "--receiver-source",
             remote_receiver,
         ]
+        if has_uninstall:
+            setup_args.extend(["--uninstall-source", remote_uninstall])
         for key in required:
             setup_args.extend([f"--{key.replace('_', '-')}", str(retention[key])])
         if not remote_root:
