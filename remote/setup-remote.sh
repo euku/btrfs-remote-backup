@@ -147,16 +147,22 @@ USER_HOME=$(getent passwd "$BACKUP_USER" | cut -d: -f6)
 [[ -n "$USER_HOME" && "$USER_HOME" == /* ]] || die "could not determine backup account home"
 SSH_DIR="$USER_HOME/.ssh"
 AUTH_KEYS="$SSH_DIR/authorized_keys"
-install -d -o root -g root -m 0700 "$SSH_DIR"
+# sshd reads authorized_keys with the account's privileges, so the account
+# needs read access.  Root keeps ownership so the account cannot change its
+# forced command; group read satisfies sshd StrictModes.
+BACKUP_GROUP=$(id -gn "$BACKUP_USER")
+install -d -o root -g "$BACKUP_GROUP" -m 0750 "$SSH_DIR"
+chown root:"$BACKUP_GROUP" "$SSH_DIR"
+chmod 0750 "$SSH_DIR"
 touch "$AUTH_KEYS"
-chown root:root "$AUTH_KEYS"
-chmod 0600 "$AUTH_KEYS"
+chown root:"$BACKUP_GROUP" "$AUTH_KEYS"
+chmod 0640 "$AUTH_KEYS"
 KEY_OPTIONS="command=\"/usr/bin/sudo -n $HELPER_DEST --stdio\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc"
 if ! grep -Fq -- "$PUBLIC_KEY" "$AUTH_KEYS"; then
     printf '%s %s\n' "$KEY_OPTIONS" "$PUBLIC_KEY" >> "$AUTH_KEYS"
 fi
-chown root:root "$AUTH_KEYS"
-chmod 0600 "$AUTH_KEYS"
+chown root:"$BACKUP_GROUP" "$AUTH_KEYS"
+chmod 0640 "$AUTH_KEYS"
 
 # Uninstall instructions for the administrator, kept in the helper account's
 # home.  Both files are root-owned so the SSH account cannot alter them.
