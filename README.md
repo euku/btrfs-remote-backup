@@ -306,7 +306,7 @@ method bodies and they cannot be called in-process.
   against real Btrfs, real SSH and a real Plasma session
 - [`DESIGN.md`](DESIGN.md) — architecture, D-Bus API and roadmap
 
-CI runs the unit suite on Python 3.11–3.13 plus ruff and shell linting on every
+CI runs the unit suite on Python 3.12–3.14 plus ruff and shell linting on every
 push.
 
 ## Licence
