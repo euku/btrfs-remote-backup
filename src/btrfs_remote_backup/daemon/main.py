@@ -4,8 +4,10 @@ Runs an asyncio loop owning the system-bus service.  Backup work happens in a
 worker thread (see :class:`JobManager`), so Cancel and status queries stay
 responsive during a multi-hour transfer.
 
-``--oneshot`` runs a single backup and exits; that is what the systemd *timer*
-triggers, while the long-lived service exists for the tray applet.
+The long-lived service owns every backup job.  ``--trigger`` is what the
+systemd *timer* runs: it asks that service over D-Bus to start the scheduled
+backup, so timer, tray and CLI share one lock and one state.  ``--oneshot``
+runs a single backup in-process and exits.
 """
 
 from __future__ import annotations

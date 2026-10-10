@@ -289,7 +289,7 @@ dependency, because the package name differs across distros. Install
 ## Development
 
 ```bash
-pytest                      # 275 unit tests; no root, btrfs, D-Bus or display
+pytest                      # ~450 unit tests; no root, btrfs, D-Bus or display
 pytest tests/unit-tests -k retention
 ruff check .
 ```

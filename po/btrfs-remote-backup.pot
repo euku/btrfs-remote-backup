@@ -17,7 +17,13 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid "Status & Overview…"
+msgstr ""
+
 msgid "Back Up Now"
+msgstr ""
+
+msgid "Back Up Now (Full Send)…"
 msgstr ""
 
 msgid "Cancel Backup"

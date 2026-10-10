@@ -11,6 +11,7 @@ from typing import Any
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTextEdit
 
+from ..i18n import _
 from .client import DBusBackupClient
 from .history import format_run, status_icon
 from .presenter import build_view
@@ -282,8 +283,8 @@ class StatusWindow:  # pragma: no cover - requires a display
 
         # Quick Actions Layout
         btn_layout = QHBoxLayout()
-        self.btn_backup = QPushButton("Back Up Now")
-        self.btn_cancel = QPushButton("Cancel Backup")
+        self.btn_backup = QPushButton(_("Back Up Now"))
+        self.btn_cancel = QPushButton(_("Cancel Backup"))
         self.btn_pause = QPushButton("Pause")
         self.btn_resume = QPushButton("Resume")
         self.btn_refresh = QPushButton("Refresh")
@@ -322,9 +323,9 @@ class StatusWindow:  # pragma: no cover - requires a display
         nav_box = QGroupBox("Actions & Tools")
         nav_layout = QHBoxLayout(nav_box)
 
-        self.btn_nav_restore = QPushButton("Restore Files…")
-        self.btn_nav_history = QPushButton("Snapshot History…")
-        self.btn_nav_settings = QPushButton("Settings…")
+        self.btn_nav_restore = QPushButton(_("Restore Files…"))
+        self.btn_nav_history = QPushButton(_("Snapshot History…"))
+        self.btn_nav_settings = QPushButton(_("Settings…"))
 
         nav_layout.addWidget(self.btn_nav_restore)
         nav_layout.addWidget(self.btn_nav_history)

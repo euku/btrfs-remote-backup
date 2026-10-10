@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
+from ..i18n import _
+
 # KStatusNotifierItem statuses.
 SNI_PASSIVE = "Passive"
 SNI_ACTIVE = "Active"
@@ -223,24 +225,24 @@ class MenuModel:
 
     def entries(self) -> list[tuple[str, str, bool]]:
         """``(action_id, label, enabled)`` triples in display order."""
-        backup_label = "Back Up Now (Full Send)…" if self.needs_full_send else "Back Up Now"
+        backup_label = _("Back Up Now (Full Send)…") if self.needs_full_send else _("Back Up Now")
         items: list[tuple[str, str, bool]] = [
             ("header", self.last_backup_label, False),
-            ("status", "Status & Overview…", True),
+            ("status", _("Status & Overview…"), True),
             ("backup", backup_label, self.can_backup),
         ]
         if self.can_cancel:
-            items.append(("cancel", "Cancel Backup", True))
+            items.append(("cancel", _("Cancel Backup"), True))
         items += [
-            ("restore", "Restore Files…", not self.can_cancel),
-            ("history", "Snapshot History…", True),
-            ("settings", "Settings…", True),
+            ("restore", _("Restore Files…"), not self.can_cancel),
+            ("history", _("Snapshot History…"), True),
+            ("settings", _("Settings…"), True),
         ]
         if self.is_paused:
-            items.append(("resume", "Resume Automatic Backups", True))
+            items.append(("resume", _("Resume Automatic Backups"), True))
         else:
-            items.append(("pause", "Pause Automatic Backups", True))
-        items.append(("quit", "Quit", True))
+            items.append(("pause", _("Pause Automatic Backups"), True))
+        items.append(("quit", _("Quit"), True))
         return items
 
 

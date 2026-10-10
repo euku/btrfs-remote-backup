@@ -41,6 +41,7 @@ where = ["src"]
 "share/btrfs-remote-backup" = [
   "remote/btrfs-remote-backup-helper",
   "remote/setup-remote.sh",
+  "remote/uninstall-remote.sh",
 ]
 
 [tool.pytest.ini_options]

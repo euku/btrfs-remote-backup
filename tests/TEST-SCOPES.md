@@ -11,7 +11,7 @@ suite that runs in a second on every save and one that needs privileged CI.
 | **Filesystem** | `tmp_path`, ordinary dirs | real Btrfs on loopback images |
 | **Privileges** | none | root (loop devices, mount, btrfs) |
 | **Network** | none | real SSH to localhost / a container |
-| **Runtime** | ~1.5 s for 265 tests | minutes |
+| **Runtime** | ~1.5 s for ~450 tests | minutes |
 | **Runs on** | every push, 3 Python versions | nightly + on demand |
 | **Status** | ✅ implemented | 📋 designed, see [SYSTEM-TESTS.md](SYSTEM-TESTS.md) |
 
