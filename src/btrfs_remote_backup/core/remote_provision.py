@@ -24,6 +24,9 @@ from pathlib import Path
 from ..config import Destination
 from ..errors import BtrfsRemoteBackupError, ConfigError
 
+#: Seconds ssh/scp wait for the destination to answer before giving up.
+CONNECT_TIMEOUT = 15
+
 #: Phrases that make a diagnostic line the likely root cause of a failure.
 _CAUSE_MARKERS = (
     "error",
@@ -153,8 +156,11 @@ def provision_remote(
             f"ssh refuses such keys -- run: chmod 600 {ssh_key}"
         )
 
-    ssh = ["ssh", "-T", "-p", str(destination.port), "-o", "BatchMode=yes"]
-    scp = ["scp", "-P", str(destination.port)]
+    # A connect timeout makes an unreachable host fail within seconds instead
+    # of waiting for the TCP timeout (minutes) without any feedback.
+    timeout = ["-o", f"ConnectTimeout={CONNECT_TIMEOUT}"]
+    ssh = ["ssh", "-T", "-p", str(destination.port), "-o", "BatchMode=yes", *timeout]
+    scp = ["scp", "-P", str(destination.port), "-o", "BatchMode=yes", *timeout]
     if ssh_key:
         ssh += ["-i", str(ssh_key), "-o", "IdentitiesOnly=yes"]
         scp += ["-i", str(ssh_key), "-o", "IdentitiesOnly=yes"]
@@ -214,6 +220,7 @@ def provision_remote(
         "verify the public key is listed in ~/.ssh/authorized_keys on the "
         "destination",
     )
+    announce(f"Preflight: connecting to {admin} (port {destination.port}) …")
     preflight(
         ssh + ["true"],
         f"administrator SSH connection OK ({admin})",

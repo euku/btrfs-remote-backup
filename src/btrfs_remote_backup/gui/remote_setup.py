@@ -256,7 +256,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
     # ---- construction --------------------------------------------------
 
     def _build(self, current: dict[str, Any], parent: Any) -> None:
-        from PyQt6.QtCore import Qt
+        from PyQt6.QtCore import QObject, Qt, pyqtSignal
         from PyQt6.QtWidgets import (
             QFormLayout,
             QHBoxLayout,
@@ -292,7 +292,24 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 self.error_label.setVisible(bool(problems))
                 self.completeChanged.emit()
 
-        self.wizard = QWizard(parent)
+        class _Wizard(QWizard):
+            """Refuses to close (Esc, window close) while the setup runs."""
+
+            def reject(self) -> None:
+                if not validator._running:
+                    super().reject()
+
+        class _Bridge(QObject):
+            """Carries worker-thread output to the GUI thread (queued)."""
+
+            line = pyqtSignal(str)
+            done = pyqtSignal(object)
+
+        self._bridge = _Bridge()
+        self._bridge.line.connect(self._append_log)
+        self._bridge.done.connect(self._on_run_done)
+
+        self.wizard = _Wizard(parent)
         self.wizard.setWindowTitle("Remote Setup Wizard")
         self.wizard.resize(640, 480)
 
@@ -472,8 +489,15 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
     # ---- actions -------------------------------------------------------
 
     def _on_run(self) -> None:
-        from PyQt6.QtCore import Qt
-        from PyQt6.QtWidgets import QApplication, QMessageBox
+        """Start the remote setup on a worker thread.
+
+        SSH sessions, the remote installer and pkexec prompts take a while;
+        running them here would freeze the window until they finish.  The
+        worker reports log lines and its outcome through ``_bridge``.
+        """
+        import threading
+
+        from PyQt6.QtWidgets import QMessageBox
 
         if self._running:
             return
@@ -485,15 +509,22 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         save_last_setup(values)
 
         self._running = True
+        self.result = None
         self.btn_run.setEnabled(False)
         self._set_nav_enabled(False)
         self._append_log("Starting remote setup …")
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            from ..config import Destination
+        threading.Thread(
+            target=self._run_worker, args=(values,), name="remote-setup", daemon=True
+        ).start()
 
+    def _run_worker(self, values: dict[str, str]) -> None:
+        """Worker thread: no widget access, only ``_bridge`` signals."""
+        from ..config import Destination
+
+        echo = self._bridge.line.emit
+        try:
             key_path = generate_runtime_key(Path(values["key"]))
-            self._append_log(f"Runtime SSH key ready: {key_path}")
+            echo(f"Runtime SSH key ready: {key_path}")
             destination = Destination(
                 type="ssh",
                 path=Path(values["path"]),
@@ -503,7 +534,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 key=key_path,
                 known_hosts=DEFAULT_SSH_KNOWN_HOSTS,
             )
-            result = run_remote_setup(
+            outcome: Any = run_remote_setup(
                 admin=f"{values['admin_user']}@{values['host']}",
                 admin_key=Path(values["admin_key"]).expanduser(),
                 destination=destination,
@@ -511,21 +542,27 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 retention=self.retention,
                 verify=self._verify_destination,
                 write_file=self._write_file_privileged,
-                echo=self._append_log,
+                echo=echo,
             )
         except Exception as exc:  # noqa: BLE001 - surfaced in the log and dialog
-            QApplication.restoreOverrideCursor()
-            self._running = False
+            outcome = exc
+        self._bridge.done.emit(outcome)
+
+    def _on_run_done(self, outcome: Any) -> None:
+        """GUI thread: show the outcome of the worker."""
+        from PyQt6.QtWidgets import QMessageBox
+
+        self._running = False
+        if isinstance(outcome, BaseException):
             self.btn_run.setEnabled(True)
             self._set_nav_enabled(True)
-            self._append_failure(exc)
+            self._append_failure(outcome)
             QMessageBox.warning(
-                self.wizard, "Remote Setup Failed", self._failure_html(exc)
+                self.wizard, "Remote Setup Failed", self._failure_html(outcome)
             )
             return
 
-        QApplication.restoreOverrideCursor()
-        self._running = False
+        result = outcome
         for line in result.messages:
             self._append_log(line)
         for line in result.warnings:
