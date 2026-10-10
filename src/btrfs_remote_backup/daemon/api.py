@@ -12,16 +12,67 @@ string maps, matching the D-Bus signatures.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from datetime import timedelta
+from typing import Any
 
-from ..config import RetentionPolicy
+from ..config import Config, RetentionPolicy
 from ..restore import RestoreService
 from .authz import ACTION_BACKUP, ACTION_CONFIGURE, ACTION_RESTORE, PolkitAuthorizer
 from .manager import JobManager
 
 log = logging.getLogger(__name__)
+
+
+def snapshot_inventory(
+    config: Config, btrfs: Any, destination: Any
+) -> list[dict[str, str]]:
+    """Local and destination snapshots of every configured source.
+
+    The GUI counterpart of ``btrfs-remote-backup list``.  A side that cannot
+    be listed (destination offline, snapshot directory missing) yields one row
+    with an ``error`` instead of failing the whole inventory.
+    """
+    from ..core.snapshots import Snapshot
+
+    dest_location = "remote" if config.destination.is_remote else "destination"
+    rows: list[dict[str, str]] = []
+    for source in config.sources:
+        sides = (
+            (
+                "local",
+                lambda name=source.name: [
+                    snapshot
+                    for path in btrfs.list_snapshot_dirs(config.snapshot_base / name)
+                    if (snapshot := Snapshot.from_path(name, path)) is not None
+                ],
+            ),
+            (dest_location, lambda name=source.name: destination.list_snapshots(name)),
+        )
+        for location, lister in sides:
+            try:
+                snapshots = lister()
+            except Exception as exc:  # noqa: BLE001 - shown in the GUI
+                log.warning("could not list %s snapshots of %s: %s", location, source.name, exc)
+                rows.append(
+                    {"source": source.name, "location": location, "name": "",
+                     "created": "", "path": "", "error": str(exc).splitlines()[0]}
+                )
+                continue
+            for snapshot in sorted(snapshots, key=lambda s: s.created, reverse=True):
+                rows.append(
+                    {
+                        "source": source.name,
+                        "location": location,
+                        "name": snapshot.name,
+                        "created": snapshot.created.isoformat(),
+                        "path": str(snapshot.path),
+                        "error": "",
+                    }
+                )
+    return rows
 
 
 class BackupApi:
@@ -88,6 +139,15 @@ class BackupApi:
         await self.authorizer.check(ACTION_BACKUP)
         return self.manager.cancel()
 
+    async def pause_transfer(self) -> bool:
+        """Hold the running transfer; False when no backup is running."""
+        await self.authorizer.check(ACTION_BACKUP)
+        return self.manager.pause_transfer()
+
+    async def resume_transfer(self) -> bool:
+        await self.authorizer.check(ACTION_BACKUP)
+        return self.manager.resume_transfer()
+
     async def pause(self, minutes: int) -> bool:
         """Pause automatic runs; ``minutes <= 0`` pauses indefinitely."""
         await self.authorizer.check(ACTION_BACKUP)
@@ -116,6 +176,26 @@ class BackupApi:
             }
             for s in self.restore_service.list_snapshots(source)
         ]
+
+    async def list_all_snapshots(self) -> list[dict[str, str]]:
+        """Snapshot inventory of all sources, both sides (see ``list``).
+
+        Listing the destination may take seconds over SSH, so it runs in a
+        thread: the event loop must stay free for CancelBackup and status.
+        """
+        await self.authorizer.check(ACTION_BACKUP)
+        from ..core.btrfs import Btrfs
+        from ..core.remote import make_destination
+        from ..core.runner import Runner
+
+        config = self.manager.config
+        runner = Runner()
+        return await asyncio.to_thread(
+            snapshot_inventory,
+            config,
+            Btrfs(runner),
+            make_destination(config.destination, runner),
+        )
 
     def list_runs(self, limit: int) -> list[dict[str, str]]:
         return [
@@ -177,6 +257,43 @@ class BackupApi:
             "keep_local_snapshots": str(config.local_retention.keep_snapshots),
         }
 
+    def _current_config(self) -> Config:
+        """The configuration on disk, falling back to the loaded one.
+
+        The settings window writes the whole file and then asks the daemon to
+        apply the schedule and retention.  Starting from the daemon's
+        startup copy would write the old sources/destination back over what
+        the user just saved.
+        """
+        path = self.manager.config_path
+        if path is not None:
+            from ..config import load_config
+
+            try:
+                return load_config(path)
+            except Exception as exc:  # noqa: BLE001 - keep the running config
+                log.warning("cannot reload %s, using the loaded configuration: %s", path, exc)
+        return self.manager.config
+
+    async def get_config_file(self) -> str:
+        """The configuration file as TOML, read with the daemon's privileges.
+
+        The file is root-owned and not readable by the desktop user, yet the
+        settings window must show the real values -- showing defaults would
+        let the next save overwrite the configuration with them.  Returns ""
+        when the file does not exist.
+        """
+        await self.authorizer.check(ACTION_BACKUP)
+        path = self.manager.config_path
+        if path is None:
+            from ..core.setup import config_to_dict, render_config_toml
+
+            return render_config_toml(config_to_dict(self.manager.config))
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+
     async def set_retention(
         self,
         keep_all_hours: int,
@@ -197,7 +314,7 @@ class BackupApi:
             keep_yearly=keep_yearly,
         )
         policy.validate()
-        config = replace(self.manager.config, retention=policy)
+        config = replace(self._current_config(), retention=policy)
         if keep_local_snapshots is not None:
             from ..config import LocalRetention
 
@@ -211,12 +328,9 @@ class BackupApi:
         await self.authorizer.check(ACTION_CONFIGURE)
         from .scheduler import write_timer_override
 
-        schedule = replace(
-            self.manager.config.schedule,
-            mode=mode,
-            custom=custom or None,
-        )
+        current = self._current_config()
+        schedule = replace(current.schedule, mode=mode, custom=custom or None)
         schedule.validate()
-        self.manager.update_config(replace(self.manager.config, schedule=schedule))
+        self.manager.update_config(replace(current, schedule=schedule))
         write_timer_override(mode, custom or None)
         return True

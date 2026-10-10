@@ -132,7 +132,7 @@ def test_cli_dash_skips_the_remembered_admin(monkeypatch):
 def test_cli_remembered_values_do_not_turn_local_into_ssh():
     save_last_setup({"host": "nas.lan", "path": "/srv/backup"})
     args = build_parser().parse_args(["setup"])
-    seed = {"destination": {"type": "local", "path": "/mnt/backup"}}
+    seed = {"destination": {"type": "local", "local_path": "/mnt/backup"}}
     _apply_existing_setup_defaults(args, seed, load_last_setup())
     assert args.type == "local"
     assert args.host is None

@@ -185,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         manager = JobManager(config, config_path=args.config or DEFAULT_CONFIG_PATH)
         if args.oneshot:
             return run_oneshot(args, manager)
+        manager.interrupt_stale_runs()
         # Publish destination health so the tray/status window can show setup
         # problems even before the first backup run.
         manager.start_destination_check()

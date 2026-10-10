@@ -62,49 +62,10 @@ class TrayApplet:
         self._needs_full_send: bool = False
         self._follow_task: asyncio.Task | None = None
 
+        # Every progress update also arrives as StatusChanged, so one refresh
+        # per status signal is enough.  The status window polls the daemon
+        # itself for transfer figures.
         client.on_status_changed(lambda _state: self.schedule_refresh())
-        # Transient progress state stored so the status window can read it.
-        self._progress = {
-            "source": "", "stage": "", "message": "",
-            "current": 0, "total": 0,
-            "bytes_sent": 0, "speed_bps": 0, "elapsed": 0,
-            "speed_history": [],  # [(timestamp, bps)] for the last 60 seconds
-        }
-
-        def _on_progress(source, stage, message, current, total,
-                         bytes_sent, speed_bps, elapsed):
-            import time as _time
-            p = self._progress
-            p.update({
-                "source": source, "stage": stage, "message": message,
-                "current": current, "total": total,
-                "bytes_sent": bytes_sent, "speed_bps": speed_bps,
-                "elapsed": elapsed,
-            })
-            history = p["speed_history"]
-            now = _time.monotonic()
-            history.append((now, speed_bps))
-            cutoff = now - 60
-            while history and history[0][0] < cutoff:
-                history.pop(0)
-            self.schedule_refresh()
-            window = self._windows.get("status")
-            if window is not None:
-                try:
-                    window.update_progress(p)
-                except Exception:  # noqa: BLE001
-                    log.exception("status window update failed")
-
-        def _on_status(state):
-            # Clear progress when the run ends.
-            if state in ("idle", "error", "needs-attention", "paused"):
-                self._progress["stage"] = ""
-                self._progress["source"] = ""
-                self._progress["speed_history"].clear()
-            self.schedule_refresh()
-
-        client.on_status_changed(_on_status)
-        client.on_progress_changed(_on_progress)
 
     # ---- rendering -------------------------------------------------------
 
@@ -337,7 +298,7 @@ class TrayApplet:
 
         window = self._windows.get("status")
         if window is None:
-            window = StatusWindow(self.client, applet=self, progress=self._progress)
+            window = StatusWindow(self.client, applet=self)
             self._windows["status"] = window
         window.show()
         window.raise_()

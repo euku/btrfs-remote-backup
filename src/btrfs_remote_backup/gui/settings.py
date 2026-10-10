@@ -12,7 +12,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from ..config import DEFAULT_CONFIG_PATH, Config, load_config, parse_config
+from ..config import DEFAULT_CONFIG_PATH, Config, parse_config
 from ..core.setup import check_subvolume_warnings, test_destination_connection
 from ..journal import audited
 from .client import DBusBackupClient
@@ -144,6 +144,41 @@ def combo_index(choices: tuple[tuple[str, str], ...], value: str) -> int:
     return 0
 
 
+class DestinationPaths:
+    """The destination path of each type, as edited in the settings window.
+
+    The configuration stores one path per type (``remote_path`` for SSH,
+    ``local_path`` for a local disk).  The window has a single path field, so
+    switching the type swaps its text: the old type's value is kept and the
+    new type's value is shown.
+    """
+
+    def __init__(self, dest_type: str = "ssh", paths: dict[str, str] | None = None) -> None:
+        self.type = dest_type
+        self.paths = {"ssh": "", "local": "", **(paths or {})}
+
+    @classmethod
+    def from_destination(cls, destination: Any) -> DestinationPaths:
+        remote = destination.remote_path
+        local = destination.local_path
+        return cls(
+            destination.type,
+            {"ssh": str(remote) if remote else "", "local": str(local) if local else ""},
+        )
+
+    def switch(self, new_type: str, current_text: str) -> str:
+        """Store ``current_text`` for the old type; return the new type's path."""
+        self.paths[self.type] = current_text
+        self.type = new_type
+        return self.paths.get(new_type, "")
+
+    def as_dict(self, current_text: str) -> dict[str, str | None]:
+        """``path``/``other_path`` in :func:`render_config_toml`'s shape."""
+        self.paths[self.type] = current_text
+        other = "local" if self.type == "ssh" else "ssh"
+        return {"path": current_text, "other_path": self.paths.get(other) or None}
+
+
 def describe_config(config: dict[str, str]) -> list[tuple[str, str]]:
     """Label/value rows for summary display."""
     return [
@@ -159,6 +194,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def __init__(
         self, client: DBusBackupClient | None = None, config_path: Path | None = None
     ) -> None:
+        from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import (
             QCheckBox,
             QComboBox,
@@ -460,11 +496,35 @@ class SettingsWindow:  # pragma: no cover - requires a display
         bottom_layout.addStretch()
         bottom_layout.addWidget(self.btn_close)
 
+        # Shown when the configuration could not be read; saving is blocked
+        # then, because it would overwrite the real file with defaults.
+        self.lbl_load_error = QLabel()
+        self.lbl_load_error.setWordWrap(True)
+        self.lbl_load_error.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.lbl_load_error.setStyleSheet(
+            "color: #b00020; background: #fce8ea; border: 1px solid #b00020; "
+            "border-radius: 4px; padding: 6px;"
+        )
+        self.lbl_load_error.setVisible(False)
+
         main_layout = QVBoxLayout(self.widget)
+        main_layout.addWidget(self.lbl_load_error)
         main_layout.addWidget(self.tab_widget)
         main_layout.addLayout(bottom_layout)
 
         self._loading = False
+        self._dest_paths = DestinationPaths()
+        self._loaded_config: Config | None = None
+
+        from .window_state import remember_window
+
+        remember_window(
+            self.widget,
+            "settings",
+            headers={"sources": self.sources_table.horizontalHeader()},
+        )
         asyncio.get_event_loop().create_task(self.reload())
 
     def show(self) -> None:
@@ -475,6 +535,10 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.widget.activateWindow()
 
     def _on_dest_type_changed(self, dest_type: str) -> None:
+        if not self._loading and dest_type != self._dest_paths.type:
+            self.edit_dest_path.setText(
+                self._dest_paths.switch(dest_type, self.edit_dest_path.text().strip())
+            )
         is_ssh = dest_type == "ssh"
         self.edit_dest_host.setEnabled(is_ssh)
         self.spin_dest_port.setEnabled(is_ssh)
@@ -684,19 +748,57 @@ class SettingsWindow:  # pragma: no cover - requires a display
             self.sources_table.removeRow(row)
 
     async def reload(self) -> None:
-        self._on_reload()
+        from .config_source import ConfigUnavailable, load_current_config
+
+        error = ""
+        try:
+            config: Config | None = await load_current_config(self.client, self.config_path)
+        except FileNotFoundError:
+            # Nothing to overwrite: start from defaults and allow saving.
+            config = None
+            error = (
+                f"{self.config_path} does not exist yet. The values below are "
+                "defaults; saving creates the file."
+            )
+        except ConfigUnavailable as exc:
+            log.error("could not load %s: %s", self.config_path, exc)
+            self._show_load_error(str(exc), blocking=True)
+            return
+        except Exception as exc:  # noqa: BLE001 - invalid TOML or schema
+            log.error("invalid configuration in %s: %s", self.config_path, exc)
+            self._show_load_error(
+                f"{self.config_path} is not a valid configuration:\n{exc}\n\n"
+                "Saving will replace it with the values shown below.",
+                blocking=False,
+            )
+            config = None
+        else:
+            self.lbl_load_error.setVisible(False)
+            self.btn_save.setEnabled(True)
+        if error:
+            self._show_load_error(error, blocking=False)
+        self._populate(config)
+
+    def _show_load_error(self, message: str, *, blocking: bool) -> None:
+        if blocking:
+            message += (
+                "\n\nSaving is disabled so the real configuration is not "
+                "overwritten with default values. Start the backup service "
+                "and press Reload."
+            )
+        self.lbl_load_error.setText(message)
+        self.lbl_load_error.setVisible(True)
+        self.btn_save.setEnabled(not blocking)
 
     def _on_reload(self) -> None:
+        asyncio.get_event_loop().create_task(self.reload())
+
+    def _populate(self, loaded: Config | None) -> None:
         from PyQt6.QtWidgets import QCheckBox, QTableWidgetItem
 
         self._loading = True
-        try:
-            config = load_config(self.config_path)
-            self._loaded_config: Config | None = config
-        except Exception as exc:  # noqa: BLE001
-            log.error("Could not load config file %s: %s", self.config_path, exc)
-            config = Config()
-            self._loaded_config = None
+        self._loaded_config = loaded
+        config = loaded or Config()
 
         # Populate Sources
         self.sources_table.setRowCount(0)
@@ -717,8 +819,13 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         # Populate Destination
         dest = config.destination
+        self._dest_paths = (
+            DestinationPaths.from_destination(dest)
+            if loaded is not None
+            else DestinationPaths(dest.type)
+        )
         self.combo_dest_type.setCurrentText(dest.type)
-        self.edit_dest_path.setText(str(dest.path))
+        self.edit_dest_path.setText(str(dest.path) if loaded is not None else "")
         self.edit_dest_host.setText(dest.host or "")
         self.spin_dest_port.setValue(dest.port)
         self.edit_dest_user.setText(dest.user or "")
@@ -791,7 +898,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         key_val = self.edit_dest_key.text().strip()
         dest = {
             "type": dest_type,
-            "path": self.edit_dest_path.text().strip(),
+            **self._dest_paths.as_dict(self.edit_dest_path.text().strip()),
             "host": self.edit_dest_host.text().strip() if dest_type == "ssh" else None,
             "port": self.spin_dest_port.value() if dest_type == "ssh" else 22,
             "user": user_val if dest_type == "ssh" and user_val else None,
@@ -854,10 +961,11 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         from ..core.remote import make_destination
         from ..core.runner import Runner
+        from ..core.setup import parse_config_dict
 
         config_dict = self.build_config_dict()
         try:
-            cfg = parse_config(config_dict)
+            cfg = parse_config_dict(config_dict)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
                 self.widget,
@@ -907,12 +1015,13 @@ class SettingsWindow:  # pragma: no cover - requires a display
         from ..core.setup import changed_settings, render_config_toml
         from .auth_helper import write_file_privileged
 
+        if not self.btn_save.isEnabled():
+            raise RuntimeError("the current configuration could not be loaded")
         config_dict = self.build_config_dict()
-        parse_config(config_dict)
         toml_str = render_config_toml(config_dict)
         # Compare what will be on disk, not the form's own dict shape.
         new_config = parse_config(tomllib.loads(toml_str))
-        changed = changed_settings(getattr(self, "_loaded_config", None), new_config)
+        changed = changed_settings(self._loaded_config, new_config)
         with audited("save-settings", path=self.config_path, changed=changed or ["(none)"]):
             write_file_privileged(str(self.config_path), toml_str)
         self._loaded_config = new_config
@@ -954,7 +1063,13 @@ class SettingsWindow:  # pragma: no cover - requires a display
             "host": self.edit_dest_host.text().strip(),
             "port": self.spin_dest_port.value(),
             "user": self.edit_dest_user.text().strip(),
-            "path": self.edit_dest_path.text().strip(),
+            # The remote setup is for SSH: offer the SSH path even while the
+            # local type (and its path) is selected.
+            "path": (
+                self.edit_dest_path.text().strip()
+                if self.combo_dest_type.currentText() == "ssh"
+                else self._dest_paths.paths.get("ssh", "")
+            ),
             "key": self.edit_dest_key.text().strip(),
         }
         retention = {

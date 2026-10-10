@@ -119,6 +119,10 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         self.restore_button.clicked.connect(self._on_restore)
 
         self._snapshots: list[dict[str, str]] = []
+
+        from .window_state import remember_window
+
+        remember_window(self.widget, "restore", headers={"files": self.tree.header()})
         asyncio.get_event_loop().create_task(self._load_sources())
 
     def show(self) -> None:

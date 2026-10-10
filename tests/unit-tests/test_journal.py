@@ -204,6 +204,17 @@ class FakeInterface:
     async def call_get_status(self):
         return {"state": "idle"}
 
+    async def call_pause_transfer(self):
+        self.calls.append(("pause-transfer",))
+        return self.result
+
+    async def call_resume_transfer(self):
+        self.calls.append(("resume-transfer",))
+        return True
+
+    async def call_get_config_file(self):
+        return "version = 2\n"
+
 
 def test_client_records_daemon_requests_but_not_queries(caplog):
     from btrfs_remote_backup.gui.client import DBusBackupClient
@@ -224,6 +235,25 @@ def test_client_records_daemon_requests_but_not_queries(caplog):
     assert messages[1].startswith("user action set-schedule: refused mode=daily")
 
 
+def test_client_records_transfer_pause_and_resume(caplog):
+    from btrfs_remote_backup.gui.client import DBusBackupClient
+
+    client = DBusBackupClient()
+    client._iface = FakeInterface(result=False)
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+
+    async def scenario() -> None:
+        assert await client.pause_transfer() is False
+        assert await client.resume_transfer() is True
+        await client.get_config_file()
+
+    asyncio.run(scenario())
+    messages = [r.getMessage() for r in caplog.records if r.name == AUDIT_LOGGER]
+    assert len(messages) == 2
+    assert messages[0].startswith("user action pause-transfer: refused")
+    assert messages[1].startswith("user action resume-transfer: ok")
+
+
 def test_unprivileged_settings_write_is_still_audited(tmp_path, caplog):
     from btrfs_remote_backup.gui import auth_helper
 
@@ -242,7 +272,7 @@ def test_changed_settings_names_only_what_differs():
     base = {
         "version": 2,
         "sources": [{"subvolume": "/home", "name": "home"}],
-        "destination": {"type": "local", "path": "/mnt/backup"},
+        "destination": {"type": "local", "local_path": "/mnt/backup"},
         "retention": {"remote": {"keep_daily": 14}},
     }
     before = parse_config(base)
@@ -268,7 +298,7 @@ def test_cli_restore_is_audited_even_when_quiet(tmp_path, monkeypatch, fake_jour
     config = tmp_path / "config.toml"
     config.write_text(
         'version = 2\n[[source]]\nsubvolume = "/home"\nname = "home"\n'
-        f'[destination]\ntype = "local"\npath = "{tmp_path}"\n'
+        f'[destination]\ntype = "local"\nlocal_path = "{tmp_path}"\n'
     )
     code = main(["-q", "-c", str(config), "restore", "home", "2026-01-01_00-00-00", "doc"])
     assert code == 0
@@ -291,7 +321,7 @@ def test_cli_read_only_and_dry_run_commands_are_not_audited(tmp_path, caplog):
         f'version = 2\n[paths]\nsnapshot_base = "{tmp_path}/snaps"\n'
         f'state = "{tmp_path}/state.db"\nlock = "{tmp_path}/run.lock"\n'
         f'[[source]]\nsubvolume = "{tmp_path}/live/home"\nname = "home"\n'
-        f'[destination]\ntype = "local"\npath = "{tmp_path}/dest"\n'
+        f'[destination]\ntype = "local"\nlocal_path = "{tmp_path}/dest"\n'
     )
     records: list[logging.LogRecord] = []
 

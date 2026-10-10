@@ -63,6 +63,9 @@ class WizardWindow:  # pragma: no cover - requires display
         self.widget = QWidget()
         self.widget.setWindowTitle("btrfs-remote-backup — Setup Wizard")
         self.widget.resize(600, 480)
+        from .window_state import remember_window
+
+        remember_window(self.widget, "setup-wizard")
 
         self.stack = QStackedWidget()
 
@@ -270,8 +273,11 @@ class WizardWindow:  # pragma: no cover - requires display
             self.edit_port.setText(str(destination["port"]))
         if destination.get("user"):
             self.edit_user.setText(str(destination["user"]))
-        if destination.get("path"):
-            self.edit_path.setText(str(destination["path"]))
+        from ..config import destination_path_key
+
+        path_key = destination_path_key(str(destination.get("type") or "ssh"))
+        if destination.get(path_key):
+            self.edit_path.setText(str(destination[path_key]))
         if destination.get("key"):
             self.edit_key_path.setText(str(destination["key"]))
             self.presenter.state.ssh_key_path = str(destination["key"])
@@ -399,9 +405,9 @@ class WizardWindow:  # pragma: no cover - requires display
 
         config_dict = self.presenter.build_config_dict()
         try:
-            from ..config import parse_config
+            from ..core.setup import parse_config_dict
 
-            cfg = parse_config(config_dict)
+            cfg = parse_config_dict(config_dict)
             warnings, command = test_destination_connection(cfg.destination)
             message = "Destination is reachable and verified!"
             if warnings:
@@ -475,9 +481,9 @@ class WizardWindow:  # pragma: no cover - requires display
                 )
                 self.presenter.state.ssh_key_path = str(key_path)
                 config_dict["destination"]["key"] = str(key_path)  # type: ignore[index]
-                from ..config import parse_config
+                from ..core.setup import parse_config_dict
 
-                candidate = parse_config(config_dict)
+                candidate = parse_config_dict(config_dict)
                 admin_key_text = self.edit_admin_key.text().strip()
                 admin_target = self.presenter.state.admin_target
                 save_last_setup(

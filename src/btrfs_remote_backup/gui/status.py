@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import html as _html
 import logging
-from collections import deque
+import time
 from typing import Any
 
 from PyQt6.QtCore import Qt
@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import QTextEdit
 from ..i18n import _
 from .client import DBusBackupClient
 from .history import format_run, status_icon
-from .presenter import build_view
+from .presenter import build_view, status_buttons
+from .progress import CHART_SECONDS, STALL_SECONDS, SpeedSampler, speed_axis, time_axis
 
 log = logging.getLogger(__name__)
 
@@ -98,84 +99,124 @@ def _format_duration(seconds: float) -> str:
 
 
 class SpeedChart:
-    """A tiny QWidget that draws a 60-second sparkline of transfer speed."""
+    """A QWidget drawing transfer speed over the last 60 seconds, with axes."""
 
     def __init__(self) -> None:
-        from PyQt6.QtCore import QPointF
-        from PyQt6.QtGui import QColor, QPainter, QPalette
         from PyQt6.QtWidgets import QWidget
 
-        self._QPointF = QPointF
-        self._history: deque[tuple[float, float]] = deque(maxlen=60)
-        self._max_bps: float = 1.0
+        self._points: list[tuple[float, float]] = []
         outer = self
 
         class _ChartWidget(QWidget):
             def __init__(self) -> None:
                 super().__init__()
-                self.setMinimumHeight(60)
+                self.setMinimumHeight(150)
 
             def paintEvent(self, event):  # noqa: N802
+                from PyQt6.QtGui import QPainter
+
                 painter = QPainter(self)
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                outer._paint(painter, self.width(), self.height())
+                outer._paint(painter, self, self.width(), self.height())
 
         self._widget = _ChartWidget()
-        palette = self._widget.palette()
-        self._bg = palette.color(QPalette.ColorRole.Base)
-        self._fg = QColor(52, 128, 235)
-        self._grid = QColor(120, 120, 120, 80)
 
-    def _paint(self, painter, w: int, h: int) -> None:
-        from PyQt6.QtGui import QPen
+    def _paint(self, painter, widget, w: int, h: int) -> None:  # pragma: no cover - display
+        from PyQt6.QtCore import QPointF, QRectF, Qt
+        from PyQt6.QtGui import QColor, QPalette, QPen
 
-        QPointF = self._QPointF
+        palette = widget.palette()
+        text_color = palette.color(QPalette.ColorRole.WindowText)
+        grid_color = QColor(text_color)
+        grid_color.setAlpha(50)
+        line_color = palette.color(QPalette.ColorRole.Highlight)
 
-        painter.fillRect(0, 0, w, h, self._bg)
-        pen = QPen(self._grid)
-        pen.setWidth(1)
-        painter.setPen(pen)
-        for frac in (0.25, 0.5, 0.75):
-            y = int(h * frac)
-            painter.drawLine(0, y, w, y)
-        if not self._history:
+        metrics = painter.fontMetrics()
+        ticks = speed_axis(max((bps for _ago, bps in self._points), default=0.0))
+        labels = [_format_speed(t) for t in ticks]
+        left = max(metrics.horizontalAdvance(label) for label in labels) + 10
+        right = metrics.horizontalAdvance("now") // 2 + 4
+        top = metrics.height() // 2 + 2
+        bottom = metrics.height() + 8
+        plot_w = max(w - left - right, 10)
+        plot_h = max(h - top - bottom, 10)
+
+        painter.fillRect(0, 0, w, h, palette.color(QPalette.ColorRole.Base))
+
+        def x_of(ago: float) -> float:
+            return left + plot_w * (1 - min(max(ago, 0.0), CHART_SECONDS) / CHART_SECONDS)
+
+        def y_of(bps: float) -> float:
+            return top + plot_h - (bps / ticks[-1]) * plot_h
+
+        # Y axis: grid lines and speed labels.
+        for value, label in zip(ticks, labels, strict=True):
+            y = y_of(value)
+            painter.setPen(QPen(grid_color, 1))
+            painter.drawLine(QPointF(left, y), QPointF(left + plot_w, y))
+            painter.setPen(text_color)
+            painter.drawText(
+                QRectF(0, y - metrics.height() / 2, left - 6, metrics.height()),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                label,
+            )
+        # X axis: one tick every 15 seconds, "now" at the right edge.
+        for ago, label in time_axis():
+            x = x_of(ago)
+            painter.setPen(QPen(grid_color, 1))
+            painter.drawLine(QPointF(x, top), QPointF(x, top + plot_h))
+            painter.setPen(text_color)
+            width = metrics.horizontalAdvance(label)
+            painter.drawText(
+                QRectF(x - width / 2 - 2, top + plot_h + 4, width + 4, metrics.height()),
+                int(Qt.AlignmentFlag.AlignCenter),
+                label,
+            )
+        painter.setPen(QPen(text_color, 1))
+        painter.drawLine(QPointF(left, top), QPointF(left, top + plot_h))
+        painter.drawLine(QPointF(left, top + plot_h), QPointF(left + plot_w, top + plot_h))
+
+        if len(self._points) < 2:
             return
-        pen = QPen(self._fg)
-        pen.setWidth(2)
+        pen = QPen(line_color, 2)
         painter.setPen(pen)
-        n = len(self._history)
-        points: list[QPointF] = []
-        for i, (_t, bps) in enumerate(self._history):
-            frac_x = i / max(n - 1, 1) if n > 1 else 1.0
-            x = int(w * frac_x)
-            y = int(h - (bps / self._max_bps) * (h - 4) - 2)
-            y = max(2, min(h - 2, y))
-            points.append(QPointF(float(x), float(y)))
+        points = [QPointF(x_of(ago), y_of(bps)) for ago, bps in self._points]
         for i in range(1, len(points)):
             painter.drawLine(points[i - 1], points[i])
 
-    def set_history(self, history: list[tuple[float, float]]) -> None:
-        self._history = deque(history, maxlen=60)
-        if self._history:
-            peak = max(bps for _, bps in self._history)
-            self._max_bps = max(peak * 1.2, 1.0)
-        else:
-            self._max_bps = 1.0
+    def set_points(self, points: list[tuple[float, float]]) -> None:
+        """``(seconds_ago, bps)`` pairs, oldest first."""
+        self._points = list(points)
         self._widget.update()
 
     def qwidget(self):
         return self._widget
 
 
-class StatusWindow:  # pragma: no cover - requires a display
-    """Overview window showing current status, recent backups, and navigation."""
+#: How often the open status window asks the daemon for its state.
+POLL_INTERVAL_MS = 1000
+#: A status call slower than this counts as "service not responding".
+POLL_TIMEOUT_SECONDS = 5.0
+#: While unreachable, how often to try to reconnect.
+RECONNECT_SECONDS = 10.0
+#: Status fields whose change needs a full reload (banner, buttons, runs).
+RELOAD_KEYS = (
+    "state",
+    "last_error",
+    "last_success",
+    "paused_until",
+    "destination_check",
+    "destination_error",
+    "transfer_paused",
+    "source",
+)
 
-    def __init__(
-        self,
-        client: DBusBackupClient,
-        applet: Any | None = None,
-        progress: dict | None = None,
-    ) -> None:
+
+class StatusWindow:  # pragma: no cover - requires a display
+    """Overview window showing current status, recent runs, and navigation."""
+
+    def __init__(self, client: DBusBackupClient, applet: Any | None = None) -> None:
+        from PyQt6.QtCore import QTimer
         from PyQt6.QtWidgets import (
             QGroupBox,
             QHBoxLayout,
@@ -188,15 +229,24 @@ class StatusWindow:  # pragma: no cover - requires a display
             QWidget,
         )
 
+        from .window_state import remember_window
+
         self.client = client
         self.applet = applet
-        self._progress = progress
         self._last_check_output: str = ""
         self._setup_wizard_auto_launched = False
 
+        # Liveness polling state.
+        self._sampler = SpeedSampler()
+        self._polling = False
+        self._reloading = False
+        self._reachable: bool | None = None
+        self._last_key: tuple[str, ...] | None = None
+        self._last_reconnect = 0.0
+
         self.widget = QWidget()
         self.widget.setWindowTitle("Btrfs Remote Backup — Status & Overview")
-        self.widget.resize(760, 660)
+        self.widget.resize(760, 700)
 
         # Status Summary Box
         self.status_box = QGroupBox("Current Status")
@@ -238,14 +288,16 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.progress_box = QGroupBox("Transfer Progress")
         progress_layout = QVBoxLayout(self.progress_box)
         self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 0)  # busy by default
-        self.progress_bar.setVisible(False)
+        self.progress_bar.setRange(0, 0)  # indeterminate (btrfs has no total)
 
         self.lbl_progress = QLabel()
         self.lbl_progress.setWordWrap(True)
-        self.lbl_progress.setVisible(False)
+        self.lbl_stall = QLabel()
+        self.lbl_stall.setWordWrap(True)
+        self.lbl_stall.setStyleSheet("color: #b00020;")
+        self.lbl_stall.setVisible(False)
 
-        # Stats row: sent, speed, elapsed/ETA
+        # Stats row: sent, speed, elapsed
         stats_layout = QHBoxLayout()
         self.lbl_sent = QLabel("—")
         self.lbl_speed = QLabel("—")
@@ -265,12 +317,12 @@ class StatusWindow:  # pragma: no cover - requires a display
         # Speed chart
         self.speed_chart = SpeedChart()
         chart_box = QVBoxLayout()
-        chart_caption = QLabel("Speed (last 60 seconds):")
-        chart_box.addWidget(chart_caption)
+        chart_box.addWidget(QLabel(f"Speed (last {CHART_SECONDS} seconds):"))
         chart_box.addWidget(self.speed_chart.qwidget())
 
         progress_layout.addWidget(self.progress_bar)
         progress_layout.addWidget(self.lbl_progress)
+        progress_layout.addWidget(self.lbl_stall)
         progress_layout.addLayout(stats_layout)
         progress_layout.addLayout(chart_box)
         self.progress_box.setVisible(False)
@@ -281,12 +333,15 @@ class StatusWindow:  # pragma: no cover - requires a display
         status_layout.addWidget(self.lbl_destination)
         status_layout.addWidget(self.progress_box)
 
-        # Quick Actions Layout
+        # Quick Actions Layout.  While a backup runs, "pause" holds the
+        # transfer; otherwise it suspends scheduled runs.
         btn_layout = QHBoxLayout()
         self.btn_backup = QPushButton(_("Back Up Now"))
         self.btn_cancel = QPushButton(_("Cancel Backup"))
-        self.btn_pause = QPushButton("Pause")
-        self.btn_resume = QPushButton("Resume")
+        self.btn_pause_transfer = QPushButton(_("Pause Backup"))
+        self.btn_resume_transfer = QPushButton(_("Resume Backup"))
+        self.btn_pause = QPushButton(_("Pause Automatic Backups"))
+        self.btn_resume = QPushButton(_("Resume Automatic Backups"))
         self.btn_refresh = QPushButton("Refresh")
         self.btn_start_service = QPushButton("Start Backup Service")
         self.btn_start_service.setToolTip(
@@ -294,18 +349,23 @@ class StatusWindow:  # pragma: no cover - requires a display
             "is running but unreachable."
         )
 
-        btn_layout.addWidget(self.btn_backup)
-        btn_layout.addWidget(self.btn_cancel)
-        btn_layout.addWidget(self.btn_pause)
-        btn_layout.addWidget(self.btn_resume)
-        btn_layout.addWidget(self.btn_refresh)
-        btn_layout.addWidget(self.btn_start_service)
+        for button in (
+            self.btn_backup,
+            self.btn_cancel,
+            self.btn_pause_transfer,
+            self.btn_resume_transfer,
+            self.btn_pause,
+            self.btn_resume,
+            self.btn_refresh,
+            self.btn_start_service,
+        ):
+            btn_layout.addWidget(button)
         btn_layout.addStretch()
 
         status_layout.addLayout(btn_layout)
 
-        # Recent Backups Box
-        history_box = QGroupBox("Recent Backups")
+        # Recent Backup Runs Box
+        history_box = QGroupBox("Recent Backup Runs")
         history_layout = QVBoxLayout(history_box)
 
         self.table = QTableWidget(0, 4)
@@ -320,7 +380,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         history_layout.addWidget(self.table)
 
         # Navigation / Window Links
-        nav_box = QGroupBox("Actions & Tools")
+        nav_box = QGroupBox("Actions && Tools")
         nav_layout = QHBoxLayout(nav_box)
 
         self.btn_nav_restore = QPushButton(_("Restore Files…"))
@@ -340,6 +400,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         # Connect button signals
         self.btn_backup.clicked.connect(self._on_backup)
         self.btn_cancel.clicked.connect(self._on_cancel)
+        self.btn_pause_transfer.clicked.connect(self._on_pause_transfer)
+        self.btn_resume_transfer.clicked.connect(self._on_resume_transfer)
         self.btn_pause.clicked.connect(self._on_pause)
         self.btn_resume.clicked.connect(self._on_resume)
         self.btn_refresh.clicked.connect(self._on_refresh)
@@ -348,6 +410,18 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_nav_restore.clicked.connect(self._on_nav_restore)
         self.btn_nav_history.clicked.connect(self._on_nav_history)
         self.btn_nav_settings.clicked.connect(self._on_nav_settings)
+
+        remember_window(
+            self.widget, "status", headers={"runs": self.table.horizontalHeader()}
+        )
+
+        # Poll once per second while visible: keeps the chart regular, shows
+        # a stuck transfer as speed 0, and notices a crashed or hung daemon
+        # even when no signal arrives.
+        self._timer = QTimer(self.widget)
+        self._timer.setInterval(POLL_INTERVAL_MS)
+        self._timer.timeout.connect(self._on_tick)
+        self._timer.start()
 
         asyncio.get_event_loop().create_task(self.reload())
 
@@ -380,9 +454,163 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.widget.activateWindow()
 
     async def reload(self) -> None:
-        await self._reload_status()
-        await self._reload_runs()
+        if self._reloading:
+            return
+        self._reloading = True
+        try:
+            await self._reload_status()
+            await self._reload_runs()
+        finally:
+            self._reloading = False
 
+    # ---- liveness polling ------------------------------------------------
+
+    def _on_tick(self) -> None:
+        if self.widget.isVisible() and not self._polling and not self._reloading:
+            asyncio.get_event_loop().create_task(self._poll())
+
+    async def _poll(self) -> None:
+        self._polling = True
+        try:
+            now = time.monotonic()
+            if not self.client.connected:
+                # Unreachable: retry now and then, without re-running the
+                # (privileged) diagnostics on every tick.
+                if now - self._last_reconnect < RECONNECT_SECONDS:
+                    return
+                self._last_reconnect = now
+                try:
+                    await self.client.connect()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("backup service still unreachable: %s", exc)
+                    return
+            try:
+                status = await self.client.get_status(timeout=POLL_TIMEOUT_SECONDS)
+            except Exception as exc:  # noqa: BLE001
+                if self._reachable is not False:
+                    log.warning("lost the backup service: %s", exc)
+                    self._last_reconnect = now
+                    await self.reload()
+                return
+            key = tuple(status.get(name, "") for name in RELOAD_KEYS)
+            if self._reachable is not True or key != self._last_key:
+                await self.reload()
+            elif status.get("state") == "running":
+                self._render_progress(status)
+        finally:
+            self._polling = False
+
+    async def _reload_status(self) -> None:
+        connection_error: str | None = None
+        if not self.client.connected:
+            try:
+                await self.client.connect()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("reconnection attempt failed: %s", exc)
+
+        try:
+            status = await self.client.get_status(timeout=POLL_TIMEOUT_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            log.error("could not load status in status window: %s", exc)
+            err = str(exc) or "the backup service is not responding"
+            status = {"state": "error", "last_error": err}
+            # A failed or timed-out call disconnects the client.
+            connection_error = await self._daemon_unreachable_full_message(err)
+
+        self._reachable = connection_error is None
+        self._last_key = (
+            tuple(status.get(name, "") for name in RELOAD_KEYS)
+            if connection_error is None
+            else None
+        )
+
+        view = build_view(status)
+        self.lbl_title.setText(view.title)
+        self.lbl_detail.setText(view.tooltip)
+        self.lbl_destination.setText(view.destination_info)
+        self.lbl_destination.setVisible(bool(view.destination_info))
+
+        has_error = False
+        if connection_error:
+            has_error = True
+            self._set_warning_html(
+                "<b>Backup service unreachable</b><br><br>"
+                + _html_escape(connection_error).replace("\n", "<br>")
+            )
+            self._maybe_auto_setup_wizard(connection_error)
+        else:
+            state = status.get("state", "")
+            dest_check = status.get("destination_check", "")
+            dest_err = status.get("destination_error", "")
+            last_error = status.get("last_error", "")
+            if state == "error" and last_error:
+                has_error = True
+                first = last_error.splitlines()[0]
+                self._set_warning_html(f"<b>Backup error</b><br>{_html_escape(first)}")
+                self._maybe_auto_setup_wizard(last_error)
+            elif dest_check == "failed" and dest_err:
+                has_error = True
+                self._set_warning_html(
+                    "<b>Destination check failed</b><br>"
+                    + _html_escape(dest_err.splitlines()[0])
+                )
+                self._maybe_auto_setup_wizard(dest_err)
+            else:
+                self.lbl_daemon_warning.setVisible(False)
+
+        buttons = status_buttons(view, reachable=connection_error is None)
+        self.btn_backup.setVisible(buttons.backup)
+        self.btn_cancel.setVisible(buttons.cancel)
+        self.btn_pause_transfer.setVisible(buttons.pause_transfer)
+        self.btn_resume_transfer.setVisible(buttons.resume_transfer)
+        self.btn_pause.setVisible(buttons.pause_schedule)
+        self.btn_resume.setVisible(buttons.resume_schedule)
+        self.btn_refresh.setVisible(has_error)
+        self.btn_start_service.setVisible(connection_error is not None)
+
+        if status.get("state") == "running" and connection_error is None:
+            self._render_progress(status)
+        else:
+            self._sampler.reset()
+            self.progress_box.setVisible(False)
+
+    def _render_progress(self, status: dict[str, str]) -> None:
+        """Show the running transfer; called once per poll (about 1 Hz)."""
+        now = time.monotonic()
+        source = status.get("source", "")
+        message = status.get("message", "")
+        stage = status.get("stage", "")
+        paused = status.get("transfer_paused") == "true"
+        bytes_sent = int(float(status.get("bytes_sent") or 0))
+        elapsed = float(status.get("elapsed") or 0)
+
+        # Outside the transfer stage the counter is 0, so the speed is too.
+        speed = self._sampler.sample(now, bytes_sent)
+
+        self.progress_box.setVisible(True)
+        self.progress_bar.setRange(0, 0 if not paused else 1)
+        title = f"Backing up {source}" if source else "Backing up"
+        if paused:
+            title = f"{title} — paused"
+        elif message:
+            title = f"{title} — {message}"
+        self.lbl_progress.setText(title)
+
+        stalled = self._sampler.stalled_for(now)
+        if stage == "transfer" and not paused and stalled >= STALL_SECONDS:
+            self.lbl_stall.setText(
+                f"No data has been transferred for {_format_duration(stalled)}. "
+                "The connection or the destination may be stuck; you can "
+                "cancel the backup and try again."
+            )
+            self.lbl_stall.setVisible(True)
+        else:
+            self.lbl_stall.setVisible(False)
+
+        self.lbl_sent.setText(_format_bytes(bytes_sent))
+        self.lbl_speed.setText(_format_speed(speed))
+        self.lbl_elapsed.setText(_format_duration(elapsed))
+        self.speed_chart.set_points(self._sampler.points(now))
     RECOVERY_HINT = (
         "Try these commands in a terminal:\n"
         "  sudo systemctl restart btrfs-remote-backup-daemon\n"
@@ -434,18 +662,36 @@ class StatusWindow:  # pragma: no cover - requires a display
         asyncio.get_event_loop().create_task(self._run_remote_setup())
 
     async def _run_remote_setup(self) -> None:
+        from .config_source import load_config_for_update
         from .remote_setup import (
             RemoteSetupWizard,
             run_guarded_remote_setup,
             save_setup_result,
         )
 
+        # Read the current (root-owned) configuration first, so the setup only
+        # replaces the destination and retention instead of the whole file.
+        base, problem = await load_config_for_update(self.client)
+
         def run_wizard() -> bool:
+            from PyQt6.QtWidgets import QMessageBox
+
             wizard = RemoteSetupWizard(parent=self.widget)
             if not (wizard.exec() and wizard.result):
                 return False
+            if problem:
+                answer = QMessageBox.question(
+                    self.widget,
+                    "Replace the configuration?",
+                    "The current configuration could not be read:\n"
+                    f"{problem}\n\nWrite a new configuration from the remote setup "
+                    "values and the detected subvolumes? Settings that are not part "
+                    "of the remote setup (sources, schedule, paths) are reset.",
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return False
             try:
-                save_setup_result(wizard.result, wizard.retention)
+                save_setup_result(wizard.result, wizard.retention, base=base)
             except Exception as exc:  # noqa: BLE001
                 log.error("could not save the remote setup result: %s", exc)
                 return False
@@ -453,106 +699,6 @@ class StatusWindow:  # pragma: no cover - requires a display
 
         await run_guarded_remote_setup(self.client, self.widget, run_wizard)
         await self.reload()
-
-    async def _reload_status(self) -> None:
-        connection_error: str | None = None
-        if not self.client.connected:
-            try:
-                await self.client.connect()
-            except Exception as exc:  # noqa: BLE001
-                log.debug("reconnection attempt failed: %s", exc)
-
-        try:
-            status = await self.client.get_status()
-        except Exception as exc:  # noqa: BLE001
-            log.error("could not load status in status window: %s", exc)
-            err = str(exc)
-            status = {"state": "error", "last_error": err}
-            if "not connected" in err.lower() or self.client.connected is False:
-                connection_error = await self._daemon_unreachable_full_message(err)
-            else:
-                connection_error = err
-
-        view = build_view(status)
-        self.lbl_title.setText(view.title)
-        self.lbl_detail.setText(view.tooltip)
-        self.lbl_destination.setText(view.destination_info)
-        self.lbl_destination.setVisible(bool(view.destination_info))
-
-        has_error = False
-        if connection_error:
-            has_error = True
-            self._set_warning_html(
-                "<b>Backup service unreachable</b><br><br>"
-                + _html_escape(connection_error).replace("\n", "<br>")
-            )
-            self._maybe_auto_setup_wizard(connection_error)
-        else:
-            state = status.get("state", "")
-            dest_check = status.get("destination_check", "")
-            dest_err = status.get("destination_error", "")
-            last_error = status.get("last_error", "")
-            if state == "error" and last_error:
-                has_error = True
-                first = last_error.splitlines()[0]
-                self._set_warning_html(f"<b>Backup error</b><br>{_html_escape(first)}")
-                self._maybe_auto_setup_wizard(last_error)
-            elif dest_check == "failed" and dest_err:
-                has_error = True
-                self._set_warning_html(
-                    "<b>Destination check failed</b><br>"
-                    + _html_escape(dest_err.splitlines()[0])
-                )
-                self._maybe_auto_setup_wizard(dest_err)
-            else:
-                self.lbl_daemon_warning.setVisible(False)
-
-        self.btn_backup.setVisible(view.can_backup and connection_error is None)
-        self.btn_cancel.setVisible(view.can_cancel and connection_error is None)
-        self.btn_pause.setVisible(
-            not view.is_paused and not view.can_cancel and connection_error is None
-        )
-        self.btn_resume.setVisible(
-            view.is_paused and not view.can_cancel and connection_error is None
-        )
-        self.btn_refresh.setVisible(has_error)
-        self.btn_start_service.setVisible(connection_error is not None)
-
-        # Show progress UI if a transfer is currently running.
-        is_running = status.get("state") == "running" and connection_error is None
-        if is_running:
-            p = self._progress if self._progress else {}
-            self.update_progress(p, force_show=True)
-        else:
-            self.progress_box.setVisible(False)
-
-    def update_progress(self, p: dict, *, force_show: bool = False) -> None:
-        stage = p.get("stage", "")
-        if not stage and not force_show:
-            self.progress_box.setVisible(False)
-            return
-        self.progress_box.setVisible(True)
-        source = p.get("source", "")
-        message = p.get("message", "")
-        bytes_sent = int(p.get("bytes_sent", 0) or 0)
-        speed_bps = int(p.get("speed_bps", 0) or 0)
-        elapsed = float(p.get("elapsed", 0) or 0)
-
-        self.progress_bar.setVisible(True)
-        self.progress_bar.setRange(0, 0)  # indeterminate (btrfs has no total)
-        self.lbl_progress.setVisible(True)
-        title = f"Backing up {source}" if source else "Backing up"
-        if message:
-            title = f"{title} — {message}"
-        self.lbl_progress.setText(title)
-
-        self.lbl_sent.setText(_format_bytes(bytes_sent))
-        self.lbl_speed.setText(_format_speed(speed_bps))
-        self.lbl_elapsed.setText(_format_duration(elapsed))
-
-        # Update chart.
-        history = p.get("speed_history", [])
-        self.speed_chart.set_history(list(history))
 
     async def _reload_runs(self) -> None:
         from PyQt6.QtGui import QIcon
@@ -587,23 +733,66 @@ class StatusWindow:  # pragma: no cover - requires a display
             asyncio.get_event_loop().create_task(_do_backup())
 
     def _on_cancel(self) -> None:
-        if self.applet:
-            self.applet.action_cancel()
-            asyncio.get_event_loop().create_task(self.reload())
+        asyncio.get_event_loop().create_task(
+            self._control(self.client.cancel_backup, "Could not cancel the backup")
+        )
+
+    def _on_pause_transfer(self) -> None:
+        asyncio.get_event_loop().create_task(
+            self._control(self.client.pause_transfer, "Could not pause the backup")
+        )
+
+    def _on_resume_transfer(self) -> None:
+        asyncio.get_event_loop().create_task(
+            self._control(self.client.resume_transfer, "Could not resume the backup")
+        )
 
     def _on_pause(self) -> None:
-        if self.applet:
-            async def _do_pause():
-                await self.applet._pause(60)
-                await self.reload()
-            asyncio.get_event_loop().create_task(_do_pause())
+        asyncio.get_event_loop().create_task(
+            self._control(
+                lambda: self.client.pause(60), "Could not pause automatic backups"
+            )
+        )
 
     def _on_resume(self) -> None:
-        if self.applet:
-            async def _do_resume():
-                await self.applet._resume()
-                await self.reload()
-            asyncio.get_event_loop().create_task(_do_resume())
+        asyncio.get_event_loop().create_task(
+            self._control(self.client.resume, "Could not resume automatic backups")
+        )
+
+    async def _control(self, call, failure_title: str) -> None:
+        """Send one control request to the daemon and show the outcome.
+
+        Talks to the daemon directly instead of through the tray, so the
+        buttons work whatever opened this window, and a refusal (polkit
+        denied, the run already finished) is reported instead of ignored.
+        """
+        from PyQt6.QtWidgets import QMessageBox
+
+        from .remote_setup import run_modal
+
+        # Dialogs go through run_modal: a nested Qt loop inside this task
+        # would re-enter the 1 Hz polling tasks.
+        try:
+            if not self.client.connected:
+                await self.client.connect()
+            accepted = await call()
+        except Exception as exc:  # noqa: BLE001
+            log.error("%s: %s", failure_title, exc)
+            message = str(exc)
+            await run_modal(lambda: QMessageBox.warning(self.widget, failure_title, message))
+            accepted = True  # already reported
+        if not accepted:
+            await run_modal(
+                lambda: QMessageBox.information(
+                    self.widget,
+                    failure_title,
+                    "The backup service declined the request; "
+                    "the backup may already have finished.",
+                )
+            )
+        await self.reload()
+        if self.applet is not None:
+            self.applet.schedule_refresh()
 
     def _on_refresh(self) -> None:
         asyncio.get_event_loop().create_task(self.reload())

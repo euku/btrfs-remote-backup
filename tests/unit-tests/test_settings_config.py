@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from btrfs_remote_backup.config import parse_config
+from btrfs_remote_backup.core.setup import parse_config_dict, render_config_toml
 from btrfs_remote_backup.gui.settings import path_problem
 
 
@@ -16,6 +16,7 @@ def test_build_config_dict_schema():
         "destination": {
             "type": "ssh",
             "path": "/mnt/backup",
+            "other_path": "/media/usb",
             "host": "backup.example.com",
             "port": 22,
             "user": "backup",
@@ -53,7 +54,13 @@ def test_build_config_dict_schema():
         },
     }
 
-    parsed = parse_config(config_dict)
+    parsed = parse_config_dict(config_dict)
+    assert parsed.destination.path.as_posix() == "/mnt/backup"
+    assert parsed.destination.local_path.as_posix() == "/media/usb"
+    rendered = render_config_toml(config_dict)
+    assert 'remote_path = "/mnt/backup"' in rendered
+    assert 'local_path = "/media/usb"' in rendered
+    assert "\npath = " not in rendered
     assert parsed.version == 2
     assert len(parsed.sources) == 2
     assert parsed.sources[0].name == "root"

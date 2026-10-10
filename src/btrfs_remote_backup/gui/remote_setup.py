@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ..config import DEFAULT_SSH_KEY, DEFAULT_SSH_KNOWN_HOSTS, DEFAULT_SSH_USER
+from ..config import DEFAULT_SSH_KEY, DEFAULT_SSH_KNOWN_HOSTS, DEFAULT_SSH_USER, Config
 from ..core.remote_provision import destination_values, run_remote_setup
 from ..core.setup import (
     DEFAULT_DEST_PATH,
@@ -170,22 +170,26 @@ def save_setup_result(
     destination: dict[str, Any],
     retention: dict[str, int],
     config_path: Path | None = None,
+    *,
+    base: Config | None = None,
 ) -> None:
     """Persist working setup values into the configuration file.
 
-    The current configuration is loaded and updated when readable; otherwise
-    a fresh configuration is written so the guided setup can complete from an
-    unusable (e.g. permission-denied) state.  The write goes through the
-    privileged helper, so a root-owned file is fine.
+    ``base`` is the current configuration, read by the caller (it is
+    root-owned, see :mod:`.config_source`).  Only the destination and the
+    retention are replaced.  Without a ``base`` a fresh configuration is
+    written from the detected subvolumes, so the guided setup can complete
+    from an unusable state -- callers must ask before doing that to a file
+    that exists.  The write goes through the privileged helper.
     """
-    from ..config import DEFAULT_CONFIG_PATH, load_config
+    from ..config import DEFAULT_CONFIG_PATH
     from ..core.setup import config_to_dict, detect_subvolumes, render_config_toml
     from .auth_helper import write_file_privileged
 
     config_path = Path(config_path or DEFAULT_CONFIG_PATH)
-    try:
-        data = config_to_dict(load_config(config_path))
-    except Exception:  # noqa: BLE001 - unusable config: start from the guided values
+    if base is not None:
+        data = config_to_dict(base)
+    else:
         detected, _warnings = detect_subvolumes()
         sources = [
             {
@@ -209,8 +213,15 @@ def save_setup_result(
             "local_retention": dict(PRESETS["balanced"]["local_retention"]),
             "behaviour": {"allow_full_send": "ask", "notify": "errors"},
         }
-    merged = dict(data.get("destination") or {})
+    previous = dict(data.get("destination") or {})
+    merged = dict(previous)
+    # Remote setup always produces an SSH destination.  A local path that was
+    # active so far is kept as the inactive (local_path) one.
+    if previous.get("type", "ssh") != "ssh":
+        merged["other_path"] = previous.get("path")
+        merged["path"] = None
     merged.update({key: value for key, value in destination.items() if value is not None})
+    merged["type"] = "ssh"
     data["destination"] = merged
     if retention:
         data["retention"] = dict(retention)
@@ -419,6 +430,9 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         self.wizard = _Wizard(parent)
         self.wizard.setWindowTitle("Remote Setup Wizard")
         self.wizard.resize(640, 480)
+        from .window_state import remember_window
+
+        remember_window(self.wizard, "remote-setup")
 
         host = str(current.get("host") or "")
         port = int(current.get("port") or 22)

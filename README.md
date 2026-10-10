@@ -76,6 +76,18 @@ The example file documents every option. The essentials are the `[[source]]`
 entries (which subvolumes to protect) and the `[destination]` block (where they
 go). See `DESIGN.md` §5 for the full schema.
 
+The destination path has one key per destination type: `remote_path` is used
+when `type = "ssh"` and `local_path` when `type = "local"`. Both may be set, so
+switching the type keeps the other path. The former single `path` key is no
+longer accepted; rename it to the key matching your `type`:
+
+```toml
+[destination]
+type = "ssh"
+remote_path = "/mnt/backup-disk/btrfs-remote-backup"
+local_path  = "/mnt/usb-backup/btrfs-remote-backup"   # optional, used for type = "local"
+```
+
 ## Usage
 
 ```bash
@@ -139,6 +151,46 @@ settings requires admin. Adjust
 The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
 Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
 is more than two days old.
+
+The **Status & Overview** window:
+
+- While a backup runs, it shows the bytes sent, the speed and the elapsed
+  time. A chart plots the speed over the last 60 seconds, with a time axis
+  and a speed axis, and it advances once per second.
+  - A transfer that is stuck shows a speed of 0.
+  - After 30 seconds without any data, the window warns that the connection
+    may be stalled.
+- **Cancel Backup** stops the run immediately. The running `btrfs send |
+  receive` pipeline is terminated and the partial snapshot is rolled back.
+  The run is recorded as `cancelled`, not as a failure.
+- **Pause Backup** holds the transfer without aborting it. No data is sent
+  until you press **Resume Backup**, and the transfer then continues where it
+  stopped.
+- While no backup runs, the window offers **Pause/Resume Automatic Backups**
+  for the schedule instead.
+- The window checks the backup service every second. If the service crashes
+  or stops responding, the window reports it and offers to restart it.
+- A run that a crashed service left behind is marked `interrupted` the next
+  time the service starts.
+- **Recent Backup Runs** lists every run, including failed and cancelled
+  ones.
+
+**Snapshot History** lists the snapshots that exist, per source, and shows
+whether each one is kept locally and/or on the destination. It is the GUI
+counterpart of `btrfs-remote-backup list`.
+
+**Settings** shows the values from `/etc/btrfs-remote-backup/config.toml`.
+- That file is readable only by root, so the window reads it through the
+  backup service.
+- If neither works, the window says so and disables saving. Otherwise
+  saving would overwrite your configuration with default values.
+- Switching the destination type switches the path field between
+  `remote_path` and `local_path`.
+
+The GUI remembers the size and position of every window and the column widths
+of every table in `~/.config/btrfs-remote-backup/gui-state.ini`, and restores
+them the next time it starts. On Plasma Wayland the compositor places the
+windows itself, so only their size is restored there.
 
 ### Logs
 

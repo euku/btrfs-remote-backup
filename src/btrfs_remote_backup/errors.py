@@ -43,3 +43,7 @@ class FullSendRequired(BtrfsRemoteBackupError):
 
 class LockError(BtrfsRemoteBackupError):
     """Another instance holds the run lock."""
+
+
+class BackupCancelled(BtrfsRemoteBackupError):
+    """The user cancelled the run; partial results have been rolled back."""

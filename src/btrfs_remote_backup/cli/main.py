@@ -23,7 +23,6 @@ from ..config import (
     DEFAULT_SSH_USER,
     Config,
     load_config,
-    parse_config,
 )
 from ..core.btrfs import Btrfs
 from ..core.lock import RunLock
@@ -311,8 +310,14 @@ def _apply_existing_setup_defaults(
             raise ConfigError("destination port in the existing configuration is invalid") from exc
     if args.user is None and destination.get("user"):
         args.user = str(destination["user"])
-    if args.path is None and destination.get("path"):
-        args.path = str(destination["path"])
+    from ..config import destination_path_key
+
+    dest_type = args.type or "ssh"
+    if args.path is None and destination.get(destination_path_key(dest_type)):
+        args.path = str(destination[destination_path_key(dest_type)])
+    # The inactive type's path is kept, so a later type switch finds it again.
+    other_key = destination_path_key("local" if dest_type == "ssh" else "ssh")
+    args.other_path = destination.get(other_key) or None
     if args.key is None and destination.get("key"):
         args.key = Path(str(destination["key"]))
     args.known_hosts = destination.get("known_hosts")
@@ -622,6 +627,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     destination = {
         "type": args.type,
         "path": args.path,
+        "other_path": getattr(args, "other_path", None),
         "host": host if args.type == "ssh" else None,
         "port": args.port if args.type == "ssh" else 22,
         "user": args.user if args.type == "ssh" else None,
@@ -684,7 +690,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     # Validate and provision before committing the local configuration.  This
     # keeps setup atomic: a failed administrator install does not leave a file
     # that appears ready to back up to an unconfigured destination.
-    candidate = parse_config(data)
+    from ..core.setup import parse_config_dict
+
+    candidate = parse_config_dict(data)
     if args.admin:
         if public_key_path is None:
             raise ConfigError("--admin requires an SSH destination and a generated runtime key")

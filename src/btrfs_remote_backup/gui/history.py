@@ -1,9 +1,15 @@
-"""Snapshot history window."""
+"""Snapshot history window and run-history helpers.
+
+The window shows the snapshots that exist -- locally and on the destination,
+for every source -- like ``btrfs-remote-backup list``.  The history of backup
+*runs* (including failed ones) is the status window's "Recent Backup Runs".
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 
 from .client import DBusBackupClient
 
@@ -14,6 +20,8 @@ STATUS_ICONS = {
     "failed": "dialog-error",
     "needs-full-send": "dialog-warning",
     "running": "view-refresh",
+    "cancelled": "process-stop",
+    "interrupted": "dialog-warning",
 }
 
 
@@ -33,25 +41,130 @@ def format_run(run: dict[str, str]) -> tuple[str, str, str, str]:
     return started, run.get("source", ""), run.get("status", ""), first_line
 
 
+@dataclass(frozen=True)
+class InventoryRow:
+    """One snapshot, and on which side(s) of the link it exists."""
+
+    source: str
+    name: str
+    created: str
+    local: bool
+    destination: bool
+
+
+@dataclass(frozen=True)
+class Inventory:
+    rows: list[InventoryRow]
+    #: ``(source, location, message)`` for sides that could not be listed.
+    errors: list[tuple[str, str, str]]
+    #: ``source -> (local count, destination count)``
+    counts: dict[str, tuple[int, int]]
+
+
+def build_inventory(entries: list[dict[str, str]]) -> Inventory:
+    """Merge ``ListAllSnapshots`` rows into one row per snapshot name.
+
+    Newest first within each source; sources keep the configured order.
+    """
+    merged: dict[tuple[str, str], dict[str, object]] = {}
+    errors: list[tuple[str, str, str]] = []
+    counts: dict[str, list[int]] = {}
+    for entry in entries:
+        source = entry.get("source", "")
+        location = entry.get("location", "")
+        side = 0 if location == "local" else 1
+        counts.setdefault(source, [0, 0])
+        if entry.get("error"):
+            errors.append((source, location, entry["error"]))
+            continue
+        name = entry.get("name", "")
+        if not name:
+            continue
+        counts[source][side] += 1
+        row = merged.setdefault(
+            (source, name),
+            {"created": entry.get("created", ""), "local": False, "destination": False},
+        )
+        row["local" if side == 0 else "destination"] = True
+    order = {source: index for index, source in enumerate(counts)}
+    rows = [
+        InventoryRow(
+            source=source,
+            name=name,
+            created=str(data["created"]).replace("T", " ")[:19],
+            local=bool(data["local"]),
+            destination=bool(data["destination"]),
+        )
+        for (source, name), data in merged.items()
+    ]
+    rows.sort(key=lambda r: r.created, reverse=True)
+    rows.sort(key=lambda r: order.get(r.source, 0))
+    return Inventory(
+        rows=rows,
+        errors=errors,
+        counts={source: (pair[0], pair[1]) for source, pair in counts.items()},
+    )
+
+
+def describe_counts(inventory: Inventory) -> str:
+    """'home: 2 local, 31 on the destination · root: …'."""
+    return " · ".join(
+        f"{source}: {local} local, {dest} on the destination"
+        for source, (local, dest) in inventory.counts.items()
+    )
+
+
 class HistoryWindow:  # pragma: no cover - requires a display
-    """Plain table of recent runs."""
+    """Snapshots of every source, local and on the destination."""
+
+    COLUMNS = ["Source", "Snapshot", "Local", "Destination"]
 
     def __init__(self, client: DBusBackupClient) -> None:
-        from PyQt6.QtWidgets import QTableWidget, QVBoxLayout, QWidget
+        from PyQt6.QtWidgets import (
+            QHBoxLayout,
+            QLabel,
+            QPushButton,
+            QTableWidget,
+            QVBoxLayout,
+            QWidget,
+        )
+
+        from .window_state import remember_window
 
         self.client = client
         self.widget = QWidget()
         self.widget.setWindowTitle("Snapshot History")
         self.widget.resize(760, 420)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["When", "Source", "Status", "Detail"])
+        self.lbl_summary = QLabel("Loading snapshots…")
+        self.lbl_summary.setWordWrap(True)
+        self.lbl_errors = QLabel()
+        self.lbl_errors.setWordWrap(True)
+        self.lbl_errors.setVisible(False)
+        self.btn_refresh = QPushButton("Refresh")
+        self.btn_refresh.clicked.connect(
+            lambda: asyncio.get_event_loop().create_task(self.reload())
+        )
+
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.verticalHeader().setVisible(False)
 
+        top = QHBoxLayout()
+        top.addWidget(self.lbl_summary, 1)
+        top.addWidget(self.btn_refresh)
         layout = QVBoxLayout(self.widget)
+        layout.addLayout(top)
+        layout.addWidget(self.lbl_errors)
         layout.addWidget(self.table)
+
+        self._state = remember_window(
+            self.widget, "history", headers={"table": self.table.horizontalHeader()}
+        )
+        self._loading = False
         asyncio.get_event_loop().create_task(self.reload())
 
     def show(self) -> None:
@@ -66,23 +179,46 @@ class HistoryWindow:  # pragma: no cover - requires a display
         from PyQt6.QtGui import QIcon
         from PyQt6.QtWidgets import QTableWidgetItem
 
-        try:
-            runs = await self.client.list_runs(50)
-        except Exception as exc:  # noqa: BLE001
-            log.error("could not load history: %s", exc)
+        if self._loading:
             return
-        self.table.setRowCount(len(runs))
-        for row, run in enumerate(runs):
-            when, source, status, detail = format_run(run)
-            status_item = QTableWidgetItem(status)
-            status_item.setIcon(QIcon.fromTheme(status_icon(status)))
-            for column, item in enumerate(
-                [
-                    QTableWidgetItem(when),
-                    QTableWidgetItem(source),
-                    status_item,
-                    QTableWidgetItem(detail),
-                ]
-            ):
-                self.table.setItem(row, column, item)
-        self.table.resizeColumnsToContents()
+        self._loading = True
+        self.btn_refresh.setEnabled(False)
+        try:
+            try:
+                if not self.client.connected:
+                    await self.client.connect()
+                # Listing over SSH takes a while; a hung service must not
+                # leave the window "loading" forever.
+                entries = await asyncio.wait_for(self.client.list_all_snapshots(), 120)
+            except Exception as exc:  # noqa: BLE001
+                log.error("could not load the snapshot list: %s", exc)
+                self.lbl_summary.setText(f"Could not load the snapshot list: {exc}")
+                return
+            inventory = build_inventory(entries)
+            self.lbl_summary.setText(describe_counts(inventory) or "No sources configured.")
+            if inventory.errors:
+                self.lbl_errors.setText(
+                    "\n".join(
+                        f"⚠ {source} ({location}): {message}"
+                        for source, location, message in inventory.errors
+                    )
+                )
+            self.lbl_errors.setVisible(bool(inventory.errors))
+
+            self.table.setRowCount(len(inventory.rows))
+            yes = QIcon.fromTheme("dialog-ok")
+            for row, item in enumerate(inventory.rows):
+                cells = [QTableWidgetItem(item.source), QTableWidgetItem(item.created)]
+                for present in (item.local, item.destination):
+                    cell = QTableWidgetItem("yes" if present else "—")
+                    if present:
+                        cell.setIcon(yes)
+                    cells.append(cell)
+                cells[1].setToolTip(item.name)
+                for column, cell in enumerate(cells):
+                    self.table.setItem(row, column, cell)
+            if not self._state.restored_headers:
+                self.table.resizeColumnsToContents()
+        finally:
+            self._loading = False
+            self.btn_refresh.setEnabled(True)

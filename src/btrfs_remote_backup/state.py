@@ -209,6 +209,23 @@ class StateStore:
         )
         self.conn.commit()
 
+    def interrupt_stale_runs(self, finished: datetime) -> int:
+        """Close runs left as ``running`` by a process that died mid-run.
+
+        Only call this while holding the run lock: then no run can actually
+        be in progress.  Returns the number of runs marked ``interrupted``.
+        """
+        cursor = self.conn.execute(
+            """
+            UPDATE runs SET finished = ?, status = 'interrupted',
+                            message = 'the backup service stopped during this run'
+            WHERE status = 'running'
+            """,
+            (finished.isoformat(),),
+        )
+        self.conn.commit()
+        return cursor.rowcount
+
     def recent_runs(self, limit: int = 20, source: str | None = None) -> list[RunRecord]:
         if source:
             rows = self.conn.execute(

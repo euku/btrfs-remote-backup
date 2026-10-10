@@ -31,7 +31,9 @@ port = 22022
 user = "btrfs-backup"
 key  = "/var/lib/btrfs-remote-backup/ssh/id_ed25519"
 known_hosts = "/var/lib/btrfs-remote-backup/ssh/known_hosts"
-path = "/mnt/backup-disk/btrfs-remote-backup"
+# Each type has its own path key, so switching type keeps the other path.
+remote_path = "/mnt/backup-disk/btrfs-remote-backup"   # used when type = "ssh"
+# local_path = "/mnt/usb-backup/btrfs-remote-backup"   # used when type = "local"
 
 bandwidth_limit_kbps = 0
 compression = "auto"             # auto | zstd | none

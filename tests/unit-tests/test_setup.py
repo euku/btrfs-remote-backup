@@ -412,7 +412,8 @@ def test_config_to_dict_round_trips_through_render(tmp_path):
         ],
         "destination": {
             "type": "ssh",
-            "path": "/mnt/backups",
+            "remote_path": "/mnt/backups",
+            "local_path": "/mnt/usb",
             "host": "backup.example.com",
             "port": 2222,
             "user": "backup",
@@ -436,6 +437,8 @@ def test_config_to_dict_round_trips_through_render(tmp_path):
     assert rebuilt["sources"][0]["exclude"] == ["/home/cache"]
     assert rebuilt["destination"]["host"] == "backup.example.com"
     assert rebuilt["destination"]["port"] == 2222
+    assert rebuilt["destination"]["path"] == "/mnt/backups"
+    assert rebuilt["destination"]["other_path"] == "/mnt/usb"
     assert rebuilt["destination"]["compression"] == "zstd"
     assert rebuilt["retention"]["keep_daily"] == 14
     assert rebuilt["local_retention"]["keep_snapshots"] == 4

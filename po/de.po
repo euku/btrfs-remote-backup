@@ -27,6 +27,12 @@ msgstr "Jetzt sichern (vollständige Übertragung)…"
 msgid "Cancel Backup"
 msgstr "Sicherung abbrechen"
 
+msgid "Pause Backup"
+msgstr "Sicherung pausieren"
+
+msgid "Resume Backup"
+msgstr "Sicherung fortsetzen"
+
 msgid "Restore Files…"
 msgstr "Dateien wiederherstellen…"
 

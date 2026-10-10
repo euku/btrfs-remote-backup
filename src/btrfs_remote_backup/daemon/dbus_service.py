@@ -147,6 +147,14 @@ class RemoteBackupInterface(ServiceInterface):
         return await self.api.cancel_backup()
 
     @method()
+    async def PauseTransfer(self) -> b:  # noqa: F821, N802
+        return await self.api.pause_transfer()
+
+    @method()
+    async def ResumeTransfer(self) -> b:  # noqa: F821, N802
+        return await self.api.resume_transfer()
+
+    @method()
     async def Pause(self, minutes: i) -> b:  # noqa: F821, N802
         return await self.api.pause(minutes)
 
@@ -157,6 +165,10 @@ class RemoteBackupInterface(ServiceInterface):
     @method()
     def ListSnapshots(self, source: s) -> "aa{ss}":  # noqa: F821, N802
         return self.api.list_snapshots(source)
+
+    @method()
+    async def ListAllSnapshots(self) -> "aa{ss}":  # noqa: F821, N802
+        return await self.api.list_all_snapshots()
 
     @method()
     def ListRuns(self, limit: i) -> "aa{ss}":  # noqa: F821, N802
@@ -179,6 +191,10 @@ class RemoteBackupInterface(ServiceInterface):
     @method()
     def GetConfig(self) -> "a{ss}":  # noqa: F821, N802
         return self.api.get_config()
+
+    @method()
+    async def GetConfigFile(self) -> s:  # noqa: F821, N802
+        return await self.api.get_config_file()
 
     @method()
     async def SetRetention(  # noqa: N802

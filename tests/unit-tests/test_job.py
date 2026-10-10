@@ -83,6 +83,7 @@ class FakeDestination(LocalDestination):
         self.deleted: list[Path] = []
         self.finalized: list[tuple[Path, Path]] = []
         self.fail_transfer = False
+        self.cancel_transfer = False
 
     def exec(self, argv, *, check=True, mutating=True):
         from btrfs_remote_backup.core.runner import CompletedCommand
@@ -135,6 +136,11 @@ def env(tmp_path, runner, monkeypatch):
         if on_progress is not None:
             # Simulate one progress sample so the callback is exercised.
             on_progress(1024, 1024.0, 1.0)
+        if destination.cancel_transfer:
+            from btrfs_remote_backup.errors import BackupCancelled
+
+            # What run_pipeline does after terminating every stage.
+            raise BackupCancelled("transfer cancelled by the user")
         if destination.fail_transfer:
             return TransferResult(1, 0, "send exploded", "")
         return TransferResult(0, 0, "", "")
@@ -236,6 +242,28 @@ def test_failed_transfer_rolls_back_local_snapshot(env):
     assert "send exploded" in (result.message or "")
     assert not (env.snapshot_dir / NEW_TS).exists()
     assert env.destination.finalized == []
+
+
+def test_cancelled_transfer_rolls_back_and_is_recorded_as_cancelled(env):
+    env.destination.cancel_transfer = True
+    result = env.make_job(force_full=True).run()
+    assert result.status == "cancelled"
+    assert not result.ok
+    # Rollback: the local snapshot of the attempt is gone, nothing published.
+    assert not (env.snapshot_dir / NEW_TS).exists()
+    assert env.destination.finalized == []
+    assert env.state.recent_runs()[0].status == "cancelled"
+
+
+def test_cancel_before_start_creates_no_snapshot(env):
+    from btrfs_remote_backup.core.transfer import TransferControl
+
+    control = TransferControl()
+    control.cancel.set()
+    result = env.make_job(force_full=True, control=control).run()
+    assert result.status == "cancelled"
+    assert env.btrfs.snapshotted == []
+    assert env.pipelines == []
 
 
 def test_failed_run_is_recorded_in_history(env):

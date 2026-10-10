@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -278,7 +279,7 @@ def test_save_setup_result_updates_readable_config(tmp_path, monkeypatch):
         "enabled = true\n"
         "[destination]\n"
         'type = "local"\n'
-        f'path = "{tmp_path / "old-dest"}"\n'
+        f'local_path = "{tmp_path / "old-dest"}"\n'
         "[retention.remote]\n"
         "keep_daily = 7\n"
         "[retention.local]\n"
@@ -290,25 +291,30 @@ def test_save_setup_result_updates_readable_config(tmp_path, monkeypatch):
         lambda path_str, content: written.update({path_str: content}),
     )
 
+    from btrfs_remote_backup.config import load_config
+
     remote_setup.save_setup_result(
-        {"type": "ssh", "host": "backup.example", "port": 2222},
+        {"type": "ssh", "host": "backup.example", "port": 2222, "path": "/srv/backup"},
         {"keep_all_hours": 1, "keep_hourly": 2, "keep_daily": 3,
          "keep_weekly": 4, "keep_monthly": 5, "keep_yearly": 6},
         config_path=config_path,
+        base=load_config(config_path),
     )
 
     content = written[str(config_path)]
+    assert 'type = "ssh"' in content
+    assert 'remote_path = "/srv/backup"' in content
+    assert f'local_path = "{tmp_path / "old-dest"}"' in content, "local path is kept"
     assert 'host = "backup.example"' in content
     assert "port = 2222" in content
     assert 'name = "home"' in content, "existing sources must be kept"
     assert "keep_daily = 3" in content, "working retention must be applied"
 
 
-def test_save_setup_result_writes_fresh_config_when_unreadable(tmp_path, monkeypatch):
+def test_save_setup_result_writes_fresh_config_without_a_base(tmp_path, monkeypatch):
     from btrfs_remote_backup.gui import remote_setup
 
     config_path = tmp_path / "config.toml"
-    config_path.write_text("version = 2\n[[source]]\n")  # broken/unusable
     written = {}
     monkeypatch.setattr(
         "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
@@ -526,3 +532,97 @@ def test_guarded_remote_setup_refuses_while_a_backup_runs(monkeypatch):
     assert asyncio.run(run_guarded_remote_setup(client, None, wizard)) is False
     assert shown == [BACKUP_RUNNING_MESSAGE]
     assert client.calls == []
+
+
+# ---- reading the root-owned configuration ---------------------------------
+
+
+class _ConfigClient:
+    def __init__(self, text: str | None = None, error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
+        self.connected = True
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def get_config_file(self) -> str:
+        if self.error is not None:
+            raise self.error
+        return self.text or ""
+
+
+VALID_TOML = (
+    'version = 2\n[[source]]\nsubvolume = "/home"\nname = "home"\n'
+    '[destination]\ntype = "local"\nlocal_path = "/mnt/b"\n'
+)
+
+
+def _unreadable(tmp_path, monkeypatch):
+    """A config path that raises PermissionError like a root-owned 0640 file."""
+    from btrfs_remote_backup.gui import config_source
+
+    path = tmp_path / "config.toml"
+    path.write_text("version = 2\n")
+    monkeypatch.setattr(config_source, "DEFAULT_CONFIG_PATH", path)
+    original = Path.read_text
+
+    def deny(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    return path
+
+
+def test_unreadable_config_is_read_through_the_daemon(tmp_path, monkeypatch):
+    import asyncio
+
+    from btrfs_remote_backup.gui.config_source import load_current_config
+
+    path = _unreadable(tmp_path, monkeypatch)
+    config = asyncio.run(load_current_config(_ConfigClient(VALID_TOML), path))
+    assert config.destination.path == Path("/mnt/b")
+
+
+def test_unreadable_config_without_daemon_is_an_error_not_defaults(tmp_path, monkeypatch):
+    import asyncio
+
+    from btrfs_remote_backup.gui.config_source import (
+        ConfigUnavailable,
+        load_config_for_update,
+        load_current_config,
+    )
+
+    path = _unreadable(tmp_path, monkeypatch)
+    client = _ConfigClient(error=RuntimeError("not connected to the backup service"))
+    with pytest.raises(ConfigUnavailable, match="Permission denied"):
+        asyncio.run(load_current_config(client, path))
+    config, problem = asyncio.run(load_config_for_update(client, path))
+    assert config is None
+    assert "not connected" in problem
+
+
+def test_missing_config_is_reported_as_missing(tmp_path):
+    import asyncio
+
+    from btrfs_remote_backup.gui.config_source import load_config_for_update
+
+    assert asyncio.run(load_config_for_update(None, tmp_path / "absent.toml")) == (None, "")
+
+
+def test_settings_destination_paths_swap_with_the_type():
+    from btrfs_remote_backup.config import parse_config
+    from btrfs_remote_backup.gui.settings import DestinationPaths
+
+    config = parse_config(
+        {"version": 2, "source": [{"subvolume": "/home"}],
+         "destination": {"type": "ssh", "host": "h", "remote_path": "/srv/b",
+                         "local_path": "/mnt/usb"}}
+    )
+    paths = DestinationPaths.from_destination(config.destination)
+    assert paths.switch("local", "/srv/edited") == "/mnt/usb"
+    assert paths.as_dict("/mnt/usb2") == {"path": "/mnt/usb2", "other_path": "/srv/edited"}
+    assert paths.switch("ssh", "/mnt/usb2") == "/srv/edited"
+    assert DestinationPaths("local").switch("ssh", "/mnt/x") == ""

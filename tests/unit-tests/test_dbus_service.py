@@ -273,6 +273,10 @@ def test_interface_introspects_with_expected_signatures(config):
     assert sig_out("ListSnapshots") == "aa{ss}"
     assert sig_in("RestorePaths") == "ssassb"
     assert sig_in("Pause") == "i"
+    assert sig_out("PauseTransfer") == "b"
+    assert sig_out("ResumeTransfer") == "b"
+    assert sig_out("ListAllSnapshots") == "aa{ss}"
+    assert sig_out("GetConfigFile") == "s"
     assert sig_out("BrowseSnapshot") == "aa{ss}"
 
     signals = {s.name: s for s in xml.signals}
@@ -281,3 +285,121 @@ def test_interface_introspects_with_expected_signatures(config):
 
     properties = {p.name for p in xml.properties}
     assert {"Status", "LastSuccess", "LastError", "Sources"} <= properties
+
+
+async def test_transfer_pause_requires_authorisation_and_a_running_backup(iface):
+    interface, manager, authz = iface
+    assert await interface.pause_transfer() is False  # nothing running
+    assert await interface.resume_transfer() is False
+    assert authz.checked == [ACTION_BACKUP, ACTION_BACKUP]
+
+    manager._active.set()  # pretend a run is in progress
+    assert await interface.pause_transfer() is True
+    assert manager._control.paused
+    assert interface.get_status()["transfer_paused"] == "true"
+    assert await interface.resume_transfer() is True
+    assert not manager._control.paused
+    assert interface.get_status()["transfer_paused"] == "false"
+
+
+async def test_transfer_pause_denied(config):
+    manager = JobManager(config, clock=lambda: NOW)
+    manager._active.set()
+    interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
+    with pytest.raises(NotAuthorized):
+        await interface.pause_transfer()
+    assert not manager._control.paused
+
+
+def test_status_includes_transfer_figures(iface):
+    from btrfs_remote_backup.daemon.manager import Progress
+
+    interface, manager, _ = iface
+    manager.status.progress = Progress(
+        source="home", stage="transfer", bytes_sent=4096, speed_bps=1024.4, elapsed=3.25
+    )
+    status = interface.get_status()
+    assert status["bytes_sent"] == "4096"
+    assert status["speed_bps"] == "1024"
+    assert status["elapsed"] == "3.2"
+
+
+async def test_get_config_file_reads_the_file_as_the_daemon(iface, tmp_path):
+    interface, manager, authz = iface
+    path = tmp_path / "config.toml"
+    path.write_text("version = 2\n")
+    manager.config_path = path
+    assert await interface.get_config_file() == "version = 2\n"
+    assert authz.checked == [ACTION_BACKUP]
+    path.unlink()
+    assert await interface.get_config_file() == ""
+
+
+async def test_get_config_file_denied(config, tmp_path):
+    manager = JobManager(config, clock=lambda: NOW, config_path=tmp_path / "c.toml")
+    interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
+    with pytest.raises(NotAuthorized):
+        await interface.get_config_file()
+
+
+def test_snapshot_inventory_lists_both_sides_and_reports_errors(config):
+    from btrfs_remote_backup.core.snapshots import Snapshot
+    from btrfs_remote_backup.daemon.api import snapshot_inventory
+
+    class FakeBtrfs:
+        def list_snapshot_dirs(self, base):
+            if base.name == "root":
+                raise OSError("no such directory")
+            return [base / "2026-09-05_11-00-00", base / "not-a-snapshot"]
+
+    class FakeDestination:
+        def list_snapshots(self, name):
+            return [
+                Snapshot.from_path(
+                    name, config.destination.path / name / stamp, location="destination"
+                )
+                for stamp in ("2026-09-04_10-00-00", "2026-09-05_11-00-00")
+            ]
+
+    rows = snapshot_inventory(config, FakeBtrfs(), FakeDestination())
+    home = [r for r in rows if r["source"] == "home"]
+    assert [(r["location"], r["name"]) for r in home] == [
+        ("local", "2026-09-05_11-00-00"),
+        ("destination", "2026-09-05_11-00-00"),
+        ("destination", "2026-09-04_10-00-00"),
+    ]
+    root_local = [r for r in rows if r["source"] == "root" and r["location"] == "local"]
+    assert root_local == [
+        {"source": "root", "location": "local", "name": "", "created": "", "path": "",
+         "error": "no such directory"}
+    ]
+    assert all(set(r) == {"source", "location", "name", "created", "path", "error"} for r in rows)
+
+
+async def test_schedule_change_keeps_what_settings_wrote_to_the_file(config, tmp_path):
+    from dataclasses import replace
+
+    from btrfs_remote_backup.config import load_config
+    from btrfs_remote_backup.core.setup import config_to_dict, save_config_toml
+
+    path = tmp_path / "config.toml"
+    on_disk = replace(config, destination=replace(config.destination, path=tmp_path / "new"))
+    save_config_toml(config_to_dict(on_disk), path)
+    manager = JobManager(config, clock=lambda: NOW, config_path=path)  # stale copy
+    interface = BackupApi(manager, RecordingAuthorizer())
+
+    assert await interface.set_schedule("daily", "")
+    assert load_config(path).destination.path == tmp_path / "new"
+    assert load_config(path).schedule.mode == "daily"
+    assert manager.config.destination.path == tmp_path / "new"
+
+    assert await interface.set_retention(1, 2, 3, 4, 5, 6, 7)
+    assert load_config(path).destination.path == tmp_path / "new"
+    assert load_config(path).retention.keep_daily == 3
+
+
+async def test_list_all_snapshots_denied(config):
+    manager = JobManager(config, clock=lambda: NOW)
+    interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
+    with pytest.raises(NotAuthorized):
+        await interface.list_all_snapshots()

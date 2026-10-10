@@ -41,6 +41,8 @@ class TrayView:
     can_backup: bool = True
     can_cancel: bool = False
     is_paused: bool = False
+    #: The running transfer is held by the user (PauseTransfer).
+    is_transfer_paused: bool = False
     #: Human-readable destination health line ("" while unchecked).
     destination_info: str = ""
     #: True when the daemon reports a source needs a full send and the user
@@ -139,14 +141,20 @@ def _build_view(status: dict[str, str], now: datetime) -> TrayView:
         detail = message
         if total > 0:
             detail = f"{humanize_bytes(current)} of {humanize_bytes(total)}"
-        title = f"Backing up {source}" if source else "Backing up"
+        transfer_paused = status.get("transfer_paused") == "true"
+        if transfer_paused:
+            title = f"Backup of {source} paused" if source else "Backup paused"
+            detail = "Transfer paused"
+        else:
+            title = f"Backing up {source}" if source else "Backing up"
         return TrayView(
-            icon=ICON_RUNNING,
+            icon=ICON_PAUSED if transfer_paused else ICON_RUNNING,
             status=SNI_ACTIVE,
             title=title,
             tooltip=f"{title} — {detail}" if detail else title,
             can_backup=False,
             can_cancel=True,
+            is_transfer_paused=transfer_paused,
         )
 
     if state == "error":
@@ -247,6 +255,39 @@ class MenuModel:
 
 
 _FULL_SEND_SOURCE = re.compile(r"a full send is required for '([^']+)'")
+
+
+@dataclass(frozen=True)
+class StatusButtons:
+    """Which control buttons the status window shows."""
+
+    backup: bool = False
+    cancel: bool = False
+    #: Hold / continue the running transfer.
+    pause_transfer: bool = False
+    resume_transfer: bool = False
+    #: Suspend / re-enable scheduled runs (only while idle).
+    pause_schedule: bool = False
+    resume_schedule: bool = False
+
+
+def status_buttons(view: TrayView, reachable: bool = True) -> StatusButtons:
+    """Button state for the status window.
+
+    While a backup runs, "pause" means the transfer itself; otherwise it
+    means the schedule.  Nothing is offered while the service is unreachable.
+    """
+    if not reachable:
+        return StatusButtons()
+    running = view.can_cancel
+    return StatusButtons(
+        backup=view.can_backup,
+        cancel=running,
+        pause_transfer=running and not view.is_transfer_paused,
+        resume_transfer=running and view.is_transfer_paused,
+        pause_schedule=not running and not view.is_paused,
+        resume_schedule=not running and view.is_paused,
+    )
 
 
 def full_send_sources(last_error: str) -> list[str]:

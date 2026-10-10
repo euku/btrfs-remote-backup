@@ -29,6 +29,12 @@ msgstr ""
 msgid "Cancel Backup"
 msgstr ""
 
+msgid "Pause Backup"
+msgstr ""
+
+msgid "Resume Backup"
+msgstr ""
+
 msgid "Restore Files…"
 msgstr ""
 

@@ -48,9 +48,25 @@ class Source:
                 )
 
 
+DESTINATION_TYPES = ("ssh", "local")
+
+
+def destination_path_key(dest_type: str) -> str:
+    """TOML key holding the destination path for ``dest_type``.
+
+    Each type has its own key so that switching between an SSH host and a
+    local disk keeps the other path instead of reusing one ambiguous value.
+    """
+    return "remote_path" if dest_type == "ssh" else "local_path"
+
+
 @dataclass(frozen=True)
 class Destination:
-    """Where snapshots are sent."""
+    """Where snapshots are sent.
+
+    ``path`` is the path of the active ``type``.  ``other_path`` keeps the
+    path configured for the inactive type, so it survives a save.
+    """
 
     type: str = "ssh"
     path: Path = Path("/")
@@ -61,16 +77,27 @@ class Destination:
     known_hosts: Path | None = None
     bandwidth_limit_kbps: int = 0
     compression: str = "auto"
+    other_path: Path | None = None
 
     @property
     def is_remote(self) -> bool:
         return self.type == "ssh"
 
+    @property
+    def remote_path(self) -> Path | None:
+        return self.path if self.is_remote else self.other_path
+
+    @property
+    def local_path(self) -> Path | None:
+        return self.other_path if self.is_remote else self.path
+
     def validate(self) -> None:
-        if self.type not in ("ssh", "local"):
+        if self.type not in DESTINATION_TYPES:
             raise ConfigError(f"unknown destination type: {self.type!r}")
         if not self.path.is_absolute():
             raise ConfigError(f"destination path must be absolute: {self.path}")
+        if self.other_path is not None and not self.other_path.is_absolute():
+            raise ConfigError(f"destination path must be absolute: {self.other_path}")
         if self.is_remote and not self.host:
             raise ConfigError("destination type 'ssh' requires a host")
         if self.is_remote and self.user is not None and not self.user:
@@ -228,9 +255,24 @@ def parse_config(data: dict[str, Any]) -> Config:
         )
 
     dest_raw = data.get("destination", {})
+    dest_type = dest_raw.get("type", "ssh")
+    if "path" in dest_raw:
+        raise ConfigError(
+            "destination.path is no longer supported: use remote_path for "
+            "type = \"ssh\" and local_path for type = \"local\""
+        )
+    active_key = destination_path_key(dest_type)
+    other_key = destination_path_key("local" if dest_type == "ssh" else "ssh")
+    if not dest_raw.get(active_key):
+        raise ConfigError(f"destination type {dest_type!r} requires destination.{active_key}")
     destination = Destination(
-        type=dest_raw.get("type", "ssh"),
-        path=_path(dest_raw.get("path", "/"), "destination.path"),
+        type=dest_type,
+        path=_path(dest_raw[active_key], f"destination.{active_key}"),
+        other_path=(
+            _path(dest_raw[other_key], f"destination.{other_key}")
+            if dest_raw.get(other_key)
+            else None
+        ),
         host=dest_raw.get("host"),
         port=int(dest_raw.get("port", 22)),
         user=(

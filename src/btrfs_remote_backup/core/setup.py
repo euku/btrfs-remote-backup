@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ..config import Config, Destination, parse_config
+from ..config import Config, Destination, destination_path_key, parse_config
 from ..errors import BtrfsRemoteBackupError
 from ..journal import audited
 from .remote import make_destination
@@ -402,6 +402,9 @@ def config_to_dict(config: Config) -> dict[str, object]:
         "destination": {
             "type": config.destination.type,
             "path": str(config.destination.path),
+            "other_path": (
+                str(config.destination.other_path) if config.destination.other_path else None
+            ),
             "host": config.destination.host,
             "port": config.destination.port,
             "user": config.destination.user,
@@ -501,8 +504,15 @@ def render_config_toml(data: dict[str, object]) -> str:
     dest = data.get("destination", {})
     if isinstance(dest, dict):
         lines.append("[destination]")
-        lines.append(f"type = {_toml_string(dest.get('type', 'ssh'))}")
-        lines.append(f"path = {_toml_string(dest.get('path', '/'))}")
+        dest_type = str(dest.get("type", "ssh"))
+        other_type = "local" if dest_type == "ssh" else "ssh"
+        lines.append(f"type = {_toml_string(dest_type)}")
+        # ``path`` is the active type's path; ``other_path`` the inactive one.
+        # Each is written under its own key (remote_path / local_path).
+        paths = ((dest_type, dest.get("path")), (other_type, dest.get("other_path")))
+        for key_type, value in paths:
+            if value:
+                lines.append(f"{destination_path_key(key_type)} = {_toml_string(value)}")
         if dest.get("host"):
             lines.append(f"host = {_toml_string(dest.get('host'))}")
         if dest.get("port") and dest.get("port") != 22:
@@ -560,6 +570,19 @@ def render_config_toml(data: dict[str, object]) -> str:
         lines.append("")
 
     return "\n".join(lines)
+
+
+def parse_config_dict(data: dict[str, object]) -> Config:
+    """Validate a :func:`render_config_toml`-shaped mapping as a Config.
+
+    The mapping's ``destination.path`` is the active type's path, which the
+    TOML schema stores under ``remote_path`` or ``local_path``.  Going through
+    the renderer keeps that translation in one place and validates exactly
+    what would be written.
+    """
+    import tomllib
+
+    return parse_config(tomllib.loads(render_config_toml(data)))
 
 
 def save_config_toml(

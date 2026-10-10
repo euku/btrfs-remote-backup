@@ -23,6 +23,7 @@ from .core.remote import DestinationBackend
 from .core.retention import plan_local_retention, plan_retention
 from .core.snapshots import Snapshot, format_timestamp
 from .core.transfer import (
+    TransferControl,
     build_pipeline,
     render_pipeline,
     run_pipeline,
@@ -36,7 +37,7 @@ from .core.transfer import (
 from .core.transfer import (
     format_speed as _format_speed,
 )
-from .errors import BtrfsError, FullSendRequired, TransferError
+from .errors import BackupCancelled, BtrfsError, FullSendRequired, TransferError
 from .state import StateStore
 
 log = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ class BackupJob:
     dry_run: bool = False
     force_full: bool = False
     on_progress: ProgressCallback | None = field(default=None, repr=False)
+    #: Cancels or pauses the run from another thread (the daemon's D-Bus loop).
+    control: TransferControl | None = field(default=None, repr=False)
 
     # ---- helpers ---------------------------------------------------------
 
@@ -87,6 +90,11 @@ class BackupJob:
         log.info("[%s] %s: %s", self.source.name, stage, message)
         if self.on_progress:
             self.on_progress(stage, message, bytes_sent, speed_bps, elapsed)
+
+    def _check_cancelled(self) -> None:
+        """Stop between stages when the user cancelled the run."""
+        if self.control is not None and self.control.cancelled:
+            raise BackupCancelled("backup cancelled by the user")
 
     @property
     def local_snapshot_dir(self) -> Path:
@@ -207,22 +215,21 @@ class BackupJob:
         strategy = "incremental" if parent else "full"
         self._progress("transfer", f"{strategy} send: {render_pipeline(stages)}")
 
-        last_msg = {"value": ""}
-
         def tp_progress(bytes_sent: int, bps: float, elapsed: float) -> None:
             if not self.on_progress:
                 return
+            state = "paused" if self.control is not None and self.control.paused else strategy
             msg = (
-                f"{strategy}: {_format_bytes(bytes_sent)} sent, "
+                f"{state}: {_format_bytes(bytes_sent)} sent, "
                 f"{_format_speed(bps)}, {_format_duration(elapsed)} elapsed"
             )
-            if msg == last_msg["value"]:
-                return
-            last_msg["value"] = msg
             self.on_progress("transfer", msg, bytes_sent, bps, elapsed)
 
         result = run_pipeline(
-            stages, self.btrfs.runner, on_progress=tp_progress if self.on_progress else None
+            stages,
+            self.btrfs.runner,
+            on_progress=tp_progress if self.on_progress else None,
+            control=self.control,
         )
         if not result.ok:
             details = []
@@ -311,6 +318,7 @@ class BackupJob:
         parent_name: str | None = None
 
         try:
+            self._check_cancelled()
             self.preflight()
 
             remote_snapshots = self.destination.list_snapshots(self.source.name)
@@ -320,6 +328,7 @@ class BackupJob:
                 remote_snapshots,
             )
 
+            self._check_cancelled()
             snapshot_path = self.create_snapshot()
             local_snapshots = self.local_snapshots()
             self.state.sync_snapshots(self.source.name, "local", local_snapshots)
@@ -335,7 +344,10 @@ class BackupJob:
             )
             snapshot_uuid = new_local.uuid if new_local else None
 
+            self._check_cancelled()
             self.transfer(snapshot_path, parent, snapshot_uuid=snapshot_uuid)
+            # No cancel point from here on: finalization must complete so the
+            # received copy keeps its received_uuid (see finalize()).
             self.finalize()
 
             new_snapshot = Snapshot(
@@ -368,6 +380,25 @@ class BackupJob:
                 parent_name=parent_name,
                 pruned_remote=pruned_remote,
                 pruned_local=pruned_local,
+            )
+
+        except BackupCancelled as exc:
+            self.rollback(snapshot_path)
+            self.state.finish_run(
+                run_id,
+                status="cancelled",
+                finished=datetime.now(),
+                strategy=strategy,
+                parent_name=parent_name,
+                message=str(exc),
+            )
+            log.info("backup of %s cancelled", self.source.name)
+            return JobResult(
+                source=self.source.name,
+                status="cancelled",
+                strategy=strategy,
+                parent_name=parent_name,
+                message=str(exc),
             )
 
         except FullSendRequired as exc:

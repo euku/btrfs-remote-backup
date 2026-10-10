@@ -358,7 +358,8 @@ host = "backup.example"
 port = 22
 user = "btrfs-backup"             # generated; not manually required
 key  = "/var/lib/btrfs-remote-backup/id_ed25519"
-path = "/mnt/backup-disk/btrfs-remote-backup"
+remote_path = "/mnt/backup-disk/btrfs-remote-backup"   # path for type = "ssh"
+# local_path = "/mnt/usb-backup/btrfs-remote-backup"   # path for type = "local"
 
 bandwidth_limit_kbps = 0
 compression = "auto"              # auto | zstd | none

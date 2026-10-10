@@ -25,7 +25,7 @@ subvolume = "{base}/live/home"
 name = "home"
 [destination]
 type = "local"
-path = "{base}/dest"
+local_path = "{base}/dest"
 [behaviour]
 notify = "{notify}"
 """

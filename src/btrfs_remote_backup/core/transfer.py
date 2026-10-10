@@ -15,12 +15,11 @@ import shutil
 import subprocess
 import threading
 import time
-from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TypeAlias
 
-from ..errors import TransferError
+from ..errors import BackupCancelled, TransferError
 from .runner import Runner
 
 log = logging.getLogger(__name__)
@@ -134,19 +133,51 @@ def render_pipeline(stages: list[list[str]]) -> str:
     return " | ".join(shlex.join(stage) for stage in stages)
 
 
+@dataclass
+class TransferControl:
+    """Lets another thread cancel or pause a running pipeline.
+
+    Pausing stops forwarding bytes between the producers and the receiver.
+    Back-pressure then stalls ``btrfs send`` while every process stays alive,
+    and the SSH connection is kept open by its own keep-alives, so the
+    transfer continues exactly where it stopped.
+    """
+
+    cancel: threading.Event = field(default_factory=threading.Event)
+    pause: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel.is_set()
+
+    @property
+    def paused(self) -> bool:
+        return self.pause.is_set()
+
+
+# How long processes get to exit after SIGTERM before they are killed.
+TERMINATE_GRACE_SECONDS = 5.0
+_POLL_SECONDS = 0.2
+
+
 def run_pipeline(
     stages: list[list[str]],
     runner: Runner,
     *,
     on_progress: ProgressFn | None = None,
+    control: TransferControl | None = None,
 ) -> TransferResult:
     """Execute the pipeline, reporting each end's exit status separately.
 
-    When ``on_progress`` is supplied it is called periodically during the
-    transfer with ``(bytes_sent, bytes_per_sec, elapsed_sec)``.  Bytes are
-    counted on the wire between the last producer stage and the receiver,
-    which for SSH backups is exactly what travels over the network -- the
-    figure the user cares about when watching "MB/s".
+    When ``on_progress`` is supplied it is called once per
+    :data:`SPEED_SAMPLE_INTERVAL` during the transfer with ``(bytes_sent,
+    bytes_per_sec, elapsed_sec)``, also while the stream is stalled or paused
+    (speed 0).  Bytes are counted on the wire between the last producer stage
+    and the receiver, which for SSH backups is exactly what travels over the
+    network -- the figure the user cares about when watching "MB/s".
+
+    ``control`` cancels (raises :class:`BackupCancelled` after terminating
+    every stage) or pauses the transfer from another thread.
     """
     rendered = render_pipeline(stages)
     if runner.dry_run:
@@ -163,12 +194,17 @@ def run_pipeline(
     producer_stages = stages[:-1]
     receiver_stage = stages[-1]
 
-    if on_progress is None:
+    if on_progress is None and control is None:
         return _run_naive_pipeline(stages)
 
-    # With progress: interpose a byte-counter thread between the last producer
-    # and the receiver.  This requires re-plumbing the pipe between them.
-    return _run_pipeline_with_progress(producer_stages, receiver_stage, on_progress)
+    # With progress or control: interpose a byte-counter thread between the
+    # last producer and the receiver.  It is also where pausing happens.
+    return _run_pipeline_with_progress(
+        producer_stages,
+        receiver_stage,
+        on_progress or (lambda _n, _bps, _t: None),
+        control or TransferControl(),
+    )
 
 
 def _run_single(stage: list[str], runner: Runner) -> TransferResult:
@@ -235,10 +271,40 @@ def _run_naive_pipeline(stages: list[list[str]]) -> TransferResult:
     )
 
 
+def _terminate_all(processes: list[subprocess.Popen[bytes]]) -> None:
+    """SIGTERM every stage, then SIGKILL whatever is still alive."""
+    for proc in processes:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:  # pragma: no cover - already gone
+                pass
+    deadline = time.monotonic() + TERMINATE_GRACE_SECONDS
+    for proc in processes:
+        try:
+            proc.wait(timeout=max(deadline - time.monotonic(), 0.01))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def _wait_all(
+    processes: list[subprocess.Popen[bytes]], control: TransferControl
+) -> bool:
+    """Wait for every stage; terminate them all on cancel.  True if cancelled."""
+    while any(proc.poll() is None for proc in processes):
+        if control.cancel.wait(_POLL_SECONDS):
+            log.info("transfer cancelled; terminating the pipeline")
+            _terminate_all(processes)
+            return True
+    return False
+
+
 def _run_pipeline_with_progress(
     producer_stages: list[list[str]],
     receiver_stage: list[str],
     on_progress: ProgressFn,
+    control: TransferControl,
 ) -> TransferResult:
     """Run the pipeline with a byte-counter thread between producers and receiver."""
     # Create two pipes: producer -> counter, counter -> receiver.
@@ -248,16 +314,8 @@ def _run_pipeline_with_progress(
     processes: list[subprocess.Popen[bytes]] = []
     stderr_buffers: dict[int, bytes] = {}
     threads: list[threading.Thread] = []
-    counter_done = threading.Event()
-    byte_total = {"n": 0}
-
-    # Used to ensure we don't leak fds on error paths.
-    def _close_my_fds() -> None:
-        for fd in (prod_read, prod_write, recv_read, recv_write):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+    counter = _ByteCounter(control, on_progress)
+    cancelled = False
 
     try:
         # Start producer chain.
@@ -314,18 +372,17 @@ def _run_pipeline_with_progress(
         threads.append(thread)
 
         # Start the byte counter.
-        _start_byte_counter(prod_read, recv_write, byte_total, counter_done, on_progress)
+        counter.start(prod_read, recv_write)
         prod_read = recv_write = -1  # ownership transferred to the counter thread
 
-        for proc in processes:
-            proc.wait()
-        counter_done.wait(timeout=5)
+        cancelled = _wait_all(processes, control)
+        counter.done.wait(timeout=5)
         for thread in threads:
             thread.join(timeout=5)
     except FileNotFoundError as exc:
         raise TransferError(f"pipeline component missing: {exc}") from exc
     finally:
-        counter_done.set()
+        counter.stop()
         for fd in (prod_read, prod_write, recv_read, recv_write):
             if fd >= 0:
                 try:
@@ -335,6 +392,9 @@ def _run_pipeline_with_progress(
         for proc in processes:
             if proc.poll() is None:  # pragma: no cover - defensive
                 proc.terminate()
+
+    if cancelled:
+        raise BackupCancelled("transfer cancelled by the user")
 
     def stderr_of(index: int) -> str:
         return stderr_buffers.get(index, b"").decode("utf-8", "replace").strip()
@@ -347,80 +407,80 @@ def _run_pipeline_with_progress(
     )
 
 
-def _start_byte_counter(
-    read_fd: int,
-    write_fd: int,
-    total: dict[str, int],
-    done: threading.Event,
-    on_progress: ProgressFn,
-) -> None:
-    """Copy read_fd -> write_fd, counting bytes and emitting periodic progress."""
+class _ByteCounter:
+    """Copies producer output to the receiver, counting and gating bytes.
 
-    def _worker() -> None:
-        start = time.monotonic()
-        last_bytes = 0
-        last_time = start
-        history: deque[tuple[float, float]] = deque()
+    Two threads: the copier moves data (and holds it back while paused), and
+    a ticker reports progress once per :data:`SPEED_SAMPLE_INTERVAL`.  The
+    ticker never touches the pipes, so a copier blocked in ``write()`` -- a
+    stalled network or receiver -- still produces regular reports with speed
+    0 instead of falling silent.
+    """
+
+    CHUNK = 65536
+
+    def __init__(self, control: TransferControl, on_progress: ProgressFn) -> None:
+        self.control = control
+        self.on_progress = on_progress
+        self.total = 0
+        self.done = threading.Event()
+        self._stop = threading.Event()
+        self._start = time.monotonic()
+
+    def start(self, read_fd: int, write_fd: int) -> None:
+        self._start = time.monotonic()
+        threading.Thread(
+            target=self._copy, args=(read_fd, write_fd), daemon=True, name="byte-counter"
+        ).start()
+        threading.Thread(target=self._tick, daemon=True, name="progress-ticker").start()
+
+    def stop(self) -> None:
+        self.done.set()
+        self._stop.set()
+
+    def _copy(self, read_fd: int, write_fd: int) -> None:
         try:
-            while True:
-                ready, _, _ = select.select([read_fd], [], [], SPEED_SAMPLE_INTERVAL)
-                chunk_count = 0
-                if ready:
-                    # Drain all immediately available bytes (up to 1 MiB) before
-                    # reporting progress, so the sampling loop stays responsive.
-                    for _ in range(16):
-                        try:
-                            chunk = os.read(read_fd, 65536)
-                        except BlockingIOError:
-                            chunk = b""
-                        if not chunk:
-                            break
-                        mv = memoryview(chunk)
-                        while mv:
-                            written = os.write(write_fd, bytes(mv[:65536]))
-                            mv = mv[written:]
-                            chunk_count += written
-                    total["n"] += chunk_count
-                else:
-                    chunk_count = 0
-
-                now = time.monotonic()
-                dt = max(now - last_time, 1e-6)
-                inst_speed = max(total["n"] - last_bytes, 0) / dt
-                history.append((now, inst_speed))
-                cutoff = now - SPEED_HISTORY_SECONDS
-                while history and history[0][0] < cutoff:
-                    history.popleft()
-                elapsed = now - start
-                try:
-                    on_progress(total["n"], inst_speed, elapsed)
-                except Exception:  # noqa: BLE001
-                    log.exception("progress callback raised")
-                last_bytes = total["n"]
-                last_time = now
-                if ready and not chunk and chunk_count == 0:
-                    # EOF from producer.
-                    break
+            while not self.control.cancelled:
+                if self.control.paused:
+                    # Hold the data back; back-pressure pauses btrfs send.
+                    self.control.cancel.wait(_POLL_SECONDS)
+                    continue
+                ready, _, _ = select.select([read_fd], [], [], _POLL_SECONDS)
+                if not ready:
+                    continue
+                chunk = os.read(read_fd, self.CHUNK)
+                if not chunk:
+                    break  # EOF from the producer
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(write_fd, view)
+                    view = view[written:]
+                    self.total += written
         except OSError as exc:
             log.debug("byte-counter I/O ended: %s", exc)
         finally:
-            try:
-                os.close(read_fd)
-            except OSError:
-                pass
-            try:
-                os.close(write_fd)
-            except OSError:
-                pass
-            done.set()
-            elapsed = max(time.monotonic() - start, 1e-6)
-            try:
-                on_progress(total["n"], 0.0, elapsed)
-            except Exception:  # noqa: BLE001
-                pass
+            for fd in (read_fd, write_fd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            self.done.set()
 
-    thread = threading.Thread(target=_worker, daemon=True, name="byte-counter")
-    thread.start()
+    def _tick(self) -> None:
+        last_bytes = 0
+        last_time = self._start
+        while True:
+            finished = self.done.wait(SPEED_SAMPLE_INTERVAL) or self._stop.is_set()
+            now = time.monotonic()
+            total = self.total
+            speed = 0.0 if finished else max(total - last_bytes, 0) / max(now - last_time, 1e-6)
+            try:
+                self.on_progress(total, speed, now - self._start)
+            except Exception:  # noqa: BLE001
+                log.exception("progress callback raised")
+            if finished:
+                return
+            last_bytes, last_time = total, now
 
 
 # ---- formatting helpers for progress display -----------------------------

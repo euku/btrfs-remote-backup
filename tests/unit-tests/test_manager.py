@@ -182,7 +182,6 @@ def test_cancel_stops_before_next_source(config, monkeypatch):
         return JobResult(source=self.source.name, status="success")
 
     monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
-    manager._cancel.clear()
     manager._run([], False)
     assert ran == ["a"]
 
@@ -297,3 +296,67 @@ def test_finish_rechecks_destination_only_when_enabled(manager):
     manager._destination_check_enabled = True
     manager._finish(results)
     assert seen == ["check"]
+
+
+def test_cancel_reaches_the_running_job(config, monkeypatch):
+    manager = JobManager(config, clock=lambda: NOW)
+    seen: list[bool] = []
+
+    def fake_run(self):
+        manager.cancel()
+        seen.append(self.control is not None and self.control.cancelled)
+        return JobResult(source=self.source.name, status="cancelled", message="cancelled")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
+    manager.run_sync()
+    assert seen == [True]
+    # Cancelling is the user's choice, not a failure.
+    assert manager.status.state == DaemonState.IDLE
+    assert manager.status.last_error == ""
+
+
+def test_new_run_starts_with_a_fresh_control(manager, monkeypatch):
+    manager._control.cancel.set()
+    ran: list[str] = []
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.manager.BackupJob.run",
+        lambda self: ran.append(self.source.name) or JobResult(self.source.name, "success"),
+    )
+    manager.run_sync()
+    assert ran == ["home"]
+
+
+def test_transfer_pause_is_cleared_when_the_run_ends(manager, monkeypatch):
+    def fake_run(self):
+        assert manager.pause_transfer() is True
+        assert manager.status.as_dict()["transfer_paused"] == "true"
+        return JobResult(self.source.name, "success")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
+    manager.run_sync()
+    assert manager.status.transfer_paused is False
+    assert manager.pause_transfer() is False  # idle again
+
+
+def test_runs_left_running_by_a_crash_are_marked_interrupted(manager, config):
+    from btrfs_remote_backup.state import StateStore
+
+    with StateStore(config.state_path) as state:
+        state.start_run("home", NOW - timedelta(hours=1))
+    manager.interrupt_stale_runs()
+    with StateStore(config.state_path) as state:
+        (run,) = state.recent_runs()
+    assert run.status == "interrupted"
+    assert run.finished == NOW
+
+
+def test_stale_runs_are_left_alone_while_another_process_holds_the_lock(manager, config):
+    from btrfs_remote_backup.core.lock import RunLock
+    from btrfs_remote_backup.state import StateStore
+
+    with StateStore(config.state_path) as state:
+        state.start_run("home", NOW)
+    with RunLock(config.lock_path):
+        manager.interrupt_stale_runs()
+    with StateStore(config.state_path) as state:
+        assert state.recent_runs()[0].status == "running"

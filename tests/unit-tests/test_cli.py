@@ -22,7 +22,7 @@ subvolume = "{base}/live/home"
 name = "home"
 [destination]
 type = "local"
-path = "{base}/dest"
+local_path = "{base}/dest"
 {extra}
 """
 
@@ -76,7 +76,7 @@ host = "backup.example.net"
 port = 22022
 user = "backup"
 key = "/var/lib/btrfs-remote-backup/id_ed25519"
-path = "/mnt/backup-disk/btrfs-send-laptop"
+remote_path = "/mnt/backup-disk/btrfs-send-laptop"
 [retention.remote]
 keep_daily = 14
 keep_yearly = 3
@@ -101,7 +101,7 @@ def test_setup_uses_existing_example_without_host_flag(tmp_path, monkeypatch, ca
     assert 'host = "backup.example.net"' in written
     assert "port = 22022" in written
     assert 'user = "backup"' in written
-    assert 'path = "/mnt/backup-disk/btrfs-send-laptop"' in written
+    assert 'remote_path = "/mnt/backup-disk/btrfs-send-laptop"' in written
     assert "keep_daily = 14" in written
     out = capsys.readouterr().out
     assert "Upgrading configuration version 1 to 2" in out
@@ -129,7 +129,7 @@ def test_setup_without_destination_reports_a_clean_error(tmp_path, monkeypatch, 
     config = tmp_path / "config.toml"
     config.write_text(
         'version = 2\n[[source]]\nsubvolume = "/"\nname = "root"\n'
-        '[destination]\ntype = "ssh"\npath = "/mnt/backup"\n'
+        '[destination]\ntype = "ssh"\nremote_path = "/mnt/backup"\n'
     )
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
 
