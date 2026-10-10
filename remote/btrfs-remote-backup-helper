@@ -58,7 +58,7 @@ load_config() {
     config_uid=$(stat -c '%u' -- "$CONFIG_FILE" 2>/dev/null || true)
     config_gid=$(stat -c '%g' -- "$CONFIG_FILE" 2>/dev/null || true)
     [[ "$config_uid" == "0" && "$config_gid" == "0" ]] || fail "receiver configuration is not root-owned"
-    [[ "$config_mode" =~ ^[0-7]+$ && $((8#$config_mode & 7)) -eq 0 ]] \
+    [[ "$config_mode" =~ ^[0-7]+$ && $((8#$config_mode & 8#022)) -eq 0 ]] \
         || fail "receiver configuration is writable by non-root"
     local line
     while IFS= read -r line || [[ -n "$line" ]]; do

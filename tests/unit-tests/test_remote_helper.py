@@ -47,7 +47,9 @@ esac
 '''
 
 
-def isolated_helper(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+def isolated_helper(
+    tmp_path: Path, *, keep_mode_check: bool = False
+) -> tuple[Path, dict[str, str]]:
     root = tmp_path / "root"
     root.mkdir()
     config_dir = tmp_path / "etc"
@@ -73,17 +75,36 @@ def isolated_helper(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     # The isolated test copy runs as the unprivileged test account; production
     # setup and the real receiver still require EUID 0 and root-owned config.
     text = text.replace('    [[ $EUID -eq 0 ]] || fail "receiver must run as root"\n', "")
-    text = text.replace(
+    ownership_check = (
         '    [[ "$config_uid" == "0" && "$config_gid" == "0" ]] '
         '|| fail "receiver configuration is not root-owned"\n'
-        '    [[ "$config_mode" =~ ^[0-7]+$ && $((8#$config_mode & 7)) -eq 0 ]] \\\n'
-        '        || fail "receiver configuration is writable by non-root"\n',
-        "",
     )
+    mode_check = (
+        '    [[ "$config_mode" =~ ^[0-7]+$ && $((8#$config_mode & 8#022)) -eq 0 ]] \\\n'
+        '        || fail "receiver configuration is writable by non-root"\n'
+    )
+    assert ownership_check + mode_check in text
+    text = text.replace(ownership_check, "")
+    if not keep_mode_check:
+        text = text.replace(mode_check, "")
     script.write_text(text)
     script.chmod(0o755)
     env = dict(os.environ, PATH=f"{fake_bin}:{os.environ.get('PATH', '')}")
     return script, env
+
+
+def test_config_mode_check_accepts_installer_mode_and_rejects_writable(tmp_path):
+    script, env = isolated_helper(tmp_path, keep_mode_check=True)
+    config = tmp_path / "etc" / "receiver.conf"
+    hello = b"BRB/1\tHELLO\n"
+    # setup-remote.sh writes receiver.conf as 0644; read access is fine.
+    config.chmod(0o644)
+    assert run_helper(script, env, hello, "--stdio").returncode == 0
+    for mode in (0o664, 0o646):
+        config.chmod(mode)
+        result = run_helper(script, env, hello, "--stdio")
+        assert result.returncode != 0
+        assert b"writable by non-root" in result.stdout + result.stderr
 
 
 def run_helper(script: Path, env: dict[str, str], payload: bytes, *args: str):
