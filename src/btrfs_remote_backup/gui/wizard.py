@@ -25,6 +25,7 @@ from ..core.setup import (
     save_config_toml,
     test_destination_connection,
 )
+from ..core.setup_memory import load_last_setup, save_last_setup
 from .wizard_presenter import WizardPresenter
 
 log = logging.getLogger(__name__)
@@ -237,6 +238,7 @@ class WizardWindow:  # pragma: no cover - requires display
         main_layout.addLayout(nav_layout)
 
         self._load_existing_destination()
+        self._load_last_setup()
         self._refresh_page()
 
     def _load_existing_destination(self) -> None:
@@ -272,6 +274,32 @@ class WizardWindow:  # pragma: no cover - requires display
         if destination.get("key"):
             self.edit_key_path.setText(str(destination["key"]))
             self.presenter.state.ssh_key_path = str(destination["key"])
+
+    def _load_last_setup(self) -> None:
+        """Prefill the values of the last remote setup (never a password).
+
+        They win over the configuration file, so a retry after a failure
+        starts from what was typed last.  A local destination keeps its own.
+        """
+        if self.rb_local.isChecked():
+            return
+        remembered = load_last_setup()
+        edits = (
+            ("host", self.edit_host),
+            ("port", self.edit_port),
+            ("user", self.edit_user),
+            ("path", self.edit_path),
+            ("key", self.edit_key_path),
+            ("admin_key", self.edit_admin_key),
+        )
+        for name, edit in edits:
+            if remembered.get(name):
+                edit.setText(str(remembered[name]))
+        if remembered.get("key"):
+            self.presenter.state.ssh_key_path = str(remembered["key"])
+        if remembered.get("admin_user"):
+            # Step 3 shows the user part; Next recomposes it with the host.
+            self.presenter.state.admin_target = str(remembered["admin_user"])
 
     def show(self) -> None:
         self.widget.show()
@@ -439,6 +467,14 @@ class WizardWindow:  # pragma: no cover - requires display
 
                 candidate = parse_config(config_dict)
                 admin_key_text = self.edit_admin_key.text().strip()
+                admin_target = self.presenter.state.admin_target
+                save_last_setup(
+                    {
+                        **config_dict["destination"],  # type: ignore[dict-item]
+                        "admin_user": admin_target.rsplit("@", 1)[0] if admin_target else None,
+                        "admin_key": admin_key_text if admin_target else None,
+                    }
+                )
                 result = run_remote_setup(
                     admin=self.presenter.state.admin_target,
                     admin_key=Path(admin_key_text) if admin_key_text else None,

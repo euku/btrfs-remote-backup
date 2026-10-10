@@ -268,10 +268,30 @@ def _seed_table(seed: dict, key: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _apply_existing_setup_defaults(args: argparse.Namespace, seed: dict) -> None:
-    """Fill omitted flags from the configuration file setup is about to update."""
+def _apply_existing_setup_defaults(
+    args: argparse.Namespace, seed: dict, remembered: dict | None = None
+) -> None:
+    """Fill omitted flags from the configuration file setup is about to update.
+
+    ``remembered`` holds the values of the last setup run (see
+    :mod:`..core.setup_memory`); they win over the configuration file so a
+    retry after a failure starts from what was typed last.  Command-line
+    flags always win.  The remembered administrator is only offered as a
+    prompt default, never used without asking.
+    """
 
     destination = _seed_table(seed, "destination")
+    # Remembered values describe an SSH destination; a local one keeps its own.
+    remembered = remembered or {}
+    if (args.type or destination.get("type") or "ssh") != "ssh":
+        remembered = {}
+    converters = (("host", str), ("port", int), ("user", str), ("path", str), ("key", Path))
+    for name, convert in converters:
+        if getattr(args, name) is None and remembered.get(name):
+            setattr(args, name, convert(remembered[name]))
+    args.remembered_admin = str(remembered.get("admin_user") or "")
+    args.remembered_admin_key = str(remembered.get("admin_key") or "")
+
     if args.type is None and destination.get("type") in ("ssh", "local"):
         args.type = destination["type"]
     if args.host is None and destination.get("host"):
@@ -362,16 +382,25 @@ def _complete_setup_inputs(args: argparse.Namespace) -> None:
                 "Destination path", args.path or str(DEFAULT_DEST_PATH)
             )
             if not admin_text:
-                guess = guess_admin_user()
+                remembered_admin = getattr(args, "remembered_admin", "")
+                if remembered_admin:
+                    skip = "enter - to skip remote provisioning"
+                else:
+                    skip = f"e.g. {guess_admin_user()}; leave empty to skip remote provisioning"
                 admin_text = _setup_prompt(
                     "User name (administrator account used to install the remote "
-                    f"receiver; e.g. {guess}; leave empty to skip remote provisioning)"
+                    f"receiver; {skip})",
+                    remembered_admin or None,
                 )
+                if admin_text == "-":
+                    admin_text = ""
             args.admin = _admin_target(admin_text, str(args.host))
             if args.admin and args.admin_key is None:
                 args.admin_key = Path(
                     _setup_prompt(
-                        "Key file (administrator's private key)", str(guess_private_key())
+                        "Key file (administrator's private key)",
+                        getattr(args, "remembered_admin_key", "")
+                        or str(guess_private_key()),
                     )
                 )
         else:
@@ -562,9 +591,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     from ..config import DEFAULT_SSH_KNOWN_HOSTS
     from ..core.remote_provision import run_remote_setup
     from ..core.setup import detect_subvolumes, generate_ssh_key, save_config_toml
+    from ..core.setup_memory import load_last_setup, save_last_setup
 
     seed = _read_setup_seed(config_path)
-    _apply_existing_setup_defaults(args, seed)
+    remembered = load_last_setup() if sys.stdin.isatty() else {}
+    _apply_existing_setup_defaults(args, seed, remembered)
     sources, warnings = detect_subvolumes()
     print("=== Btrfs Remote Backup Setup ===")
     if warnings:
@@ -596,6 +627,20 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if args.type == "ssh":
         if not host:
             raise ConfigError("--host or --admin is required for an SSH destination")
+        # Remember what was used (never a password) for the next run.
+        save_last_setup(
+            {
+                "host": host,
+                "port": args.port,
+                "user": args.user,
+                "path": args.path,
+                "key": args.key,
+                "admin_user": args.admin.rsplit("@", 1)[0] if args.admin else None,
+                "admin_key": (
+                    Path(args.admin_key).expanduser() if args.admin and args.admin_key else None
+                ),
+            }
+        )
         try:
             key_path, _public = generate_ssh_key(Path(args.key))
         except BtrfsRemoteBackupError as exc:

@@ -26,6 +26,8 @@ from ..core.setup import (
     guess_admin_user,
     guess_private_key,
 )
+from ..core.setup_memory import load_last_setup, save_last_setup
+from ..core.setup_validation import validate_access, validate_destination
 from ..errors import BtrfsRemoteBackupError
 
 log = logging.getLogger(__name__)
@@ -226,6 +228,11 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
     with values guessed from the system and the current configuration -- and
     page 3 runs the remote setup and reports what happened.  On success
     ``result`` carries the values that worked for the setup.
+
+    The values of the last run (never a password) are remembered and win
+    over ``current``, so a retry after a failure starts from what was typed.
+    Every page validates its fields while typing; Next stays disabled and
+    the problem is shown in red until the page is usable.
     """
 
     def __init__(
@@ -234,7 +241,8 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         retention: dict[str, int] | None = None,
         parent: Any = None,
     ) -> None:
-        current = dict(current or {})
+        current = {key: value for key, value in (current or {}).items() if value}
+        current.update(load_last_setup())
         retention = dict(retention or {})
         for name, value in PRESETS["balanced"]["retention"].items():
             retention.setdefault(name, value)
@@ -248,6 +256,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
     # ---- construction --------------------------------------------------
 
     def _build(self, current: dict[str, Any], parent: Any) -> None:
+        from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import (
             QFormLayout,
             QHBoxLayout,
@@ -261,6 +270,28 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             QWizardPage,
         )
 
+        validator = self
+
+        class _ValidatedPage(QWizardPage):
+            """A page whose Next button follows the field validation."""
+
+            def __init__(self, check: Any) -> None:
+                super().__init__()
+                self._check = check
+                self.error_label = QLabel()
+                self.error_label.setWordWrap(True)
+                self.error_label.setTextFormat(Qt.TextFormat.PlainText)
+                self.error_label.setStyleSheet("color: #b00020;")
+
+            def isComplete(self) -> bool:  # noqa: N802 - Qt override
+                return not self._check(validator._collect())
+
+            def revalidate(self) -> None:
+                problems = self._check(validator._collect())
+                self.error_label.setText("\n".join(problems.values()))
+                self.error_label.setVisible(bool(problems))
+                self.completeChanged.emit()
+
         self.wizard = QWizard(parent)
         self.wizard.setWindowTitle("Remote Setup Wizard")
         self.wizard.resize(640, 480)
@@ -270,9 +301,10 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         user = str(current.get("user") or DEFAULT_SSH_USER)
         path = str(current.get("path") or DEFAULT_DEST_PATH)
         key = str(current.get("key") or DEFAULT_SSH_KEY)
+        admin_user = str(current.get("admin_user") or "")
 
         # Page 1: where the backups go.
-        page_dest = QWizardPage()
+        page_dest = _ValidatedPage(validate_destination)
         page_dest.setTitle("Backup Destination")
         page_dest.setSubTitle(
             "Where snapshots are stored on the remote host. The dedicated backup "
@@ -293,11 +325,12 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         dest_form.addRow("Backup User:", self.edit_user)
         dest_form.addRow("Destination Path:", self.edit_path)
         dest_layout.addLayout(dest_form)
+        dest_layout.addWidget(page_dest.error_label)
         dest_layout.addStretch()
 
         # Page 2: how the receiver gets installed.  The host was asked on
         # page 1, so only the administrator account name is needed here.
-        page_access = QWizardPage()
+        page_access = _ValidatedPage(validate_access)
         page_access.setTitle("Administrator Access")
         page_access.setSubTitle(
             "One administrator SSH session installs the canonical receiver, "
@@ -306,10 +339,10 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         )
         access_layout = QVBoxLayout(page_access)
         access_form = QFormLayout()
-        self.edit_admin_user = QLineEdit()
+        self.edit_admin_user = QLineEdit(admin_user)
         self.edit_admin_user.setPlaceholderText(guess_admin_user())
         admin_key_guess = str(guess_private_key())
-        self.edit_admin_key = QLineEdit(admin_key_guess)
+        self.edit_admin_key = QLineEdit(str(current.get("admin_key") or admin_key_guess))
         self.edit_admin_key.setPlaceholderText(admin_key_guess)
         self.btn_browse_admin_key = QPushButton("Browse…")
         self.btn_browse_admin_key.clicked.connect(
@@ -330,6 +363,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         access_form.addRow("Key file:", admin_key_box)
         access_form.addRow("Runtime SSH key:", key_box)
         access_layout.addLayout(access_form)
+        access_layout.addWidget(page_access.error_label)
         hint = QLabel(
             "The key file is your personal private key, e.g. "
             f"{admin_key_guess}. The runtime key is generated for the backup "
@@ -372,7 +406,23 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         self.btn_finish.setEnabled(False)
         self.wizard.currentIdChanged.connect(self._on_page_changed)
 
+        self._validated_pages = (page_dest, page_access)
+        for edit in (
+            self.edit_host,
+            self.edit_user,
+            self.edit_path,
+            self.edit_admin_user,
+            self.edit_admin_key,
+            self.edit_key,
+        ):
+            edit.textChanged.connect(self._revalidate)
+        self._revalidate()
+
     # ---- helpers -------------------------------------------------------
+
+    def _revalidate(self, *_args: Any) -> None:
+        for page in self._validated_pages:
+            page.revalidate()
 
     def _on_page_changed(self, _page_id: int) -> None:
         on_run_page = self.wizard.currentPage() is self.page_run
@@ -409,35 +459,8 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         }
 
     def _validate(self, values: dict[str, str]) -> str | None:
-        empty = {
-            "host": "host",
-            "user": "backup user",
-            "path": "destination path",
-            "admin_user": "user name",
-            "admin_key": "key file",
-            "key": "runtime SSH key",
-        }
-        for field, label in empty.items():
-            if not values[field]:
-                return f"The {label} must not be empty."
-        if not values["path"].startswith("/"):
-            return "The destination path must be absolute."
-        if "@" in values["admin_user"]:
-            return (
-                "Enter only the user name; the host was already asked "
-                "on the first page."
-            )
-        if any(char.isspace() for char in values["admin_user"]):
-            return "The user name must not contain spaces."
-        admin_key = Path(values["admin_key"]).expanduser()
-        if not admin_key.is_file():
-            return f"Local path does not exist: {admin_key}"
-        key_path = Path(values["key"]).expanduser()
-        if key_path.exists() and not key_path.is_file():
-            return f"The runtime SSH key is not a file: {key_path}"
-        if not key_path.exists() and not key_path.parent.is_dir():
-            return f"Local path does not exist: {key_path.parent}"
-        return None
+        problems = {**validate_destination(values), **validate_access(values)}
+        return next(iter(problems.values()), None)
 
     def _append_log(self, line: str) -> None:
         self.log.append(line)
@@ -459,6 +482,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         if problem:
             QMessageBox.warning(self.wizard, "Remote Setup", problem)
             return
+        save_last_setup(values)
 
         self._running = True
         self.btn_run.setEnabled(False)
