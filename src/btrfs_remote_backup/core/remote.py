@@ -38,7 +38,7 @@ RECEIVER_PROTOCOL = "BRB/1"
 
 # Version of ``remote/btrfs-remote-backup-helper`` this release is built for.
 # A helper older than this works but lacks improvements: the user is warned.
-EXPECTED_HELPER_VERSION = "1.1.0"
+EXPECTED_HELPER_VERSION = "1.2.0"
 # Oldest helper that is still safe to use.  Raise this when a change to the
 # helper or the protocol is critical or breaking; backups then stop until the
 # remote setup is run again.  A helper that reports no version is 1.0.0.

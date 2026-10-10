@@ -5,6 +5,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Output not sent natively (e.g. a crash traceback) keeps the same tag.
+SyslogIdentifier=btrfs-remote-backup-daemon
 Type=simple
 ExecStart=/usr/bin/btrfs-remote-backup-daemon
 Restart=on-failure

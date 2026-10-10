@@ -66,6 +66,17 @@ def isolated_helper(
     fake = fake_bin / "btrfs"
     fake.write_text(FAKE_BTRFS)
     fake.chmod(0o755)
+    # Never write to the real journal; record what the receiver logged instead.
+    # The fake is hostile: it writes to stdout and drains stdin, so a missing
+    # redirect in the receiver corrupts the protocol stream in the tests.
+    fake_logger = fake_bin / "logger"
+    fake_logger.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{tmp_path / "journal.log"}"\n'
+        "printf 'LOGGER-LEAK\\n'\n"
+        f'cat >> "{tmp_path / "logger-stdin.log"}"\n'
+    )
+    fake_logger.chmod(0o755)
     script = tmp_path / "receiver"
     text = HELPER.read_text()
     text = text.replace(
@@ -238,3 +249,62 @@ def test_set_retention_writes_policy_and_prune_never_accepts_paths(tmp_path):
     bad = run_helper(script, env, b"BRB/1\tPRUNE\t../../etc\n", "--stdio")
     assert bad.returncode != 0
     assert not (tmp_path / "etc" / "retention.conf" / "evil").exists()
+
+
+def journal_lines(tmp_path: Path) -> list[str]:
+    log_file = tmp_path / "journal.log"
+    return log_file.read_text().splitlines() if log_file.exists() else []
+
+
+def test_receive_is_logged_without_touching_the_protocol_stream(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    payload = b"BRB/1\tRECEIVE\thome\t2026-09-05_11-00-00\tsource-uuid\tnone\n" + b"stream"
+    result = run_helper(script, env, payload, "--stdio")
+    assert result.returncode == 0, result.stderr
+    # stdout carries only the protocol response; logger output never leaks in,
+    # and logger never consumed any of the btrfs stream on stdin.
+    assert result.stdout == b"BRB/1\tOK\tRECEIVED\t2026-09-05_11-00-00\n"
+    assert (tmp_path / "logger-stdin.log").read_bytes() == b""
+    lines = journal_lines(tmp_path)
+    assert any(
+        "-t btrfs-remote-backup-receiver" in line
+        and "received snapshot 2026-09-05_11-00-00" in line
+        for line in lines
+    )
+
+
+def test_retention_change_and_refusals_are_logged(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    ok = run_helper(script, env, b"BRB/1\tSET_RETENTION\t1\t2\t3\t4\t5\t6\n", "--stdio")
+    assert ok.returncode == 0
+    refused = run_helper(script, env, b"BRB/1\tPREPARE\t../etc\n", "--stdio")
+    assert refused.returncode != 0
+    lines = journal_lines(tmp_path)
+    assert any("retention set: keep_all_hours=1" in line for line in lines)
+    assert any("user.err" in line and "invalid source id" in line for line in lines)
+
+
+def test_receiver_works_without_logger(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    (tmp_path / "bin" / "logger").unlink()
+    only_fakes = tmp_path / "only"
+    only_fakes.mkdir()
+    for tool in ("bash", "awk", "stat", "realpath", "mkdir", "chmod", "base64", "tr",
+                 "env", "dirname", "basename", "cat", "rm"):
+        found = subprocess.run(["bash", "-c", f"command -v {tool}"], capture_output=True,
+                               text=True, check=False).stdout.strip()
+        if found.startswith("/"):
+            (only_fakes / tool).symlink_to(found)
+    env["PATH"] = f"{tmp_path / 'bin'}:{only_fakes}"
+    result = run_helper(script, env, b"BRB/1\tHELLO\n", "--stdio")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(b"BRB/1\tHELLO\t1\t")
+
+
+def test_send_stream_stays_binary_clean_while_logging(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    (tmp_path / "root" / "home" / "2026-09-05_11-00-00").mkdir(parents=True)
+    result = run_helper(script, env, b"BRB/1\tSEND\thome\t2026-09-05_11-00-00\n", "--stdio")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b"BTRFS-STREAM"
+    assert any("sending snapshot 2026-09-05_11-00-00" in line for line in journal_lines(tmp_path))

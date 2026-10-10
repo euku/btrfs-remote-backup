@@ -23,6 +23,7 @@ from pathlib import Path
 
 from ..config import Destination
 from ..errors import BtrfsRemoteBackupError, ConfigError
+from ..journal import audited
 
 #: Seconds ssh/scp wait for the destination to answer before giving up.
 CONNECT_TIMEOUT = 15
@@ -452,6 +453,45 @@ def run_remote_setup(
     """
     if destination.type != "ssh":
         raise ConfigError("remote setup requires an SSH destination")
+    # Only the CLI and the GUI wizards provision a remote, so this is always
+    # a user action; "incomplete" means installed but the check failed.
+    with audited(
+        "remote-setup",
+        admin=admin,
+        host=destination.host,
+        port=destination.port,
+        user=destination.user,
+        path=destination.path,
+    ) as record:
+        result = _run_remote_setup(
+            admin=admin,
+            admin_key=admin_key,
+            destination=destination,
+            public_key=public_key,
+            retention=retention,
+            provision=provision,
+            verify=verify,
+            write_file=write_file,
+            echo=echo,
+        )
+        if result.errors:
+            record.outcome = "incomplete"
+            record.details["error"] = result.errors[0]
+    return result
+
+
+def _run_remote_setup(
+    *,
+    admin: str,
+    admin_key: Path | None,
+    destination: Destination,
+    public_key: Path,
+    retention: dict[str, int],
+    provision: Callable[..., None] | None,
+    verify: Callable[[Destination], object] | None,
+    write_file: Callable[[str, str], None] | None,
+    echo: Callable[[str], None] | None,
+) -> RemoteSetupResult:
     provision = provision or provision_remote
     provision(
         admin=admin,

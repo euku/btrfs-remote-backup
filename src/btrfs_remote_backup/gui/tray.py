@@ -23,6 +23,7 @@ import sys
 from datetime import datetime
 
 from ..i18n import setup_i18n
+from ..journal import setup_logging
 from .client import DBusBackupClient
 from .presenter import build_menu, build_view, full_send_sources
 
@@ -404,7 +405,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-bus", action="store_true")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
+    # Started from the desktop, stderr is usually discarded; the journal keeps
+    # the tray's log: journalctl -t btrfs-remote-backup-tray
+    setup_logging(
+        "btrfs-remote-backup-tray",
+        console_level=logging.DEBUG if args.verbose else logging.INFO,
+        journal_level=logging.DEBUG if args.verbose else logging.INFO,
+    )
     setup_i18n()
 
     try:

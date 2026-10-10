@@ -26,6 +26,7 @@ from ..core.setup import (
     test_destination_connection,
 )
 from ..core.setup_memory import load_last_setup, save_last_setup
+from ..journal import audited
 from .wizard_presenter import WizardPresenter
 
 log = logging.getLogger(__name__)
@@ -502,10 +503,17 @@ class WizardWindow:  # pragma: no cover - requires display
                 config_dict["destination"].update(  # type: ignore[union-attr]
                     {key: value for key, value in result.destination.items() if value is not None}
                 )
-            save_config_toml(
-                config_dict,
-                self.config_path or Path("/etc/btrfs-remote-backup/config.toml"),
-            )
+            config_path = self.config_path or Path("/etc/btrfs-remote-backup/config.toml")
+            destination = config_dict["destination"]
+            with audited(
+                "save-config",
+                path=config_path,
+                destination=destination.get("type"),  # type: ignore[union-attr]
+                host=destination.get("host"),  # type: ignore[union-attr]
+                destination_path=destination.get("path"),  # type: ignore[union-attr]
+                sources=[source.get("name") for source in config_dict["sources"]],  # type: ignore[union-attr]
+            ):
+                save_config_toml(config_dict, config_path)
             QMessageBox.information(
                 self.widget,
                 "Setup Complete",

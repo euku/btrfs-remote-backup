@@ -22,6 +22,7 @@ from pathlib import Path
 from .. import __version__
 from ..config import DEFAULT_CONFIG_PATH, load_config
 from ..errors import BtrfsRemoteBackupError
+from ..journal import setup_logging as journal_setup_logging
 from .manager import JobManager
 from .notify import notify, should_notify
 from .scheduler import should_run_now
@@ -29,13 +30,12 @@ from .scheduler import should_run_now
 log = logging.getLogger("btrfs-remote-backup-daemon")
 
 
-def setup_logging(verbose: bool) -> None:
-    """Log to stderr; systemd captures it into the journal."""
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-    )
+def setup_logging(verbose: bool, identifier: str = "btrfs-remote-backup-daemon") -> None:
+    """Log to the journal: natively when systemd started us (stderr is then
+    the journal anyway), otherwise to stderr *and* the journal, so a manual
+    ``--oneshot`` run is recorded too."""
+    level = logging.DEBUG if verbose else logging.INFO
+    journal_setup_logging(identifier, console_level=level, journal_level=level)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -172,7 +172,12 @@ def run_oneshot(args: argparse.Namespace, manager: JobManager) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    setup_logging(args.verbose)
+    # The timer's short-lived trigger gets its own identifier so it is not
+    # mistaken for the resident service in ``journalctl -t``.
+    setup_logging(
+        args.verbose,
+        "btrfs-remote-backup-trigger" if args.trigger else "btrfs-remote-backup-daemon",
+    )
     try:
         if args.trigger:
             return asyncio.run(trigger_daemon(args))

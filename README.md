@@ -140,6 +140,32 @@ The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
 Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
 is more than two days old.
 
+### Logs
+
+Every part of the tool logs to the systemd journal; none of them writes a log
+file. Reading other users' and system entries requires root or membership in
+the `systemd-journal` group:
+
+```bash
+journalctl -u btrfs-remote-backup-daemon        # the backup service
+journalctl -u btrfs-remote-backup.service       # the scheduled trigger
+journalctl -t btrfs-remote-backup               # the command line tool
+journalctl -t btrfs-remote-backup-tray          # tray applet and GUI windows
+journalctl -t btrfs-remote-backup-auth-helper   # privileged GUI helper (pkexec)
+journalctl MESSAGE_ID=6b1f2c3a9d7e4f8a8c5b0e2d4a7f9c13   # every user action
+```
+
+Every action that changes something, from the command line or the GUI, is
+logged as a *user action* with the user who asked for it and the outcome.
+That covers starting, cancelling or pausing backups, restores, saved settings,
+schedule and retention changes, prunes, SSH key generation, remote setup and
+privileged file writes. `-q` only quiets the terminal; the journal still gets
+the record. Add `-o verbose` to see structured fields such as `BRB_ACTION` and
+`BRB_ACTOR`.
+
+On the backup host, the receiver logs what it received, pruned or refused:
+`journalctl -t btrfs-remote-backup-receiver`.
+
 ### The first backup
 
 There is nothing on the destination yet, so the first run needs a *full* send.

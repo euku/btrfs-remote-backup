@@ -33,6 +33,8 @@ from ..core.runner import Runner
 from ..errors import BtrfsRemoteBackupError, ConfigError, LockError
 from ..gui.client import BUS_NAME
 from ..job import BackupJob, JobResult
+from ..journal import audit, audited
+from ..journal import setup_logging as setup_journal_logging
 from ..state import StateStore
 
 log = logging.getLogger("btrfs-remote-backup")
@@ -62,14 +64,19 @@ class ColourFormatter(logging.Formatter):
 
 
 def setup_logging(verbosity: int, quiet: bool) -> None:
+    """Console output per -v/-q; the journal always gets INFO and above.
+
+    ``--quiet`` only silences the terminal: the journal keeps the record of
+    what this invocation changed (see ``journalctl -t btrfs-remote-backup``).
+    """
     level = logging.WARNING if quiet else (logging.DEBUG if verbosity else logging.INFO)
-    handler = logging.StreamHandler(sys.stderr)
     use_colour = sys.stderr.isatty() and os.environ.get("NO_COLOR") is None
-    handler.setFormatter(ColourFormatter(use_colour))
-    root = logging.getLogger()
-    root.handlers.clear()
-    root.addHandler(handler)
-    root.setLevel(level)
+    setup_journal_logging(
+        "btrfs-remote-backup",
+        console_level=level,
+        journal_level=logging.DEBUG if verbosity else logging.INFO,
+        console_formatter=ColourFormatter(use_colour),
+    )
 
 
 def require_root(dry_run: bool) -> None:
@@ -573,6 +580,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     config_path = args.config or DEFAULT_CONFIG_PATH
     created_example = ensure_config_file(config_path)
     if created_example:
+        audit("create-config", path=config_path, origin="config.example.toml")
         print(f"Created initial configuration from config.example.toml at {config_path}")
 
     if args.gui:
@@ -707,7 +715,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
         )
 
     try:
-        config = save_config_toml(data, config_path)
+        with audited(
+            "save-config",
+            path=config_path,
+            destination=args.type,
+            host=host if args.type == "ssh" else None,
+            destination_path=args.path,
+            sources=[source.get("name") for source in sources_data],
+        ):
+            config = save_config_toml(data, config_path)
     except OSError as exc:
         raise BtrfsRemoteBackupError(
             f"cannot write {config_path}: {exc}. Re-run setup with sudo."
@@ -872,7 +888,11 @@ def cmd_prune(args: argparse.Namespace, config: Config) -> int:
             for snapshot in plan.delete:
                 print(f"  delete {snapshot.name}  ({plan.reasons[snapshot.name]})")
                 if not args.dry_run:
-                    destination.delete_snapshot(snapshot.path)
+                    with audited(
+                        "prune-snapshot", source=source.name, snapshot=snapshot.name,
+                        location="remote",
+                    ):
+                        destination.delete_snapshot(snapshot.path)
                     state.forget_snapshot(source.name, snapshot.name, snapshot.location)
             if plan.is_noop:
                 print("  nothing to prune")
@@ -892,7 +912,11 @@ def cmd_prune(args: argparse.Namespace, config: Config) -> int:
             for snapshot in local_plan.delete:
                 print(f"  delete {snapshot.name}")
                 if not args.dry_run:
-                    btrfs.delete(snapshot.path)
+                    with audited(
+                        "prune-snapshot", source=source.name, snapshot=snapshot.name,
+                        location="local",
+                    ):
+                        btrfs.delete(snapshot.path)
                     state.forget_snapshot(source.name, snapshot.name, "local")
             if local_plan.is_noop:
                 print("  nothing to prune")
@@ -1045,13 +1069,22 @@ def cmd_restore(args: argparse.Namespace, config: Config) -> int:
     from ..restore import RestoreService
 
     service = RestoreService(config)
-    result = service.restore_paths(
-        args.source,
-        args.snapshot,
-        args.paths,
-        args.target,
+    with audited(
+        "restore-files",
+        source=args.source,
+        snapshot=args.snapshot,
+        paths=args.paths,
+        target=args.target,
         overwrite=args.overwrite,
-    )
+    ) as record:
+        result = service.restore_paths(
+            args.source,
+            args.snapshot,
+            args.paths,
+            args.target,
+            overwrite=args.overwrite,
+        )
+        record.details["restored_to"] = result.destination
     log.info("restored %d item(s) to %s", len(result.restored), result.destination)
     return 0
 
@@ -1061,7 +1094,11 @@ def cmd_restore_subvolume(args: argparse.Namespace, config: Config) -> int:
     from ..restore import RestoreService
 
     service = RestoreService(config)
-    path = service.restore_subvolume(args.source, args.snapshot)
+    with audited(
+        "restore-subvolume", source=args.source, snapshot=args.snapshot
+    ) as record:
+        path = service.restore_subvolume(args.source, args.snapshot)
+        record.details["restored_to"] = path
     log.info("restored subvolume to %s", path)
     print(
         f"{path}\n\nThis is a read-only received subvolume. To use it, take a "
@@ -1080,7 +1117,8 @@ def cmd_bootstrap(args: argparse.Namespace, config: Config) -> int:
     if args.dry_run:
         print("\n(dry run: nothing was transferred)")
         return 0
-    bootstrap.execute(plan)
+    with audited("bootstrap-restore", target=args.target, sources=args.sources or ["all"]):
+        bootstrap.execute(plan)
     print()
     print(bootstrap.next_steps(plan))
     return 0

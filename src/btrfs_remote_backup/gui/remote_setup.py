@@ -31,6 +31,7 @@ from ..core.setup import (
 from ..core.setup_memory import load_last_setup, save_last_setup
 from ..core.setup_validation import validate_access, validate_destination
 from ..errors import BtrfsRemoteBackupError
+from ..journal import audited
 
 log = logging.getLogger(__name__)
 
@@ -248,7 +249,8 @@ def generate_runtime_key(key_path: Path) -> Path:
         error = exc
     if not key_path.exists():
         log.info("direct key generation failed (%s); retrying with pkexec", error)
-        _generate_key_elevated(key_path)
+        with audited("generate-ssh-key", path=key_path, elevated=True):
+            _generate_key_elevated(key_path)
         _secure_key_permissions(key_path, elevate=True)
         return key_path
     if not pub_path.is_file():

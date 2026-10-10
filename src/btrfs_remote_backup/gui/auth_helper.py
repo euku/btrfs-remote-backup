@@ -45,7 +45,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..journal import JournalHandler, audited, journal_available
+
 log = logging.getLogger(__name__)
+
+#: ``journalctl -t btrfs-remote-backup-auth-helper`` shows what the root
+#: helper did; the requesting GUI logs the same actions as user actions.
+WORKER_IDENTIFIER = "btrfs-remote-backup-auth-helper"
 
 AUTH_CACHE_SECONDS: float = 300.0  # 5 minutes
 MAX_CONTENT_BYTES: int = 1_048_576  # largest payload accepted per request (1 MiB)
@@ -95,6 +101,16 @@ def restart_daemon_service_privileged() -> str:
     A restart rather than a start: it also recovers a daemon that is alive but
     unreachable on D-Bus, and makes a running one load a changed configuration.
     """
+    with audited("restart-daemon", unit="btrfs-remote-backup-daemon") as record:
+        output = _restart_daemon_service_privileged()
+        # The helper always answers "ok" with systemctl's output; judge the
+        # outcome from the status it reports.
+        if "Active: active" not in output:
+            record.outcome = "not running"
+        return output
+
+
+def _restart_daemon_service_privileged() -> str:
     global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
     request = f"{_SYSTEMCTL_VERB}\n"
@@ -263,12 +279,19 @@ def write_file_privileged(path_str: str, content: str) -> None:
     cached does ``pkexec`` prompt the user.  A successful prompt keeps the
     privileges alive for 5 minutes via a long-lived helper process.
     """
+    # Audit before the unprivileged shortcut, so every write is recorded.
+    size = len(content.encode("utf-8"))
+    with audited("write-file", path=path_str, bytes=size) as record:
+        if _direct_write(path_str, content):
+            return
+        record.details["elevated"] = True
+        _write_file_elevated(path_str, content)
+
+
+def _write_file_elevated(path_str: str, content: str) -> None:
     global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
     request = _encode_request(path_str, content)
-
-    if _direct_write(path_str, content):
-        return
 
     with _LOCK:
         helper = _HELPER
@@ -307,6 +330,11 @@ def chmod_file_privileged(path_str: str, mode: int) -> None:
     is owned by root inside a user session.  A direct chmod is attempted
     first; root is requested only when the file really needs it.
     """
+    with audited("chmod-file", path=path_str, mode=f"{mode:o}"):
+        _chmod_file_privileged(path_str, mode)
+
+
+def _chmod_file_privileged(path_str: str, mode: int) -> None:
     global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
     if not 0 <= mode <= 0o777:
@@ -600,8 +628,38 @@ def _worker_main(argv: list[str] | None = None) -> int:
     except (AttributeError, OSError, ValueError):
         sys.stderr.write("auth helper: stdio file descriptors unavailable\n")
         return 1
+    _setup_worker_logging()
+    log.info("privileged helper started for %s", _requesting_user())
     deadline = time.time() + AUTH_CACHE_SECONDS
     return _serve(stdin_fd, stdout_fd, deadline)
+
+
+def _setup_worker_logging() -> None:
+    """Log the root helper's actions to the journal only.
+
+    stderr is a pipe the GUI reads only after the helper exited; writing to
+    it while serving could fill the pipe and block the helper.
+    """
+    root = logging.getLogger()
+    root.handlers.clear()
+    if journal_available():
+        root.addHandler(JournalHandler(WORKER_IDENTIFIER))
+    else:
+        root.addHandler(logging.NullHandler())
+    root.setLevel(logging.INFO)
+
+
+def _requesting_user() -> str:
+    """The desktop user who authorized this helper via pkexec."""
+    uid = os.environ.get("PKEXEC_UID", "")
+    if uid.isdigit():
+        try:
+            import pwd
+
+            return pwd.getpwuid(int(uid)).pw_name
+        except KeyError:
+            return f"uid {uid}"
+    return "unknown user"
 
 
 def _serve(stdin_fd: int, stdout_fd: int, deadline: float) -> int:
@@ -681,8 +739,10 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
     try:
         _atomic_write(path_str, data)
     except OSError as exc:
+        log.warning("write of %s for %s failed: %s", path_str, _requesting_user(), exc)
         _respond(stdout_fd, f"err write failed: {exc}")
         return True
+    log.info("wrote %s (%d bytes) for %s", path_str, len(data), _requesting_user())
     _respond(stdout_fd, "ok")
     return True
 
@@ -695,8 +755,10 @@ def _handle_run_request(subcommand: str, stdout_fd: int) -> bool:
     that shipped the helper.  The reply payload is ``<exit code>\\n<output>``.
     """
     if subcommand not in RUN_SUBCOMMANDS:
+        log.warning("refused to run %r for %s", subcommand, _requesting_user())
         _respond(stdout_fd, "err command not allowed")
         return True
+    log.info("running btrfs-remote-backup %s for %s", subcommand, _requesting_user())
     package_root = str(Path(__file__).resolve().parents[2])
     env = dict(os.environ, PYTHONPATH=package_root)
     cmd = [sys.executable, "-P", "-m", "btrfs_remote_backup.cli", subcommand]
@@ -754,6 +816,10 @@ def _handle_verify_request(token: str, stdout_fd: int) -> bool:
             key=path_or_none(fields.get("key")),
             known_hosts=path_or_none(fields.get("known_hosts")),
         )
+        log.info(
+            "checking destination %s@%s:%s for %s",
+            destination.user, destination.host, destination.path, _requesting_user(),
+        )
         test_destination_connection(destination)
         code, output = 0, "OK"
     except Exception as exc:  # noqa: BLE001 - the cause is reported to the client
@@ -789,8 +855,10 @@ def _handle_chmod_request(path_token: str, mode_text: str, stdout_fd: int) -> bo
     try:
         os.chmod(path_str, mode)
     except OSError as exc:
+        log.warning("chmod %o %s for %s failed: %s", mode, path_str, _requesting_user(), exc)
         _respond(stdout_fd, f"err chmod failed: {exc}")
         return True
+    log.info("chmod %o %s for %s", mode, path_str, _requesting_user())
     _respond(stdout_fd, "ok")
     return True
 
@@ -798,6 +866,7 @@ def _handle_chmod_request(path_token: str, mode_text: str, stdout_fd: int) -> bo
 def _handle_systemctl_request(stdout_fd: int) -> bool:
     """Run systemctl daemon-reload, enable, restart, and status for the daemon."""
     unit = "btrfs-remote-backup-daemon"
+    log.info("enabling and restarting %s for %s", unit, _requesting_user())
     commands = [
         ["systemctl", "daemon-reload"],
         ["systemctl", "enable", unit],

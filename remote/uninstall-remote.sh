@@ -74,6 +74,11 @@ main() {
             rm -f -- "$home/UNINSTALL.txt" "$home/uninstall-btrfs-remote-backup.sh"
         fi
     fi
+    if command -v logger >/dev/null 2>&1; then
+        logger -t btrfs-remote-backup-setup -p user.notice -- \
+            "receiver removed by ${SUDO_USER:-root}${root:+ (backups in $root kept)}" \
+            </dev/null || true
+    fi
     echo "btrfs-remote-backup receiver removed."
 }
 

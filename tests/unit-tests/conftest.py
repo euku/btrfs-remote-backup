@@ -73,4 +73,7 @@ def isolated_setup_memory(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("SUDO_USER", raising=False)
     monkeypatch.delenv("SUDO_UID", raising=False)
     monkeypatch.delenv("SUDO_GID", raising=False)
+    monkeypatch.delenv("PKEXEC_UID", raising=False)
+    # Test runs must never write to the developer's real journal.
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_NO_JOURNAL", "1")
     return home

@@ -16,7 +16,7 @@ PROTOCOL="BRB/1"
 # on every significant change: PATCH for fixes, MINOR for compatible additions,
 # MAJOR for breaking changes.  The client compares it against the versions it
 # expects (see core/remote.py) and warns or refuses to back up.
-HELPER_VERSION="1.1.0"
+HELPER_VERSION="1.2.0"
 CONFIG_FILE="/etc/btrfs-remote-backup/receiver.conf"
 BACKUP_ROOT=""
 RETENTION_FILE="/etc/btrfs-remote-backup/retention.conf"
@@ -32,8 +32,20 @@ encode_error() {
     fi
 }
 
+# Record what the receiver did in the backup host's journal (syslog without
+# systemd): journalctl -t btrfs-remote-backup-receiver.  logger must never
+# touch the protocol channel: stdin carries the btrfs stream of RECEIVE and
+# stdout the binary stream of SEND, so both are redirected away.
+journal() {
+    local priority=$1 message=$2
+    command -v logger >/dev/null 2>&1 || return 0
+    logger -t btrfs-remote-backup-receiver -p "user.$priority" -- "$message" \
+        </dev/null >/dev/null 2>&1 || true
+}
+
 fail() {
     local detail=${1:-receiver-error}
+    journal err "refused or failed: $detail"
     printf '%s\tERROR\t%s\n' "$PROTOCOL" "$(encode_error "$detail")"
     printf 'receiver: %s\n' "$detail" >&2
     exit 1
@@ -162,6 +174,7 @@ recover_source() {
         name=${child##*/}
         valid_token "$name" || fail "invalid incoming transaction"
         btrfs subvolume delete -- "$child" >/dev/null 2>&1 || rm -f -- "$child"
+        journal notice "source $source: removed interrupted transfer $name"
     done
     shopt -u nullglob
     respond OK RECOVERED
@@ -182,6 +195,7 @@ receive_stream() {
     if [[ -d "$final" ]]; then
         final_received=$(received_uuid "$final" || true)
         if [[ "$final_received" == "$expected_uuid" ]]; then
+            journal info "source $source: snapshot $name was already received"
             respond OK ALREADY_COMPLETE "$name"
             # The sender may still have bytes to write.  The caller should not
             # send a stream after discovering this, but consume stdin safely if
@@ -225,6 +239,7 @@ receive_stream() {
     final_received=$(received_uuid "$final" || true)
     [[ "$final_received" == "$expected_uuid" ]] \
         || fail "final snapshot lost its received UUID"
+    journal notice "source $source: received snapshot $name ($compression stream)"
     respond OK RECEIVED "$name"
 }
 
@@ -242,6 +257,7 @@ write_retention() {
     printf 'keep_all_hours=%s\nkeep_hourly=%s\nkeep_daily=%s\nkeep_weekly=%s\nkeep_monthly=%s\nkeep_yearly=%s\n' "$@" > "$tmp"
     chown root:root "$tmp" 2>/dev/null || true
     mv -f -- "$tmp" "$RETENTION_FILE"
+    journal notice "retention set: keep_all_hours=$1 keep_hourly=$2 keep_daily=$3 keep_weekly=$4 keep_monthly=$5 keep_yearly=$6"
     respond OK RETENTION_SET
 }
 
@@ -310,6 +326,7 @@ prune_source() {
         fi
         if (( delete )); then
             btrfs subvolume delete -- "$(snapshot_dir "$source" "$name")" >/dev/null
+            journal notice "source $source: pruned snapshot $name"
         fi
     done
     shopt -u nullglob
@@ -324,6 +341,7 @@ send_snapshot() {
     [[ -d "$path" ]] || fail "snapshot not found"
     # SEND is the only operation whose stdout is a binary Btrfs stream.  Do not
     # print a protocol response before it.
+    journal notice "source $source: sending snapshot $name for a restore"
     exec btrfs send -- "$path"
 }
 

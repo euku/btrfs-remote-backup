@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from ..config import DEFAULT_CONFIG_PATH, Config, load_config, parse_config
 from ..core.setup import check_subvolume_warnings, test_destination_connection
+from ..journal import audited
 from .client import DBusBackupClient
 
 log = logging.getLogger(__name__)
@@ -690,9 +692,11 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self._loading = True
         try:
             config = load_config(self.config_path)
+            self._loaded_config: Config | None = config
         except Exception as exc:  # noqa: BLE001
             log.error("Could not load config file %s: %s", self.config_path, exc)
             config = Config()
+            self._loaded_config = None
 
         # Populate Sources
         self.sources_table.setRowCount(0)
@@ -900,19 +904,24 @@ class SettingsWindow:  # pragma: no cover - requires a display
         )
 
     def _save_settings(self) -> None:
-        from ..core.setup import render_config_toml
+        from ..core.setup import changed_settings, render_config_toml
         from .auth_helper import write_file_privileged
 
         config_dict = self.build_config_dict()
         parse_config(config_dict)
         toml_str = render_config_toml(config_dict)
-        write_file_privileged(str(self.config_path), toml_str)
+        # Compare what will be on disk, not the form's own dict shape.
+        new_config = parse_config(tomllib.loads(toml_str))
+        changed = changed_settings(getattr(self, "_loaded_config", None), new_config)
+        with audited("save-settings", path=self.config_path, changed=changed or ["(none)"]):
+            write_file_privileged(str(self.config_path), toml_str)
+        self._loaded_config = new_config
 
         if self.client and self.client.connected:
             mode = config_dict["schedule"]["mode"]
             custom = config_dict["schedule"].get("custom") or ""
             asyncio.get_event_loop().create_task(
-                self.client._require().call_set_schedule(mode, custom)
+                self.client.set_schedule(mode, custom)
             )
             asyncio.get_event_loop().create_task(
                 self.client.set_retention(

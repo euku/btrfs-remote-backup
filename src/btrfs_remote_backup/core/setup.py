@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..config import Config, Destination, parse_config
 from ..errors import BtrfsRemoteBackupError
+from ..journal import audited
 from .remote import make_destination
 from .runner import Runner
 
@@ -293,27 +294,8 @@ def generate_ssh_key(
     pub_path = Path(f"{key_path}.pub")
 
     if not key_path.exists():
-        try:
-            key_path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise BtrfsRemoteBackupError(f"cannot create {key_path.parent}: {exc}") from exc
-        res = runner.run(
-            [
-                "ssh-keygen",
-                "-t",
-                "ed25519",
-                "-N",
-                "",
-                "-f",
-                str(key_path),
-                "-C",
-                "btrfs-remote-backup",
-            ],
-            check=False,
-        )
-        if not res.ok:
-            detail = (res.stderr or res.stdout or "").strip()
-            raise BtrfsRemoteBackupError(f"failed to generate SSH key: {detail}")
+        with audited("generate-ssh-key", path=key_path):
+            _create_ssh_key(key_path, runner)
 
     if not pub_path.exists():
         raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
@@ -327,6 +309,30 @@ def generate_ssh_key(
         raise BtrfsRemoteBackupError(f"could not secure SSH key permissions: {exc}") from exc
 
     return key_path, pub_path.read_text().strip()
+
+
+def _create_ssh_key(key_path: Path, runner: Runner) -> None:
+    try:
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BtrfsRemoteBackupError(f"cannot create {key_path.parent}: {exc}") from exc
+    res = runner.run(
+        [
+            "ssh-keygen",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-f",
+            str(key_path),
+            "-C",
+            "btrfs-remote-backup",
+        ],
+        check=False,
+    )
+    if not res.ok:
+        detail = (res.stderr or res.stdout or "").strip()
+        raise BtrfsRemoteBackupError(f"failed to generate SSH key: {detail}")
 
 
 def _secure_mode(path: Path, mode: int) -> None:
@@ -428,6 +434,27 @@ def config_to_dict(config: Config) -> dict[str, object]:
         },
     }
 
+
+
+def changed_settings(before: Config | None, after: Config) -> list[str]:
+    """Dotted names of the settings that differ, e.g. ``retention.keep_daily``.
+
+    Used to describe a saved configuration in the audit log without copying
+    the whole file into it.  Lists (the sources) are compared as one value.
+    """
+    if before is None:
+        return ["(all)"]
+    changed: list[str] = []
+
+    def walk(prefix: str, old: object, new: object) -> None:
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key in sorted(set(old) | set(new)):
+                walk(f"{prefix}.{key}" if prefix else key, old.get(key), new.get(key))
+        elif old != new:
+            changed.append(prefix)
+
+    walk("", config_to_dict(before), config_to_dict(after))
+    return changed
 
 def _toml_string(value: object) -> str:
     """Quote a TOML basic string without allowing data to alter the syntax."""

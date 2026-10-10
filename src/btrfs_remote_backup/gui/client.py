@@ -10,6 +10,8 @@ import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from ..journal import audited
+
 log = logging.getLogger(__name__)
 
 BUS_NAME = "org.btrfs.RemoteBackup1"
@@ -32,6 +34,7 @@ class BackupClient(Protocol):
         self, source: str, name: str, paths: list[str], target: str, overwrite: bool
     ) -> str: ...
     async def get_config(self) -> dict[str, str]: ...
+    async def set_schedule(self, mode: str, custom: str) -> bool: ...
     async def set_retention(
         self,
         keep_all_hours: int,
@@ -123,17 +126,37 @@ class DBusBackupClient:
             self._iface = None
             raise
 
+    # Every method that asks the daemon to change something is recorded as a
+    # user action here, so the tray, the GUI windows and the CLI share one
+    # audit trail.  ``refused`` means the daemon declined (e.g. already busy).
+
     async def start_backup(self, sources: list[str] | None = None, full: bool = False) -> bool:
-        return await self._require().call_start_backup(sources or [], full)
+        with audited("start-backup", sources=sources or ["all"], full=full) as record:
+            started = await self._require().call_start_backup(sources or [], full)
+            if not started:
+                record.outcome = "refused"
+        return started
 
     async def cancel_backup(self) -> bool:
-        return await self._require().call_cancel_backup()
+        with audited("cancel-backup") as record:
+            cancelled = await self._require().call_cancel_backup()
+            if not cancelled:
+                record.outcome = "refused"
+        return cancelled
 
     async def pause(self, minutes: int) -> bool:
-        return await self._require().call_pause(minutes)
+        with audited("pause-backups", minutes=minutes) as record:
+            paused = await self._require().call_pause(minutes)
+            if not paused:
+                record.outcome = "refused"
+        return paused
 
     async def resume(self) -> bool:
-        return await self._require().call_resume()
+        with audited("resume-backups") as record:
+            resumed = await self._require().call_resume()
+            if not resumed:
+                record.outcome = "refused"
+        return resumed
 
     async def list_snapshots(self, source: str) -> list[dict[str, str]]:
         return await self._require().call_list_snapshots(source)
@@ -152,12 +175,29 @@ class DBusBackupClient:
         target: str = "",
         overwrite: bool = False,
     ) -> str:
-        return await self._require().call_restore_paths(
-            source, name, paths, target, overwrite
-        )
+        with audited(
+            "restore-files",
+            source=source,
+            snapshot=name,
+            paths=paths,
+            target=target or None,
+            overwrite=overwrite,
+        ) as record:
+            where = await self._require().call_restore_paths(
+                source, name, paths, target, overwrite
+            )
+            record.details["restored_to"] = where
+        return where
 
     async def get_config(self) -> dict[str, str]:
         return await self._require().call_get_config()
+
+    async def set_schedule(self, mode: str, custom: str = "") -> bool:
+        with audited("set-schedule", mode=mode, custom=custom or None) as record:
+            changed = await self._require().call_set_schedule(mode, custom)
+            if not changed:
+                record.outcome = "refused"
+        return changed
 
     async def set_retention(
         self,
@@ -169,15 +209,28 @@ class DBusBackupClient:
         keep_yearly: int,
         keep_local_snapshots: int,
     ) -> bool:
-        return await self._require().call_set_retention(
-            keep_all_hours,
-            keep_hourly,
-            keep_daily,
-            keep_weekly,
-            keep_monthly,
-            keep_yearly,
-            keep_local_snapshots,
-        )
+        with audited(
+            "set-retention",
+            keep_all_hours=keep_all_hours,
+            keep_hourly=keep_hourly,
+            keep_daily=keep_daily,
+            keep_weekly=keep_weekly,
+            keep_monthly=keep_monthly,
+            keep_yearly=keep_yearly,
+            keep_local_snapshots=keep_local_snapshots,
+        ) as record:
+            changed = await self._require().call_set_retention(
+                keep_all_hours,
+                keep_hourly,
+                keep_daily,
+                keep_weekly,
+                keep_monthly,
+                keep_yearly,
+                keep_local_snapshots,
+            )
+            if not changed:
+                record.outcome = "refused"
+        return changed
 
     async def sources(self) -> list[str]:
         return await self._require().get_sources()

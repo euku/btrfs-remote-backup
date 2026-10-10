@@ -670,3 +670,19 @@ def test_restart_daemon_and_connect_gives_up_when_start_is_refused(monkeypatch):
 
 async def _no_sleep(_seconds: float) -> None:
     return None
+
+
+def test_restart_outcome_follows_the_reported_service_state(monkeypatch, no_direct_write, caplog):
+    import base64
+    import logging
+
+    from btrfs_remote_backup.journal import AUDIT_LOGGER
+
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    for status in (b"Active: active (running)", b"Active: failed (Result: exit-code)"):
+        auth_helper._stop_helper()
+        spawn_recorder(monkeypatch, [[f"ok {base64.b64encode(status).decode('ascii')}\n"]])
+        auth_helper.restart_daemon_service_privileged()
+    messages = [r.getMessage() for r in caplog.records if r.name == AUDIT_LOGGER]
+    assert messages[0].startswith("user action restart-daemon: ok")
+    assert messages[1].startswith("user action restart-daemon: not running")

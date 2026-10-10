@@ -63,6 +63,7 @@ src/btrfs_remote_backup/
   job.py                  one backup run: preflight → snapshot → transfer → finalize → retention, with rollback
   errors.py               exception hierarchy (CommandError, RemoteError, …)
   i18n.py                 gettext wrapper `_()`; domain "btrfs-remote-backup"
+  journal.py              native journald handler, per-component setup_logging, audit()/audited()
   core/
     runner.py             ALL subprocess execution goes through Runner (argv lists, dry-run aware)
     btrfs.py              local btrfs commands + `subvolume show` parsing
@@ -199,6 +200,56 @@ repo file is `remote/btrfs-remote-backup-helper`, installed under the
   keep `charset=UTF-8`; without it gettext cannot decode `…`/umlauts.
   Tests that load a catalogue must reset `i18n._translation` afterwards, or
   German labels leak into other tests.
+
+## Logs (journalctl)
+
+Every component logs to the systemd journal under its own
+`SYSLOG_IDENTIFIER`. `journal.setup_logging()` writes to journald's native
+socket. When stderr already is the journal (`JOURNAL_STREAM`, i.e. a systemd
+service), it replaces the console handler; otherwise it runs alongside it. No
+component writes a log file. On the machine where the components run:
+
+| Component | Command |
+|---|---|
+| Daemon (system service) | `journalctl -u btrfs-remote-backup-daemon` (or `-t btrfs-remote-backup-daemon`) |
+| Timer trigger | `journalctl -u btrfs-remote-backup.service` (or `-t btrfs-remote-backup-trigger`); timer itself: `systemctl list-timers btrfs-remote-backup.timer` |
+| CLI | `journalctl -t btrfs-remote-backup` |
+| Tray / GUI windows | `journalctl -t btrfs-remote-backup-tray` (`setup --gui` logs as `btrfs-remote-backup`) |
+| pkexec auth helper (root) | `journalctl -t btrfs-remote-backup-auth-helper` |
+| User actions (all of the above) | `journalctl MESSAGE_ID=6b1f2c3a9d7e4f8a8c5b0e2d4a7f9c13` |
+| Receiver, on the backup host | `journalctl -t btrfs-remote-backup-receiver`; prune timer: `journalctl -u btrfs-remote-backup-prune.service`; install/uninstall: `-t btrfs-remote-backup-setup` |
+
+- Useful flags: `-f` (follow), `-b` (this boot), `--since "1 hour ago"`,
+  `-p warning` (warnings and worse), `-o verbose` (shows the structured fields
+  `BRB_ACTION`, `BRB_OUTCOME`, `BRB_ACTOR`, `LOGGER`, `CODE_FILE`/`CODE_LINE`).
+  Filter on a field directly, e.g. `journalctl BRB_ACTION=save-settings`.
+- Use plain `journalctl` (no `--user`). Root processes (daemon, trigger, auth
+  helper, `sudo` CLI) land in the system journal. Processes run as a user
+  (tray, unprivileged CLI) land in that user's journal file, and plain
+  `journalctl` merges both. Seeing everything needs root or membership in
+  `systemd-journal` (or `adm`/`wheel`, depending on the distribution);
+  otherwise `journalctl` silently shows only your own entries.
+- The journal level is INFO (DEBUG with `-v`/`--verbose`). It does not depend
+  on `-q`, which only quiets the terminal.
+- **User actions.** Every CLI/GUI action that changes something is recorded
+  once it has finished, by `journal.audited(action, **details)` (or
+  `audit()`). The record holds the outcome (`ok`, `refused`, `incomplete`,
+  `failed (…)`) and the acting user, including the `SUDO_USER`/`PKEXEC_UID`
+  behind root. The hooks sit at the choke points: the mutating methods of
+  `gui/client.py` (backup, cancel, pause, resume, restore, schedule,
+  retention), the `auth_helper` client functions (write, chmod, daemon
+  restart), `generate_ssh_key`, `run_remote_setup`, config saves in the CLI
+  and the wizards, and CLI prune/restore/bootstrap. A new mutating action
+  needs an `audited(...)` call and a test. Never put passwords, key material
+  or whole config files in the details. Don't audit inside code the daemon
+  also runs (e.g. `save_config_toml`), or daemon work is logged as a user
+  action.
+- The remote receiver logs with `logger` and must keep it off the protocol
+  channel (`</dev/null >/dev/null`). Its tests put a fake `logger` first in
+  `PATH`.
+- Unit tests never write to the real journal: the autouse fixture sets
+  `BTRFS_REMOTE_BACKUP_NO_JOURNAL=1`. `test_journal.py` binds a datagram
+  socket in `tmp_path` and points `journal.JOURNAL_SOCKET` at it.
 
 ## Testing conventions
 
