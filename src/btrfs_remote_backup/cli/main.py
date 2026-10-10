@@ -31,6 +31,7 @@ from ..core.remote import make_destination
 from ..core.retention import plan_local_retention, plan_retention
 from ..core.runner import Runner
 from ..errors import BtrfsRemoteBackupError, ConfigError, LockError
+from ..gui.client import BUS_NAME
 from ..job import BackupJob, JobResult
 from ..state import StateStore
 
@@ -735,18 +736,36 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _daemon_unreachable(exc: BaseException) -> str:
+    return (
+        f"the backup daemon is not reachable on D-Bus ({BUS_NAME}): {exc}\n"
+        "  sudo btrfs-remote-backup check\n"
+        "  sudo systemctl restart btrfs-remote-backup-daemon\n"
+        "  journalctl -u btrfs-remote-backup-daemon -n 50"
+    )
+
+
 async def _daemon_backup(sources: list[str], full: bool) -> int:
     """Submit a run to the resident daemon and wait for its terminal state."""
     from ..gui.client import DBusBackupClient
 
     client = DBusBackupClient()
-    await client.connect()
+    try:
+        await client.connect()
+    except Exception as exc:  # noqa: BLE001
+        raise BtrfsRemoteBackupError(_daemon_unreachable(exc)) from exc
     started = await client.start_backup(sources, full)
     if not started:
         log.error("backup daemon is already running or paused")
         return 2
     while True:
-        status = await client.get_status()
+        try:
+            status = await client.get_status()
+        except Exception as exc:  # noqa: BLE001
+            raise BtrfsRemoteBackupError(
+                "lost contact with the backup daemon while waiting for the run; "
+                "it may still be running.\n" + _daemon_unreachable(exc)
+            ) from exc
         if status.get("state") not in {"running"}:
             state = status.get("state", "error")
             if state in {"idle", "paused"}:
@@ -880,6 +899,37 @@ def cmd_prune(args: argparse.Namespace, config: Config) -> int:
     return exit_code
 
 
+def _daemon_on_bus(timeout: float = 5.0) -> bool | None:
+    """True/False when the daemon's bus name has an owner; None if unknown."""
+    from dbus_fast import BusType, Message, MessageType
+    from dbus_fast.aio import MessageBus
+
+    async def query() -> bool:
+        bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+        try:
+            reply = await bus.call(
+                Message(
+                    destination="org.freedesktop.DBus",
+                    path="/org/freedesktop/DBus",
+                    interface="org.freedesktop.DBus",
+                    member="NameHasOwner",
+                    signature="s",
+                    body=[BUS_NAME],
+                )
+            )
+            if reply.message_type != MessageType.METHOD_RETURN:
+                raise RuntimeError(reply.error_name or "NameHasOwner failed")
+            return bool(reply.body[0])
+        finally:
+            bus.disconnect()
+
+    try:
+        return asyncio.run(asyncio.wait_for(query(), timeout))
+    except Exception as exc:  # noqa: BLE001 - no system bus, timeout, ...
+        log.debug("could not ask the bus for %s: %s", BUS_NAME, exc)
+        return None
+
+
 def cmd_check(args: argparse.Namespace, config: Config) -> int:
     _, btrfs, destination = _context(config, dry_run=True)
     problems = 0
@@ -919,7 +969,15 @@ def cmd_check(args: argparse.Namespace, config: Config) -> int:
             elif "LoadState=not-found" in first_line:
                 print("daemon: unit not installed (normal for manual/CLI-only runs)")
             elif "ActiveState=active" in first_line and "SubState=running" in first_line:
-                print("daemon: running")
+                # systemd only knows the process is alive; clients need it on
+                # the bus.  A daemon that lost its bus connection is useless.
+                if _daemon_on_bus() is False:
+                    print("daemon: running but NOT reachable on D-Bus "
+                          f"({BUS_NAME} has no owner)")
+                    print("  restart it: sudo systemctl restart btrfs-remote-backup-daemon")
+                    daemon_state = "failed"
+                else:
+                    print("daemon: running")
             else:
                 print("daemon: NOT RUNNING")
                 print("  " + diag.replace("\n", "\n  "))

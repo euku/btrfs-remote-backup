@@ -103,8 +103,20 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
                 continue
 
     ticker = asyncio.create_task(expire_pauses())
-    await stop.wait()
+    stopped = asyncio.create_task(stop.wait())
+    disconnected = asyncio.create_task(bus.wait_for_disconnect())
+    await asyncio.wait({stopped, disconnected}, return_when=asyncio.FIRST_COMPLETED)
     ticker.cancel()
+    if not stop.is_set():
+        # Without the bus nobody can reach the daemon, yet systemd would still
+        # report it as running.  Exit with an error so Restart=on-failure
+        # brings it back instead of leaving an unreachable process behind.
+        stopped.cancel()
+        reason = disconnected.exception() if not disconnected.cancelled() else None
+        detail = f" ({str(reason) or type(reason).__name__})" if reason else ""
+        log.error("lost the D-Bus connection%s; exiting", detail)
+        return 1
+    disconnected.cancel()
     log.info("shutting down")
     try:
         bus.disconnect()

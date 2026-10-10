@@ -61,6 +61,14 @@ class DBusBackupClient:
         from dbus_fast.aio import MessageBus
 
         bus_type = BusType.SESSION if self.use_session_bus else BusType.SYSTEM
+        if self._bus is not None:
+            # Reconnecting: drop the old connection instead of leaking it.
+            try:
+                self._bus.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+            self._bus = None
+            self._iface = None
         self._bus = await MessageBus(bus_type=bus_type).connect()
         introspection = await self._bus.introspect(BUS_NAME, OBJECT_PATH)
         proxy = self._bus.get_proxy_object(BUS_NAME, OBJECT_PATH, introspection)

@@ -43,6 +43,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -88,8 +89,12 @@ def is_auth_valid(now: float | None = None) -> bool:
     return _HELPER is not None and _HELPER.poll() is None
 
 
-def start_daemon_service_privileged() -> str:
-    """Run systemctl daemon-reload, start, enable and status using privileged helper."""
+def restart_daemon_service_privileged() -> str:
+    """(Re)start and enable the daemon service through the privileged helper.
+
+    A restart rather than a start: it also recovers a daemon that is alive but
+    unreachable on D-Bus, and makes a running one load a changed configuration.
+    """
     global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
     request = f"{_SYSTEMCTL_VERB}\n"
@@ -111,7 +116,7 @@ def start_daemon_service_privileged() -> str:
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not start backup service with administrator privileges: {exc}"
+                f"Could not restart backup service with administrator privileges: {exc}"
             ) from exc
         except PermissionError:
             _LAST_AUTH_TIME = time.time()
@@ -119,6 +124,32 @@ def start_daemon_service_privileged() -> str:
         _LAST_AUTH_TIME = time.time()
         log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
         return output
+
+
+async def restart_daemon_and_connect(client: Any | None, attempts: int = 10) -> bool:
+    """(Re)start and enable the daemon service, then connect ``client`` to it.
+
+    The privileged restart blocks on the authorization prompt, so it runs in a
+    worker thread.  Returns True once the client is connected.
+    """
+    import asyncio
+
+    try:
+        await asyncio.to_thread(restart_daemon_service_privileged)
+    except Exception as exc:  # noqa: BLE001
+        log.error("could not restart backup service: %s", exc)
+        return False
+    if client is None:
+        return False
+    for _ in range(attempts):
+        await asyncio.sleep(0.5)
+        try:
+            await client.connect()
+        except Exception:  # noqa: BLE001 - the service may still be starting
+            continue
+        if client.connected:
+            return True
+    return False
 
 
 def _request_systemctl(helper: subprocess.Popen[str], request: str) -> str:
@@ -668,7 +699,7 @@ def _handle_run_request(subcommand: str, stdout_fd: int) -> bool:
         return True
     package_root = str(Path(__file__).resolve().parents[2])
     env = dict(os.environ, PYTHONPATH=package_root)
-    cmd = [sys.executable, "-P", "-m", "btrfs_remote_backup.cli.main", subcommand]
+    cmd = [sys.executable, "-P", "-m", "btrfs_remote_backup.cli", subcommand]
     try:
         res = subprocess.run(
             cmd,
@@ -765,12 +796,12 @@ def _handle_chmod_request(path_token: str, mode_text: str, stdout_fd: int) -> bo
 
 
 def _handle_systemctl_request(stdout_fd: int) -> bool:
-    """Run systemctl daemon-reload, start, enable --now, and status for the daemon."""
+    """Run systemctl daemon-reload, enable, restart, and status for the daemon."""
     unit = "btrfs-remote-backup-daemon"
     commands = [
         ["systemctl", "daemon-reload"],
-        ["systemctl", "start", unit],
-        ["systemctl", "enable", "--now", unit],
+        ["systemctl", "enable", unit],
+        ["systemctl", "restart", unit],
         ["systemctl", "status", unit],
     ]
     output_lines: list[str] = []

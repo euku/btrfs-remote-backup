@@ -200,6 +200,37 @@ def test_dbus_layer_emits_status_changes(config, monkeypatch):
     assert emitted == ["running"]
 
 
+def test_dbus_layer_emits_worker_updates_on_the_loop_thread(config, monkeypatch):
+    """Updates published by a worker thread are emitted on the loop thread.
+
+    dbus-fast is not thread-safe; emitting straight from the backup thread
+    corrupted the bus connection and the daemon dropped off the bus.
+    """
+    import asyncio
+    import threading
+
+    from btrfs_remote_backup.daemon.dbus_service import RemoteBackupInterface
+
+    async def scenario() -> list[tuple[str, threading.Thread]]:
+        manager = JobManager(config, clock=lambda: NOW)
+        interface = RemoteBackupInterface(manager, RecordingAuthorizer())
+        emitted: list[tuple[str, threading.Thread]] = []
+        monkeypatch.setattr(
+            interface,
+            "StatusChanged",
+            lambda state: emitted.append((state, threading.current_thread())),
+        )
+        monkeypatch.setattr(interface, "emit_properties_changed", lambda _d: None)
+        worker = threading.Thread(target=manager._set_state, args=(DaemonState.RUNNING,))
+        worker.start()
+        await asyncio.to_thread(worker.join)
+        await asyncio.sleep(0)
+        return emitted
+
+    emitted = asyncio.run(scenario())
+    assert emitted == [("running", threading.main_thread())]
+
+
 def test_dbus_layer_delegates_to_api(config):
     """Every D-Bus method has a matching API method."""
     from btrfs_remote_backup.daemon.dbus_service import RemoteBackupInterface

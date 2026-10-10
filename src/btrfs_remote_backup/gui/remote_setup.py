@@ -8,14 +8,16 @@ for the setup are handed back so the current configuration can be updated.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shlex
 import shutil
 import stat
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ..config import DEFAULT_SSH_KEY, DEFAULT_SSH_KNOWN_HOSTS, DEFAULT_SSH_USER
 from ..core.remote_provision import destination_values, run_remote_setup
@@ -31,6 +33,8 @@ from ..core.setup_validation import validate_access, validate_destination
 from ..errors import BtrfsRemoteBackupError
 
 log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 def shows_remote_setup_needed(output: str) -> bool:
@@ -58,6 +62,107 @@ def shows_remote_setup_needed(output: str) -> bool:
         if stripped.startswith("destination ") and stripped.endswith(": FAILED"):
             return True
     return "Permission denied" in text and "config.toml" in text
+
+
+#: Automatic backups stay paused at most this long while the wizard is open,
+#: so a crashed GUI cannot leave them paused forever.
+SETUP_PAUSE_MINUTES = 120
+
+BACKUP_RUNNING_MESSAGE = (
+    "A backup is running right now. The remote setup changes the destination "
+    "the backup is writing to, so the run must complete first.\n\n"
+    "Open the remote setup again when the backup has finished."
+)
+
+
+async def hold_backups_for_setup(client: Any) -> tuple[bool, bool]:
+    """Keep the daemon from backing up while the remote setup wizard is open.
+
+    Returns ``(busy, paused)``: *busy* when a backup is running, in which case
+    the wizard must not open; *paused* when this call paused the automatic
+    backups and :func:`release_backups_after_setup` must resume them.
+    A daemon that cannot be reached runs no backup, so the wizard may open.
+    """
+    if client is None:
+        return False, False
+    try:
+        if not client.connected:
+            await client.connect()
+        status = await client.get_status()
+    except Exception as exc:  # noqa: BLE001 - unreachable daemon: nothing runs
+        log.info("backup service not reachable before the remote setup: %s", exc)
+        return False, False
+    if status.get("state") == "running":
+        return True, False
+    if status.get("state") == "paused" or status.get("paused_until"):
+        return False, False  # the user paused them; leave that alone
+    try:
+        await client.pause(SETUP_PAUSE_MINUTES)
+    except Exception as exc:  # noqa: BLE001 - e.g. authorization refused
+        log.warning("could not pause automatic backups for the remote setup: %s", exc)
+        return False, False
+    return False, True
+
+
+async def release_backups_after_setup(client: Any, paused: bool) -> None:
+    """Resume the automatic backups paused by :func:`hold_backups_for_setup`."""
+    if not paused:
+        return
+    try:
+        await client.resume()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not resume automatic backups after the remote setup: %s", exc)
+
+
+async def run_modal(show: Callable[[], T]) -> T:
+    """Run a blocking Qt dialog from a plain loop callback and await its result.
+
+    ``exec()`` spins a nested Qt loop; doing that inside a running asyncio
+    task would let other tasks be entered re-entrantly under qasync.
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[T] = loop.create_future()
+
+    def call() -> None:
+        try:
+            future.set_result(show())
+        except BaseException as exc:  # noqa: BLE001 - handed to the awaiter
+            future.set_exception(exc)
+
+    loop.call_soon(call)
+    return await future
+
+
+async def run_guarded_remote_setup(
+    client: Any, parent: Any, run_wizard: Callable[[], bool]
+) -> bool:
+    """Run the remote setup wizard with the backup daemon held off.
+
+    Refuses while a backup is running, pauses the automatic backups while the
+    wizard is open and resumes them when it closes.  ``run_wizard`` shows the
+    wizard and saves its result, returning True on success; the daemon is
+    then restarted so it uses the new configuration.
+    """
+    busy, paused = await hold_backups_for_setup(client)
+    if busy:
+        from PyQt6.QtWidgets import QMessageBox
+
+        await run_modal(
+            lambda: QMessageBox.warning(parent, "Backup Running", BACKUP_RUNNING_MESSAGE)
+        )
+        return False
+    try:
+        succeeded = await run_modal(run_wizard)
+        if succeeded:
+            from .auth_helper import restart_daemon_and_connect
+
+            # Restart while still paused, so no scheduled run can start in
+            # between and be cut off by the restart.
+            await restart_daemon_and_connect(client)
+    finally:
+        # A restarted daemon starts unpaused; resuming it again is harmless.
+        await release_backups_after_setup(client, paused)
+    return succeeded
 
 
 def save_setup_result(

@@ -45,7 +45,7 @@ def run_check_command(timeout: float = 45.0) -> str:
     cmd = (
         [exe, "check"]
         if exe
-        else [sys.executable, "-m", "btrfs_remote_backup.cli.main", "check"]
+        else [sys.executable, "-m", "btrfs_remote_backup.cli", "check"]
     )
     header = "$ " + " ".join(cmd)
     try:
@@ -288,6 +288,10 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_resume = QPushButton("Resume")
         self.btn_refresh = QPushButton("Refresh")
         self.btn_start_service = QPushButton("Start Backup Service")
+        self.btn_start_service.setToolTip(
+            "Restarts the backup service, which also recovers a service that "
+            "is running but unreachable."
+        )
 
         btn_layout.addWidget(self.btn_backup)
         btn_layout.addWidget(self.btn_cancel)
@@ -380,8 +384,8 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     RECOVERY_HINT = (
         "Try these commands in a terminal:\n"
-        "  sudo systemctl start btrfs-remote-backup-daemon\n"
-        "  sudo systemctl enable --now btrfs-remote-backup-daemon\n"
+        "  sudo systemctl restart btrfs-remote-backup-daemon\n"
+        "  sudo systemctl enable btrfs-remote-backup-daemon\n"
         "  systemctl status btrfs-remote-backup-daemon\n"
     )
 
@@ -416,11 +420,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         guided remote setup wizard automatically instead of leaving the user
         with a dead end.
         """
-        from .remote_setup import (
-            RemoteSetupWizard,
-            save_setup_result,
-            shows_remote_setup_needed,
-        )
+        from .remote_setup import shows_remote_setup_needed
 
         if self._setup_wizard_auto_launched:
             return
@@ -430,13 +430,28 @@ class StatusWindow:  # pragma: no cover - requires a display
         ):
             return
         self._setup_wizard_auto_launched = True
-        wizard = RemoteSetupWizard(parent=self.widget)
-        if wizard.exec() and wizard.result:
+        asyncio.get_event_loop().create_task(self._run_remote_setup())
+
+    async def _run_remote_setup(self) -> None:
+        from .remote_setup import (
+            RemoteSetupWizard,
+            run_guarded_remote_setup,
+            save_setup_result,
+        )
+
+        def run_wizard() -> bool:
+            wizard = RemoteSetupWizard(parent=self.widget)
+            if not (wizard.exec() and wizard.result):
+                return False
             try:
                 save_setup_result(wizard.result, wizard.retention)
             except Exception as exc:  # noqa: BLE001
                 log.error("could not save the remote setup result: %s", exc)
-        asyncio.get_event_loop().create_task(self.reload())
+                return False
+            return True
+
+        await run_guarded_remote_setup(self.client, self.widget, run_wizard)
+        await self.reload()
 
     async def _reload_status(self) -> None:
         connection_error: str | None = None
@@ -593,28 +608,13 @@ class StatusWindow:  # pragma: no cover - requires a display
         asyncio.get_event_loop().create_task(self.reload())
 
     def _on_start_service(self) -> None:
-        from .auth_helper import start_daemon_service_privileged
+        asyncio.get_event_loop().create_task(self._start_service())
 
-        async def _run_start():
-            loop = asyncio.get_running_loop()
-            try:
-                await loop.run_in_executor(None, start_daemon_service_privileged)
-            except Exception as exc:  # noqa: BLE001
-                log.error("could not start backup service: %s", exc)
+    async def _start_service(self) -> None:
+        from .auth_helper import restart_daemon_and_connect
 
-            # Poll for daemon connection up to 10 times (5 seconds total)
-            for _ in range(10):
-                await asyncio.sleep(0.5)
-                try:
-                    await self.client.connect()
-                    if self.client.connected:
-                        break
-                except Exception:  # noqa: BLE001
-                    pass
-
-            await self.reload()
-
-        asyncio.get_event_loop().create_task(_run_start())
+        await restart_daemon_and_connect(self.client)
+        await self.reload()
 
     def _on_nav_restore(self) -> None:
         if self.applet:

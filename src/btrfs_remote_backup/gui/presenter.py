@@ -10,6 +10,7 @@ follows the user's Breeze/Papirus/whatever theme automatically.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
@@ -241,6 +242,18 @@ class MenuModel:
             items.append(("pause", "Pause Automatic Backups", True))
         items.append(("quit", "Quit", True))
         return items
+
+
+_FULL_SEND_SOURCE = re.compile(r"a full send is required for '([^']+)'")
+
+
+def full_send_sources(last_error: str) -> list[str]:
+    """Names of the sources whose last run stopped for a full-send decision.
+
+    Only these should be re-run with a full send: forcing it for every source
+    would re-send ones that still have a valid incremental parent.
+    """
+    return list(dict.fromkeys(_FULL_SEND_SOURCE.findall(last_error)))
 
 
 def build_menu(status: dict[str, str], now: datetime | None = None) -> MenuModel:

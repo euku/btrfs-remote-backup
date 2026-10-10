@@ -156,6 +156,45 @@ def test_check_reports_missing_source(config_file, tmp_path, capsys):
     assert "MISSING" in capsys.readouterr().out
 
 
+def _systemd_reports_running(monkeypatch):
+    import shutil
+
+    from btrfs_remote_backup.core import sysd
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        sysd,
+        "daemon_diagnostic",
+        lambda: "LoadState=loaded ActiveState=active SubState=running",
+    )
+
+
+def test_check_flags_running_daemon_without_bus_name(config_file, monkeypatch, capsys):
+    """systemd can see the process alive while it has dropped off the bus."""
+    import sys
+
+    cli_main = sys.modules["btrfs_remote_backup.cli.main"]
+
+    _systemd_reports_running(monkeypatch)
+    monkeypatch.setattr(cli_main, "_daemon_on_bus", lambda: False)
+    assert main(["-c", config_file(), "check"]) == 1
+    out = capsys.readouterr().out
+    assert "NOT reachable on D-Bus" in out
+    assert "systemctl restart" in out
+
+
+@pytest.mark.parametrize("on_bus", [True, None])
+def test_check_accepts_running_daemon_on_bus(config_file, monkeypatch, capsys, on_bus):
+    import sys
+
+    cli_main = sys.modules["btrfs_remote_backup.cli.main"]
+
+    _systemd_reports_running(monkeypatch)
+    monkeypatch.setattr(cli_main, "_daemon_on_bus", lambda: on_bus)
+    assert main(["-c", config_file(), "check"]) == 0
+    assert "daemon: running\n" in capsys.readouterr().out
+
+
 def test_missing_config_returns_config_error_code(tmp_path):
     assert main(["-c", str(tmp_path / "nope.toml"), "config"]) == 3
 

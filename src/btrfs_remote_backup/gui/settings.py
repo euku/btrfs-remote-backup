@@ -927,7 +927,16 @@ class SettingsWindow:  # pragma: no cover - requires a display
             )
 
     def _on_remote_setup(self) -> None:
+        asyncio.get_event_loop().create_task(self._run_remote_setup())
+
+    async def _run_remote_setup(self) -> None:
         """Run the guided remote setup and adopt the values that worked."""
+        from .remote_setup import run_guarded_remote_setup
+
+        await run_guarded_remote_setup(self.client, self.widget, self._remote_setup_dialog)
+
+    def _remote_setup_dialog(self) -> bool:
+        """Show the wizard and save its values; True when both succeeded."""
         from PyQt6.QtWidgets import QMessageBox
 
         from .remote_setup import RemoteSetupWizard
@@ -951,7 +960,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
             current=current, retention=retention, parent=self.widget
         )
         if not wizard.exec() or not wizard.result:
-            return
+            return False
 
         self._apply_remote_setup_values(wizard.result)
         detail = "\n".join(f"• {line}" for line in wizard.messages)
@@ -966,13 +975,15 @@ class SettingsWindow:  # pragma: no cover - requires a display
                 "The remote setup succeeded and the values below were filled "
                 f"in, but saving the configuration failed:\n{exc}\n\n{detail}",
             )
-            return
+            return False
         QMessageBox.information(
             self.widget,
             "Remote Setup Complete",
             "The remote setup succeeded and the configuration was updated "
-            f"with the values that worked:\n\n{detail}",
+            f"with the values that worked:\n\n{detail}\n\n"
+            "The backup service will now be restarted to use it.",
         )
+        return True
 
     def _apply_remote_setup_values(self, values: dict[str, Any]) -> None:
         """Copy working setup values into the Destination tab fields."""

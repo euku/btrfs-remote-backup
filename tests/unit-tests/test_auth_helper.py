@@ -247,13 +247,13 @@ def test_helper_error_response_keeps_cached_authorization(
     assert len(auth_helper._HELPER.stdin.lines) == 2
 
 
-def test_start_daemon_service_privileged_succeeds(
+def test_restart_daemon_service_privileged_succeeds(
     monkeypatch, no_direct_write
 ):
     import base64
     out_b64 = base64.b64encode(b"started service").decode("ascii")
     spawn_recorder(monkeypatch, [[f"ok {out_b64}\n"]])
-    output = auth_helper.start_daemon_service_privileged()
+    output = auth_helper.restart_daemon_service_privileged()
     assert output == "started service"
     assert is_auth_valid() is True
 
@@ -379,8 +379,8 @@ def test_worker_handles_systemctl_request(monkeypatch):
     assert responses.startswith("ok ")
     decoded = base64.b64decode(responses[3:].strip()).decode("utf-8")
     assert "$ systemctl daemon-reload" in decoded
-    assert "$ systemctl start btrfs-remote-backup-daemon" in decoded
-    assert "$ systemctl enable --now btrfs-remote-backup-daemon" in decoded
+    assert "$ systemctl enable btrfs-remote-backup-daemon" in decoded
+    assert "$ systemctl restart btrfs-remote-backup-daemon" in decoded
     assert "$ systemctl status btrfs-remote-backup-daemon" in decoded
 
 
@@ -625,3 +625,48 @@ def test_verify_request_reports_failure_cause(monkeypatch):
     code, _, output = base64.b64decode(payload).decode().partition("\n")
     assert code == "1"
     assert "Permission denied (publickey)" in output
+
+
+class _FlakyClient:
+    """Connects only after the service has had a moment to come up."""
+
+    def __init__(self, fail_first: int) -> None:
+        self.fail_first = fail_first
+        self.attempts = 0
+        self.connected = False
+
+    async def connect(self) -> None:
+        self.attempts += 1
+        if self.attempts <= self.fail_first:
+            raise RuntimeError("The name org.btrfs.RemoteBackup1 was not provided")
+        self.connected = True
+
+
+def test_restart_daemon_and_connect_retries_until_connected(monkeypatch):
+    import asyncio
+
+    started: list[bool] = []
+    monkeypatch.setattr(
+        auth_helper, "restart_daemon_service_privileged", lambda: started.append(True) or ""
+    )
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    client = _FlakyClient(fail_first=2)
+    assert asyncio.run(auth_helper.restart_daemon_and_connect(client)) is True
+    assert started == [True]
+    assert client.attempts == 3
+
+
+def test_restart_daemon_and_connect_gives_up_when_start_is_refused(monkeypatch):
+    import asyncio
+
+    def refuse() -> str:
+        raise PermissionError("authorization failed")
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_service_privileged", refuse)
+    client = _FlakyClient(fail_first=0)
+    assert asyncio.run(auth_helper.restart_daemon_and_connect(client)) is False
+    assert client.attempts == 0
+
+
+async def _no_sleep(_seconds: float) -> None:
+    return None

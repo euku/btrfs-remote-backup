@@ -23,12 +23,13 @@ import sys
 from datetime import datetime
 
 from .client import DBusBackupClient
-from .presenter import build_menu, build_view
+from .presenter import build_menu, build_view, full_send_sources
 
 log = logging.getLogger(__name__)
 
 APP_NAME = "btrfs-remote-backup"
 APP_DISPLAY_NAME = "Btrfs Remote Backup"
+FOLLOW_POLL_SECONDS = 2.0
 
 
 class TrayApplet:
@@ -57,6 +58,7 @@ class TrayApplet:
         self._status: dict[str, str] = {"state": "idle"}
         self._windows: dict[str, object] = {}
         self._needs_full_send: bool = False
+        self._follow_task: asyncio.Task | None = None
 
         client.on_status_changed(lambda _state: self.schedule_refresh())
         # Transient progress state stored so the status window can read it.
@@ -167,20 +169,23 @@ class TrayApplet:
         self._run(self._start_backup())
 
     def _confirm_full_send(self, reason: str) -> bool:
-        """Ask the user to confirm a full send; returns True if they agreed."""
+        """Ask the user to confirm a full send; returns True if they agreed.
+
+        Must run on the GUI thread: Qt widgets cannot be created elsewhere.
+        """
         from PyQt6.QtWidgets import QMessageBox
 
-        first_line = reason.splitlines()[0] if reason else (
-            "A full send is required because no snapshot exists on the destination yet."
-        )
+        sources = full_send_sources(reason)
         box = QMessageBox()
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("Full send required")
         box.setText(
-            "The first backup to this destination must send the entire subvolume. "
-            "This can take a long time and use a lot of network bandwidth."
+            "There is no common snapshot to send incrementally from, so the "
+            "entire subvolume must be sent. This can take a long time and use "
+            "a lot of network bandwidth.\n\nStart a full backup now?"
         )
-        box.setInformativeText(first_line)
+        if sources:
+            box.setInformativeText("Sources: " + ", ".join(sources))
         box.setDetailedText(reason)
         full_btn = box.addButton("Start Full Backup", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
@@ -193,8 +198,8 @@ class TrayApplet:
         help_text = (
             "The btrfs-remote-backup daemon is not running or not reachable.\n\n"
             "Try starting it:\n"
-            "  sudo systemctl start btrfs-remote-backup-daemon\n"
-            "  sudo systemctl enable --now btrfs-remote-backup-daemon\n"
+            "  sudo systemctl restart btrfs-remote-backup-daemon\n"
+            "  sudo systemctl enable btrfs-remote-backup-daemon\n"
             "  systemctl status btrfs-remote-backup-daemon\n"
         )
         try:
@@ -206,7 +211,9 @@ class TrayApplet:
             help_text += f"\n(could not collect diagnostics: {diag_exc})"
         return help_text
 
-    async def _start_backup(self) -> None:
+    async def _start_backup(
+        self, sources: list[str] | None = None, full: bool = False
+    ) -> None:
         if not self.client.connected:
             try:
                 await self.client.connect()
@@ -215,22 +222,21 @@ class TrayApplet:
                 self.notify("Could not start backup", self._connection_help(), error=True)
                 return
 
-        force_full = False
-        needs_full = bool(getattr(self, "_needs_full_send", False))
-        if needs_full:
-            # Prompt on the GUI thread.
-            from PyQt6.QtWidgets import QApplication
-            QApplication.processEvents()
-            reason = self._status.get("last_error", "")
-            confirmed = await asyncio.get_event_loop().run_in_executor(
-                None, self._confirm_full_send, reason
-            )
-            if not confirmed:
+        if not full:
+            # A previous run may still be waiting for the full-send decision;
+            # ask now instead of starting a run that is bound to stop again.
+            try:
+                self._status = await self.client.get_status()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not read status: %s", exc)
+            pending = await self._full_send_to_ask(self._status)
+            if pending:
+                self._ask_full_send(pending, self._status.get("last_error", ""))
                 return
-            force_full = True
 
+        started = False
         try:
-            started = await self.client.start_backup([], force_full)
+            started = await self.client.start_backup(sources or [], full)
             if not started:
                 self.notify(
                     "Backup in progress",
@@ -243,6 +249,65 @@ class TrayApplet:
                 message = self._connection_help()
             self.notify("Could not start backup", message, error=True)
         await self.refresh()
+        if started and (self._follow_task is None or self._follow_task.done()):
+            self._follow_task = asyncio.get_running_loop().create_task(self._follow_run())
+
+    async def _full_send_to_ask(self, status: dict[str, str]) -> list[str]:
+        """Sources whose full send the user must decide on (``ask`` policy)."""
+        if status.get("state") not in ("needs-attention", "error"):
+            return []
+        sources = full_send_sources(status.get("last_error", ""))
+        if not sources:
+            return []
+        try:
+            mode = (await self.client.get_config()).get("allow_full_send", "ask")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not read the full-send policy: %s", exc)
+            mode = "ask"
+        return sources if mode == "ask" else []
+
+    async def _follow_run(self) -> None:
+        """Watch a run the user started, then ask about a full send if needed.
+
+        Polls rather than relying only on signals, so a lost signal cannot
+        leave the view stuck on "running".
+        """
+        status: dict[str, str] = {}
+        while True:
+            await asyncio.sleep(FOLLOW_POLL_SECONDS)
+            try:
+                status = await self.client.get_status()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("lost the backup service while following a run: %s", exc)
+                await self.refresh()
+                return
+            if status.get("state") != "running":
+                break
+        await self.refresh()
+        window = self._windows.get("status")
+        if window is not None:
+            try:
+                await window.reload()
+            except Exception:  # noqa: BLE001
+                log.exception("status window reload failed")
+        pending = await self._full_send_to_ask(status)
+        if pending:
+            self._ask_full_send(pending, status.get("last_error", ""))
+
+    def _ask_full_send(self, sources: list[str], reason: str) -> None:
+        """Ask about a full send, and start one for ``sources`` on "yes".
+
+        The modal dialog runs a nested Qt loop, which must not happen inside
+        a running asyncio task (other tasks would be entered re-entrantly),
+        so it is shown from a plain loop callback instead.
+        """
+        loop = asyncio.get_running_loop()
+
+        def prompt() -> None:
+            if self._confirm_full_send(reason):
+                loop.create_task(self._start_backup(sources, full=True))
+
+        loop.call_soon(prompt)
 
     def action_cancel(self) -> None:
         self._run(self._cancel())

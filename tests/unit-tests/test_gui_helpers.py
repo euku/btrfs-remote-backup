@@ -405,3 +405,124 @@ def test_generate_runtime_key_secures_existing_key_via_helper(tmp_path, monkeypa
     assert remote_setup.generate_runtime_key(key) == key
     assert (str(key), 0o600) in secured
     assert (str(pub), 0o644) in secured
+
+
+class _SetupClient:
+    """Fake daemon client recording pause/resume around the remote setup."""
+
+    def __init__(self, status: dict[str, str] | None, *, deny_pause: bool = False) -> None:
+        self.status = status
+        self.deny_pause = deny_pause
+        self.connected = status is not None
+        self.calls: list[str] = []
+
+    async def connect(self) -> None:
+        if self.status is None:
+            raise RuntimeError("The name org.btrfs.RemoteBackup1 was not provided")
+        self.connected = True
+
+    async def get_status(self) -> dict[str, str]:
+        return dict(self.status or {})
+
+    async def pause(self, minutes: int) -> bool:
+        if self.deny_pause:
+            raise PermissionError("not authorized")
+        self.calls.append(f"pause {minutes}")
+        return True
+
+    async def resume(self) -> bool:
+        self.calls.append("resume")
+        return True
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "calls"),
+    [
+        ({"state": "idle"}, (False, True), ["pause 120"]),
+        ({"state": "running"}, (True, False), []),
+        ({"state": "paused"}, (False, False), []),
+        ({"state": "error", "paused_until": "2026-10-10T22:00:00"}, (False, False), []),
+        (None, (False, False), []),  # daemon unreachable: nothing can be running
+    ],
+)
+def test_hold_backups_for_setup(status, expected, calls):
+    import asyncio
+
+    from btrfs_remote_backup.gui.remote_setup import hold_backups_for_setup
+
+    client = _SetupClient(status)
+    assert asyncio.run(hold_backups_for_setup(client)) == expected
+    assert client.calls == calls
+
+
+def test_hold_backups_for_setup_opens_wizard_when_pause_is_refused():
+    import asyncio
+
+    from btrfs_remote_backup.gui.remote_setup import hold_backups_for_setup
+
+    client = _SetupClient({"state": "idle"}, deny_pause=True)
+    assert asyncio.run(hold_backups_for_setup(client)) == (False, False)
+
+
+@pytest.mark.parametrize("succeeded", [True, False])
+def test_guarded_remote_setup_pauses_restarts_and_resumes(monkeypatch, succeeded):
+    """Paused while the wizard is open; restarted (while paused) on success;
+    resumed afterwards in either case."""
+    import asyncio
+
+    from btrfs_remote_backup.gui import auth_helper
+    from btrfs_remote_backup.gui.remote_setup import run_guarded_remote_setup
+
+    client = _SetupClient({"state": "idle"})
+
+    async def restart(c):
+        c.calls.append("restart")
+        return True
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_and_connect", restart)
+
+    def wizard() -> bool:
+        client.calls.append("wizard")
+        return succeeded
+
+    assert asyncio.run(run_guarded_remote_setup(client, None, wizard)) is succeeded
+    expected = ["pause 120", "wizard"] + (["restart"] if succeeded else []) + ["resume"]
+    assert client.calls == expected
+
+
+def test_guarded_remote_setup_resumes_when_the_wizard_crashes():
+    import asyncio
+
+    from btrfs_remote_backup.gui.remote_setup import run_guarded_remote_setup
+
+    client = _SetupClient({"state": "idle"})
+
+    def wizard() -> bool:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(run_guarded_remote_setup(client, None, wizard))
+    assert client.calls == ["pause 120", "resume"]
+
+
+def test_guarded_remote_setup_refuses_while_a_backup_runs(monkeypatch):
+    import asyncio
+
+    QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+    from btrfs_remote_backup.gui.remote_setup import (
+        BACKUP_RUNNING_MESSAGE,
+        run_guarded_remote_setup,
+    )
+
+    shown: list[str] = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", staticmethod(lambda _p, _t, text: shown.append(text))
+    )
+    client = _SetupClient({"state": "running"})
+
+    def wizard() -> bool:
+        raise AssertionError("the wizard must not open during a backup")
+
+    assert asyncio.run(run_guarded_remote_setup(client, None, wizard)) is False
+    assert shown == [BACKUP_RUNNING_MESSAGE]
+    assert client.calls == []

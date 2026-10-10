@@ -450,6 +450,17 @@ class WizardWindow:  # pragma: no cover - requires display
         if self.presenter.next_step():
             self._refresh_page()
 
+    async def _start_service(self, first_backup: bool) -> None:
+        """Start the daemon for the new configuration, then the first backup."""
+        from .auth_helper import restart_daemon_and_connect
+
+        connected = await restart_daemon_and_connect(self.client)
+        if first_backup and connected:
+            try:
+                await self.client.start_backup([], full=True)
+            except Exception as exc:  # noqa: BLE001
+                log.error("could not start the first backup: %s", exc)
+
     def _finish_wizard(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
@@ -500,8 +511,9 @@ class WizardWindow:  # pragma: no cover - requires display
                 "Setup Complete",
                 "Configuration saved to /etc/btrfs-remote-backup/config.toml.",
             )
-            if self.presenter.state.perform_first_backup and self.client:
-                asyncio.get_event_loop().create_task(self.client.start_backup([], full=True))
+            asyncio.get_event_loop().create_task(
+                self._start_service(self.presenter.state.perform_first_backup)
+            )
             self.widget.close()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self.widget, "Failed to Save Configuration", str(exc))
