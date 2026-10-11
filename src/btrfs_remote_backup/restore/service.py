@@ -1,6 +1,6 @@
 """Restore operations (milestone M3).
 
-Three tiers, per ``DESIGN.md`` §7:
+Three tiers:
 
 1. browse a snapshot and restore individual files or folders;
 2. restore a whole subvolume by sending it back from the destination;

@@ -1,8 +1,8 @@
 """Backup job orchestration.
 
-One :class:`BackupJob` run corresponds to one source subvolume and follows the
-stages laid out in ``DESIGN.md`` section 6: preflight, snapshot, resolve parent,
-transfer, finalize, retention, report.
+One :class:`BackupJob` run corresponds to one source subvolume and follows these
+stages: preflight, snapshot, resolve parent, transfer, finalize, retention,
+report.
 
 Progress is reported through a callback rather than printed, so the M1 daemon
 can forward the same events over D-Bus without touching this module.

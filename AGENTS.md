@@ -1,8 +1,8 @@
 # AGENTS.md
 
 Guidance for coding agents working in this repository. Read this first, then
-`README.md` (user-facing behaviour) and `DESIGN.md` (architecture and intent).
-`tests/TEST-SCOPES.md` says what belongs in which test suite.
+`README.md` (user-facing behaviour). `tests/SYSTEM-TESTS.md` designs the
+end-to-end suite and says what belongs there rather than in the unit tests.
 
 ## What this project is
 
@@ -104,11 +104,9 @@ tests/systemtests/        designed only (see tests/SYSTEM-TESTS.md), not impleme
 docs/bare-metal-restore.md
 ```
 
-`DESIGN.md` §12 shows a slightly idealized layout (e.g. it names the remote
-script `btrfs-remote-backup-receiver` and lists `prune-remote.sh` and a prune
-timer unit in `data/systemd/`). The tree above is what actually exists: the
-repo file is `remote/btrfs-remote-backup-helper`, installed under the
-`…-receiver` name, and the remote prune timer is created by `setup-remote.sh`.
+The repo file `remote/btrfs-remote-backup-helper` is installed under the
+`…-receiver` name, and the remote prune timer is created by `setup-remote.sh`
+(there is no prune unit in `data/systemd/`).
 
 ## Architectural rules (do not break these)
 
@@ -146,12 +144,130 @@ repo file is `remote/btrfs-remote-backup-helper`, installed under the
 9. **Retention and parent selection are pure functions**; inject `now`
    instead of reading the clock.
 10. **No migration code.** Config v2 and the `BRB/1` deployment are a
-    deliberate clean break (`DESIGN.md` §13). Do not add compatibility layers,
-    legacy helper modes (`bare-helper`/`sudo-helper`), or `migrate`/`adopt`
-    commands.
+    deliberate clean break: users reinstall and run setup again, and old
+    configs, state, keys and remote data are not adopted. Do not add
+    compatibility layers, legacy helper modes (`bare-helper`/`sudo-helper`),
+    or `migrate`/`adopt` commands.
 11. **Polkit is the local authorization boundary**: backup for active
     sessions; restore and configuration changes need admin. New D-Bus methods
     must go through `daemon/authz.py`.
+
+## Remote protocol (`BRB/1`)
+
+The receiver is a versioned protocol endpoint, not a command helper. The client
+(`core/protocol.py`, `SshDestination` in `core/remote.py`) opens
+`ssh -T … user@host` **with no remote command**; the forced key starts
+`sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio`. Each SSH
+session carries exactly one request.
+
+**Framing.** One request line on stdin: tab-separated fields, newline
+terminated, at most 64 KiB, starting with `BRB/1` and the operation. Every
+field is a token (`[A-Za-z0-9._:-]+`, never `.`/`..`), so a frame can carry no
+path, whitespace, or free text. Responses use the same framing; error details
+are URL-safe base64 in a single token (`BRB/1 ERROR <b64>`), and the receiver
+exits non-zero.
+
+| Request | Fields | Response | Notes |
+|---|---|---|---|
+| `HELLO` | — | `HELLO 1 <caps> <helper-version>` | checks the root is a usable Btrfs filesystem; `caps` is `zstd` or `-` |
+| `PREPARE` | source | `OK PREPARED` | creates `<root>/<source>/incoming` (0700) |
+| `INVENTORY` | source | `SNAPSHOT <name> <uuid> <received_uuid\|->`… `END` | final snapshots only; skips `incoming` and names that are not snapshot IDs |
+| `STAT` | source, snapshot | `STAT <uuid> <received_uuid\|->` | |
+| `RECOVER` | source | `OK RECOVERED` | deletes everything below `incoming/` (interrupted transfers only) |
+| `RECEIVE` | source, snapshot, source UUID, `none\|zstd` | `OK RECEIVED <name>` or `OK ALREADY_COMPLETE <name>` | the raw (optionally zstd) send stream follows the header on stdin |
+| `SEND` | source, snapshot | raw `btrfs send` stream | restore path; no response line precedes the stream |
+| `SET_RETENTION` | six non-negative integers | `OK RETENTION_SET` | writes `retention.conf` atomically, root-owned |
+| `PRUNE` | source | `OK PRUNED` | applies the stored policy; takes no deletion target |
+
+**Receive transaction** (`RECEIVE`):
+
+1. Validate all tokens and the compression mode.
+2. If the final snapshot already exists with the expected `received_uuid`,
+   answer `ALREADY_COMPLETE` and drain stdin. A lost response is therefore
+   safe to retry. The same name with a different UUID is a hard error.
+3. Remove a stale `incoming/<name>`, then `btrfs receive` into `incoming/`.
+   The receive exit status is checked on its own (send and receive are
+   distinct failure stages).
+4. Verify that the incoming `received_uuid` equals the sender's UUID.
+5. `btrfs subvolume snapshot -r incoming/<name> <name>`, delete the incoming
+   copy, and verify the final `received_uuid` again (rule 7).
+
+A snapshot is never listed by `INVENTORY` until all of this has succeeded.
+An interrupted run leaves only `incoming/` debris, which the next run removes
+with `RECOVER`. The local snapshot is removed only after remote finalization
+succeeded and local retention no longer needs it as a parent.
+
+**Compression.** `auto` uses zstd when `HELLO` advertises it and falls back to
+an uncompressed stream with a warning. The client never builds a remote
+`zstd | btrfs receive` pipeline; the receiver chooses its own pipeline from the
+mode token.
+
+**Remote retention.** `SET_RETENTION` is sent before the first transfer and
+whenever the policy changes. The receiver's prune (`PRUNE`, and the
+`btrfs-remote-backup-prune` timer running `--prune` on the backup host) is a
+deliberately conservative bash version of the policy. It considers only
+timestamp-named snapshot directories below the fixed root and never touches
+`incoming/`. The daemon still plans and reports retention with
+`core/retention.py`.
+
+**Versioning.** `HELLO` reports `HELPER_VERSION`; the client compares it with
+`EXPECTED_HELPER_VERSION` (warns when older) and `MINIMUM_HELPER_VERSION`
+(refuses to back up when older). See rule 4. Any new operation, field or
+response kind is a protocol change on both sides.
+
+## Security model
+
+**Local machine.**
+
+- The daemon runs as root because it snapshots and reads every source. Its
+  unit is hardened (`NoNewPrivileges`, `ProtectSystem=strict`,
+  `ProtectHome=read-only`, `PrivateTmp`, `RestrictAddressFamilies`,
+  `SystemCallFilter=@system-service`, a limited capability bounding set and
+  explicit `ReadWritePaths`). Any new need must be granted there explicitly,
+  and must still work with sources on separate filesystems and nested
+  subvolumes.
+- Users never get a setuid binary. Daemon operations are D-Bus calls checked by
+  polkit (rule 11): backup and status for active sessions; restore and
+  configuration changes need an administrator. Privileged GUI work goes through
+  the pkexec `auth_helper` with its fixed verb allow-list.
+- The SSH key and known-hosts file are root-owned under
+  `/var/lib/btrfs-remote-backup/ssh/`. SSH runs with
+  `StrictHostKeyChecking=yes`, `BatchMode=yes` and `IdentitiesOnly=yes`, so a
+  changed host key stops the backup instead of being accepted.
+- Subprocesses are argv lists through `Runner` (rule 2); no user-controlled
+  value reaches a shell or `eval`.
+- No restore overwrites live data without explicit confirmation; the default
+  target is a new `Restored …` directory.
+
+**Backup host** (set up by `remote/setup-remote.sh`):
+
+- A dedicated `btrfs-backup` account whose `authorized_keys` entry is
+  `command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",restrict`:
+  no shell, TTY, port/agent/X11 forwarding or user rc files.
+  `authorized_keys` is root-owned and group-readable by the account
+  (0750 dir, 0640 file), so the account cannot replace its own key.
+- The sudoers rule (`/etc/sudoers.d/btrfs-remote-backup`, checked with
+  `visudo -c`) allows exactly `<receiver> --stdio` as root, nothing else.
+- The account neither owns nor can traverse the backup data (root, 0700). Only
+  the receiver, running as root, reaches it.
+- The receiver refuses to run unless it is root, `SSH_ORIGINAL_COMMAND` is
+  empty, it was started as `--stdio` with no further arguments, and
+  `/etc/btrfs-remote-backup/receiver.conf` is `root:root` and not group- or
+  other-writable. The backup root comes only from that file: never from the
+  environment, a rewritten script, or the client.
+- Every path is built by the receiver from the fixed root plus validated
+  tokens. The client cannot name a path, a btrfs verb, or a deletion target, so
+  the backup key cannot delete an arbitrary completed snapshot.
+- `setup-remote.sh` installs the receiver, its config and sudoers as
+  `root:root` and not group/other-writable. Only the receiver checks its config
+  at runtime; nothing yet audits the receiver, sudoers, `authorized_keys` or
+  their parent directories for writability later (a planned `check` item).
+
+**In transit and at rest.** SSH protects data in transit. A Btrfs send stream
+is not encrypted, so use LUKS on the destination disk for data at rest.
+
+Any change to these boundaries needs an attack test (see Testing conventions)
+and, for the receiver, a version bump (rule 4).
 
 ## Implementation gotchas
 
@@ -288,14 +404,16 @@ component writes a log file. On the machine where the components run:
   (`ssh-keyscan`, `/etc`, system services) must be stubbed in the test.
 - `pytest-asyncio` runs in `asyncio_mode = "auto"`.
 - `test_remote_helper.py` executes the real bash helper (needs `bash`).
-- Rules from `tests/TEST-SCOPES.md`: catch bugs at the cheapest scope; every
+- Coverage rules: catch bugs at the cheapest scope; every
   data-transforming function gets unit tests; every destructive operation gets
   a rollback test; every security boundary (remote helper, restore paths,
   remote command construction, D-Bus authorization) gets an attack test.
   Regressions get a test in the same change as the fix.
 - System tests requiring real Btrfs/SSH are marked `@pytest.mark.systemtest`
   and are not implemented yet; do not add root-requiring tests to
-  `tests/unit-tests/`.
+  `tests/unit-tests/`. They must never modify the host either: they run as
+  root only inside a disposable VM and refuse to run anywhere else
+  (`tests/SYSTEM-TESTS.md` §1).
 
 ## Style and commits
 

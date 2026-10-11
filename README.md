@@ -20,8 +20,7 @@ live ISO (see [`docs/bare-metal-restore.md`](docs/bare-metal-restore.md)).
 
 Includes a first-run setup wizard (`btrfs-remote-backup setup`), KDE Dolphin
 context menu integration ("Restore previous versions…"), Plasma applet variant,
-and an English and German interface (see [Language](#language)). See
-[`DESIGN.md`](DESIGN.md) for architecture details.
+and an English and German interface (see [Language](#language)).
 
 ## Installation
 
@@ -75,7 +74,8 @@ sudo editor /etc/btrfs-remote-backup/config.toml
 
 The example file documents every option. The essentials are the `[[source]]`
 entries (which subvolumes to protect) and the `[destination]` block (where they
-go). See `DESIGN.md` §5 for the full schema.
+go). [`data/config/config.example.toml`](data/config/config.example.toml) is the
+full schema.
 
 The destination path has one key per destination type: `remote_path` is used
 when `type = "ssh"` and `local_path` when `type = "local"`. Both may be set, so
@@ -424,10 +424,10 @@ testable without a display; the Qt classes are thin views over them. Likewise
 the daemon's logic lives in `daemon/api.py`, since dbus-fast replaces decorated
 method bodies and they cannot be called in-process.
 
-- [`tests/TEST-SCOPES.md`](tests/TEST-SCOPES.md) — what belongs in which suite
 - [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) — design for end-to-end tests
-  against real Btrfs, real SSH and a real Plasma session
-- [`DESIGN.md`](DESIGN.md) — architecture, D-Bus API and roadmap
+  against real Btrfs, real SSH and a real Plasma session, run inside a
+  disposable VM so the host is never modified; also says what belongs in which
+  suite
 
 CI runs the unit suite on Python 3.12–3.14 plus ruff and shell linting on every
 push.

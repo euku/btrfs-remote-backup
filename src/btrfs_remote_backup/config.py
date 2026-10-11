@@ -1,6 +1,6 @@
 """Configuration model and TOML loading.
 
-The schema is the one described in ``DESIGN.md`` section 5.  Only the parts
+The schema is documented in ``data/config/config.example.toml``.  Only the parts
 needed by milestone M0 (sources, destination, retention, behaviour) are
 consumed; the ``[schedule]`` section is parsed and validated so that the M1
 daemon can use it without a config format change.
