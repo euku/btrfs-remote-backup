@@ -376,7 +376,9 @@ def test_snapshot_inventory_lists_both_sides_and_reports_errors(config):
     assert all(set(r) == {"source", "location", "name", "created", "path", "error"} for r in rows)
 
 
-async def test_schedule_change_keeps_what_settings_wrote_to_the_file(config, tmp_path):
+async def test_schedule_change_keeps_what_settings_wrote_to_the_file(
+    config, tmp_path, isolated_systemd
+):
     from dataclasses import replace
 
     from btrfs_remote_backup.config import load_config
@@ -392,6 +394,8 @@ async def test_schedule_change_keeps_what_settings_wrote_to_the_file(config, tmp
     assert load_config(path).destination.path == tmp_path / "new"
     assert load_config(path).schedule.mode == "daily"
     assert manager.config.destination.path == tmp_path / "new"
+    assert "OnCalendar=daily" in isolated_systemd.override_file.read_text()
+    assert ("enable", "--now", "btrfs-remote-backup.timer") in isolated_systemd.systemctl
 
     assert await interface.set_retention(1, 2, 3, 4, 5, 6, 7)
     assert load_config(path).destination.path == tmp_path / "new"

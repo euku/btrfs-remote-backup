@@ -260,6 +260,11 @@ component writes a log file. On the machine where the components run:
 - An autouse fixture points `HOME`/`XDG_CONFIG_HOME` at a temp dir and clears
   `SUDO_*`, so remembered setup values never leak in. Write only under
   `tmp_path`.
+- Another autouse fixture, `isolated_systemd`, points the timer drop-in at a
+  temp dir, records `systemctl` calls instead of running them, and stubs the
+  `nmcli` network checks. Request it by name to assert on
+  `.override_file`/`.systemctl`. Anything else that reaches the host
+  (`ssh-keyscan`, `/etc`, system services) must be stubbed in the test.
 - `pytest-asyncio` runs in `asyncio_mode = "auto"`.
 - `test_remote_helper.py` executes the real bash helper (needs `bash`).
 - Rules from `tests/TEST-SCOPES.md`: catch bugs at the cheapest scope; every

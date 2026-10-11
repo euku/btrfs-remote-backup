@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 
@@ -77,3 +78,31 @@ def isolated_setup_memory(tmp_path_factory, monkeypatch):
     # Test runs must never write to the developer's real journal.
     monkeypatch.setenv("BTRFS_REMOTE_BACKUP_NO_JOURNAL", "1")
     return home
+
+
+@pytest.fixture(autouse=True)
+def isolated_systemd(tmp_path_factory, monkeypatch):
+    """Keep the scheduler away from the host's systemd and NetworkManager.
+
+    ``write_timer_override`` writes below ``/etc/systemd/system`` and runs
+    ``systemctl``; the run conditions ask ``nmcli`` about the host's network.
+    Unpatched, a test would reschedule the developer's real timer (or fail
+    without root) and pass or fail depending on the machine's network.  The
+    network answers mimic a host without NetworkManager.  Tests that need the
+    real functions import them directly; this only replaces module attributes.
+    """
+    from btrfs_remote_backup.daemon import scheduler
+
+    override_dir = tmp_path_factory.mktemp("systemd") / "btrfs-remote-backup.timer.d"
+    calls: list[tuple[str, ...]] = []
+
+    def fake_systemctl(*args: str) -> bool:
+        calls.append(args)
+        return True
+
+    monkeypatch.setattr(scheduler, "OVERRIDE_DIR", override_dir)
+    monkeypatch.setattr(scheduler, "OVERRIDE_FILE", override_dir / "override.conf")
+    monkeypatch.setattr(scheduler, "systemctl", fake_systemctl)
+    monkeypatch.setattr(scheduler, "active_networks", lambda: None)
+    monkeypatch.setattr(scheduler, "network_is_metered", lambda: False)
+    return SimpleNamespace(override_file=override_dir / "override.conf", systemctl=calls)

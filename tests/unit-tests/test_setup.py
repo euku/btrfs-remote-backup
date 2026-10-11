@@ -330,8 +330,16 @@ def test_run_remote_setup_returns_the_values_that_worked(tmp_path, monkeypatch):
     assert result.warnings == ()
 
 
-def test_run_remote_setup_reports_verify_failure_as_error(tmp_path):
+def test_run_remote_setup_reports_verify_failure_as_error(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     from btrfs_remote_backup.core.remote_provision import run_remote_setup
+
+    # Host-key pinning runs ssh-keyscan; keep the test off the network.
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.remote_provision.subprocess.run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="offline"),
+    )
 
     def fake_provision(**kwargs):
         del kwargs
