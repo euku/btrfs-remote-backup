@@ -22,6 +22,7 @@ from pathlib import Path
 from .. import __version__
 from ..config import DEFAULT_CONFIG_PATH, load_config
 from ..errors import BtrfsRemoteBackupError
+from ..i18n import _, setup_i18n
 from ..journal import setup_logging as journal_setup_logging
 from .manager import JobManager
 from .notify import notify, should_notify
@@ -159,14 +160,19 @@ def run_oneshot(args: argparse.Namespace, manager: JobManager) -> int:
     results = manager.run_sync()
     failures = [r for r in results if not r.ok]
     policy = config.behaviour.notify
+    # Notifications follow the configured language; the journal stays English.
+    setup_i18n(config.language)
     if failures and should_notify(policy, is_error=True):
         notify(
-            "Backup failed",
+            _("Backup failed"),
             "; ".join(f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures),
             is_error=True,
         )
     elif not failures and results and should_notify(policy, is_error=False):
-        notify("Backup complete", f"{len(results)} source(s) backed up")
+        notify(
+            _("Backup complete"),
+            _("{count} source(s) backed up").format(count=len(results)),
+        )
     return 1 if failures else 0
 
 

@@ -1,55 +1,2662 @@
-# German translations for btrfs-remote-backup package.
+# German translations for btrfs-remote-backup.
 # Copyright (C) 2026 btrfs-remote-backup authors
 # This file is distributed under the same license as the btrfs-remote-backup package.
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: btrfs-remote-backup 0.1.0\n"
+"Project-Id-Version: btrfs-remote-backup\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-09-05 12:00+0000\n"
-"PO-Revision-Date: 2026-09-05 12:00+0000\n"
-"Last-Translator: German <de@li.org>\n"
 "Language-Team: German\n"
 "Language: de\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-msgid "Status & Overview…"
-msgstr "Status & Übersicht…"
 
-msgid "Back Up Now"
-msgstr "Jetzt sichern"
+#: src/btrfs_remote_backup/cli/main.py
+msgid "--host or --admin is required for an SSH destination"
+msgstr "--host oder --admin ist für ein SSH-Ziel erforderlich"
 
+#: src/btrfs_remote_backup/cli/main.py
+msgid "usage: "
+msgstr "Aufruf: "
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "positional arguments"
+msgstr "Positionsargumente"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "options"
+msgstr "Optionen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "show this help message and exit"
+msgstr "diese Hilfe anzeigen und beenden"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "show program's version number and exit"
+msgstr "Versionsnummer anzeigen und beenden"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "the following arguments are required: %s"
+msgstr "folgende Argumente sind erforderlich: %s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "unrecognized arguments: %s"
+msgstr "unbekannte Argumente: %s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "%(prog)s: error: %(message)s\n"
+msgstr "%(prog)s: Fehler: %(message)s\n"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "argument %(argument_name)s: %(message)s"
+msgstr "Argument %(argument_name)s: %(message)s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "invalid choice: %(value)r (choose from %(choices)s)"
+msgstr "ungültige Auswahl: %(value)r (möglich: %(choices)s)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "invalid %(type)s value: %(value)r"
+msgstr "ungültiger %(type)s-Wert: %(value)r"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "expected one argument"
+msgstr "ein Argument erwartet"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "the backup daemon is not reachable on D-Bus ({bus}): {error}{hints}"
+msgstr "der Sicherungsdienst ist über D-Bus nicht erreichbar ({bus}): {error}{hints}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "=== Btrfs Remote Backup Setup ==="
+msgstr "=== Btrfs Remote Backup – Einrichtung ==="
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "=== Starting backup run [%s] ==="
+msgstr "=== Sicherungslauf startet [%s] ==="
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "=== Backup run finished ==="
+msgstr "=== Sicherungslauf beendet ==="
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "restored %d item(s) to %s"
+msgstr "%d Element(e) wiederhergestellt nach %s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "restored subvolume to %s"
+msgstr "Subvolume wiederhergestellt nach %s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "btrfs snapshot operations require root; re-run with sudo (or use --dry-run to preview)"
+msgstr "Btrfs-Snapshot-Operationen erfordern Root-Rechte; erneut mit sudo ausführen (oder --dry-run für eine Vorschau verwenden)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Incremental Btrfs backups to a remote or attached Btrfs disk."
+msgstr "Inkrementelle Btrfs-Sicherungen auf einen entfernten Rechner oder eine angeschlossene Btrfs-Festplatte."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "path to config.toml"
+msgstr "Pfad zur config.toml"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "show debug output"
+msgstr "Debug-Ausgaben anzeigen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "only show warnings and errors"
+msgstr "nur Warnungen und Fehler anzeigen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "commands"
+msgstr "Befehle"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "COMMAND"
+msgstr "BEFEHL"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "run the onboarding setup wizard"
+msgstr "den Einrichtungsassistenten ausführen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "launch the Qt GUI wizard"
+msgstr "den grafischen Qt-Assistenten starten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "source subvolume path (repeatable)"
+msgstr "Pfad des Quell-Subvolumes (mehrfach möglich)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "source name matching --source (repeatable)"
+msgstr "Quellname passend zu --source (mehrfach möglich)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "destination type; prompted when omitted in an interactive setup"
+msgstr "Zieltyp; wird bei interaktiver Einrichtung abgefragt, falls nicht angegeben"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "administrator user name (or user@host) used to provision a remote"
+msgstr "Administrator-Benutzername (oder benutzer@host) zum Einrichten des entfernten Ziels"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "SSH key for the administrator connection (default: guessed from ~/.ssh)"
+msgstr "SSH-Schlüssel für die Administrator-Verbindung (Standard: aus ~/.ssh ermittelt)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "backup host (defaults from --admin)"
+msgstr "Sicherungsrechner (Standard: aus --admin)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "SSH port (default: 22)"
+msgstr "SSH-Port (Standard: 22)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "runtime SSH user on the backup host"
+msgstr "SSH-Benutzer für den Betrieb auf dem Sicherungsrechner"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "remote or local destination path"
+msgstr "entfernter oder lokaler Zielpfad"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "runtime SSH private key"
+msgstr "privater SSH-Schlüssel für den Betrieb"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "interface language (auto follows the system locale)"
+msgstr "Sprache der Oberfläche (auto folgt der Systemsprache)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "initial retention preset"
+msgstr "anfängliche Aufbewahrungsvorgabe"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep every snapshot of N hours"
+msgstr "jeden Snapshot der letzten N Stunden behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep N hourly snapshots"
+msgstr "N stündliche Snapshots behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep N daily snapshots"
+msgstr "N tägliche Snapshots behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep N weekly snapshots"
+msgstr "N wöchentliche Snapshots behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep N monthly snapshots"
+msgstr "N monatliche Snapshots behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep N yearly snapshots"
+msgstr "N jährliche Snapshots behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "local snapshots kept as send parents"
+msgstr "lokale Snapshots, die als Basis für inkrementelle Übertragungen bleiben"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "save setup but leave the explicit first full backup for later"
+msgstr "Einrichtung speichern, die erste vollständige Sicherung aber später ausführen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "run a backup of one or all sources"
+msgstr "eine oder alle Quellen sichern"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "source names (default: all enabled sources)"
+msgstr "Quellnamen (Standard: alle aktivierten Quellen)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "force a full send even if an incremental parent exists"
+msgstr "vollständige Übertragung erzwingen, auch wenn eine inkrementelle Basis existiert"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "show what would happen"
+msgstr "anzeigen, was passieren würde"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "show last run per source"
+msgstr "letzten Lauf je Quelle anzeigen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "number of runs to show"
+msgstr "Anzahl der angezeigten Läufe"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "list snapshots on both sides"
+msgstr "Snapshots auf beiden Seiten auflisten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "source names (default: all)"
+msgstr "Quellnamen (Standard: alle)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "apply the retention policy without backing up"
+msgstr "Aufbewahrungsregeln anwenden, ohne zu sichern"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "validate config and destination reachability"
+msgstr "Konfiguration und Erreichbarkeit des Ziels prüfen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "print the effective configuration"
+msgstr "die wirksame Konfiguration ausgeben"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "show or change the interface language"
+msgstr "Sprache der Oberfläche anzeigen oder ändern"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Without an argument, show the interface language. With one, store it in config.toml (needs root). auto: German for a German locale, English otherwise. Log messages are always English."
+msgstr "Ohne Argument wird die Sprache der Oberfläche angezeigt. Mit Argument wird sie in config.toml gespeichert (erfordert Root-Rechte). auto: Deutsch bei deutscher Systemsprache, sonst Englisch. Log-Meldungen sind immer englisch."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "auto, en or de"
+msgstr "auto, en oder de"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "list restorable snapshots"
+msgstr "wiederherstellbare Snapshots auflisten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "source name"
+msgstr "Quellname"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "list files inside a snapshot"
+msgstr "Dateien in einem Snapshot auflisten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "snapshot name"
+msgstr "Snapshot-Name"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "directory inside the snapshot"
+msgstr "Verzeichnis im Snapshot"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "restore files from a snapshot"
+msgstr "Dateien aus einem Snapshot wiederherstellen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "paths relative to the snapshot root"
+msgstr "Pfade relativ zur Snapshot-Wurzel"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "directory to restore into"
+msgstr "Verzeichnis, in das wiederhergestellt wird"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "restore in place instead of into a new folder"
+msgstr "am ursprünglichen Ort statt in einen neuen Ordner wiederherstellen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "send a whole snapshot back from the destination"
+msgstr "einen ganzen Snapshot vom Ziel zurückübertragen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "bare-metal restore onto a freshly prepared filesystem"
+msgstr "Bare-Metal-Wiederherstellung auf ein frisch vorbereitetes Dateisystem"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "mounted target filesystem"
+msgstr "eingehängtes Zieldateisystem"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep all hours"
+msgstr "Alle Snapshots behalten (Stunden)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep hourly"
+msgstr "Stündliche behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep daily"
+msgstr "Tägliche behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep weekly"
+msgstr "Wöchentliche behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep monthly"
+msgstr "Monatliche behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep yearly"
+msgstr "Jährliche behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Keep local snapshots"
+msgstr "Lokale Snapshots behalten"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Warning: the destination host is still the example placeholder. Set --host before the first backup."
+msgstr "Warnung: Der Zielrechner ist noch der Beispiel-Platzhalter. Setzen Sie --host vor der ersten Sicherung."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Remote provisioning completed; the forced receiver key is ready for the first backup."
+msgstr "Einrichtung des entfernten Ziels abgeschlossen; der fest zugeordnete Empfänger-Schlüssel ist für die erste Sicherung bereit."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "First full backup deferred. Run: sudo btrfs-remote-backup backup --full"
+msgstr "Erste vollständige Sicherung zurückgestellt. Ausführen mit: sudo btrfs-remote-backup backup --full"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Review the retention policy, then run: sudo btrfs-remote-backup backup --full"
+msgstr "Prüfen Sie die Aufbewahrungsregeln und führen Sie dann aus: sudo btrfs-remote-backup backup --full"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "backup daemon is already running or paused"
+msgstr "der Sicherungsdienst läuft bereits oder ist pausiert"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "no enabled sources to back up"
+msgstr "keine aktivierten Quellen zum Sichern"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "enabled"
+msgstr "aktiviert"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "disabled"
+msgstr "deaktiviert"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "This is a read-only received subvolume. To use it, take a writable snapshot of it and update /etc/fstab or the default subvolume."
+msgstr "Dies ist ein schreibgeschütztes, empfangenes Subvolume. Um es zu verwenden, erstellen Sie davon einen beschreibbaren Snapshot und passen /etc/fstab oder das Standard-Subvolume an."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Change it with: sudo btrfs-remote-backup language auto|en|de"
+msgstr "Ändern mit: sudo btrfs-remote-backup language auto|en|de"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "changing the language rewrites {path}; re-run with sudo"
+msgstr "zum Ändern der Sprache wird {path} neu geschrieben; erneut mit sudo ausführen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "setup needs destination details; use --type/--host/--path for non-interactive setup"
+msgstr "die Einrichtung benötigt Angaben zum Ziel; für eine nicht-interaktive Einrichtung --type/--host/--path verwenden"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Runtime SSH user"
+msgstr "SSH-Benutzer für den Betrieb"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Destination path"
+msgstr "Zielpfad"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Initial retention preset"
+msgstr "Anfängliche Aufbewahrungsvorgabe"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "custom retention requires {options}"
+msgstr "eigene Aufbewahrungsregeln erfordern {options}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "keep-local-snapshots must be >= 1"
+msgstr "keep-local-snapshots muss >= 1 sein"
+
+#: src/btrfs_remote_backup/cli/main.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Warnings:"
+msgstr "Warnungen:"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "--admin requires an SSH destination and a generated runtime key"
+msgstr "--admin erfordert ein SSH-Ziel und einen erzeugten Betriebsschlüssel"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Remote setup is NOT complete: the destination check failed."
+msgstr "Die Einrichtung des entfernten Ziels ist NICHT abgeschlossen: Die Prüfung des Ziels ist fehlgeschlagen."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Remote receiver was not provisioned. Rerun with --admin user@host to install it."
+msgstr "Der entfernte Empfänger wurde nicht eingerichtet. Zum Installieren erneut mit --admin benutzer@host ausführen."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "cannot write {path}: {error}. Re-run setup with sudo."
+msgstr "{path} kann nicht geschrieben werden: {error}. Einrichtung erneut mit sudo ausführen."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Initial retention policy: {policy}; local snapshots: {local}"
+msgstr "Anfängliche Aufbewahrungsregeln: {policy}; lokale Snapshots: {local}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Wrote setup configuration to {path}"
+msgstr "Konfiguration nach {path} geschrieben"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "backup daemon finished in %s: %s"
+msgstr "Sicherungsdienst endete im Zustand %s: %s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "a real backup uses the resident daemon configuration; omit --config"
+msgstr "eine echte Sicherung verwendet die Konfiguration des laufenden Dienstes; --config weglassen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "No backup runs recorded yet."
+msgstr "Noch keine Sicherungsläufe aufgezeichnet."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "config version {version}: OK"
+msgstr "Konfigurationsversion {version}: OK"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "SNAPSHOT"
+msgstr "SNAPSHOT"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "CREATED"
+msgstr "ERSTELLT"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "(dry run: nothing was transferred)"
+msgstr "(Probelauf: es wurde nichts übertragen)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "configuration error: %s"
+msgstr "Konfigurationsfehler: %s"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "%s failed: %s"
+msgstr "%s fehlgeschlagen: %s"
+
+#: src/btrfs_remote_backup/cli/main.py src/btrfs_remote_backup/gui/history.py
+msgid "interrupted"
+msgstr "unterbrochen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Please choose one of: {choices}"
+msgstr "Bitte eines davon wählen: {choices}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "destination port in the existing configuration is invalid"
+msgstr "der Ziel-Port in der vorhandenen Konfiguration ist ungültig"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Destination type"
+msgstr "Zieltyp"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "non-interactive setup requires --type local or --host/--admin for SSH, or an existing configuration with a destination"
+msgstr "eine nicht-interaktive Einrichtung erfordert --type local oder --host/--admin für SSH oder eine vorhandene Konfiguration mit Ziel"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Backup host"
+msgstr "Sicherungsrechner"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "SSH port"
+msgstr "SSH-Port"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "enter - to skip remote provisioning"
+msgstr "- eingeben, um die Einrichtung des entfernten Ziels zu überspringen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Local destination path"
+msgstr "Lokaler Zielpfad"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "{name} must be >= 0"
+msgstr "{name} muss >= 0 sein"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Created initial configuration from config.example.toml at {path}"
+msgstr "Anfängliche Konfiguration aus config.example.toml unter {path} angelegt"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "PyQt6 is required for the GUI setup wizard"
+msgstr "Für den grafischen Einrichtungsassistenten wird PyQt6 benötigt"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Upgrading configuration version {old} to {new}"
+msgstr "Konfiguration wird von Version {old} auf {new} aktualisiert"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Destination: {destination}"
+msgstr "Ziel: {destination}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid ""
+"lost contact with the backup daemon while waiting for the run; it may still be running.\n"
+"{reason}"
+msgstr ""
+"Verbindung zum Sicherungsdienst während des Laufs verloren; er läuft möglicherweise noch.\n"
+"{reason}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "%s: OK (%s, parent %s)"
+msgstr "%s: OK (%s, Basis %s)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "%s: OK (%s)"
+msgstr "%s: OK (%s)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "SOURCE"
+msgstr "QUELLE"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "STARTED"
+msgstr "GESTARTET"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "STATUS"
+msgstr "STATUS"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "STRATEGY"
+msgstr "STRATEGIE"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "DETAIL"
+msgstr "DETAILS"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  local  ({count}): {names}"
+msgstr "  lokal  ({count}): {names}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  remote ({count}): {names}"
+msgstr "  entfernt ({count}): {names}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  nothing to prune"
+msgstr "  nichts zu bereinigen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  MISSING"
+msgstr "  FEHLT"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "destination {destination}: reachable"
+msgstr "Ziel {destination}: erreichbar"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "No snapshots for {source}."
+msgstr "Keine Snapshots für {source}."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Language set to automatic ({language})."
+msgstr "Sprache auf automatisch gesetzt ({language})."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Language set to {language}."
+msgstr "Sprache auf {language} gesetzt."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Key file (administrator's private key)"
+msgstr "Schlüsseldatei (privater Schlüssel des Administrators)"
+
+#: src/btrfs_remote_backup/cli/main.py src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/settings.py
+msgid "Warning: {message}"
+msgstr "Warnung: {message}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Error: {message}"
+msgstr "Fehler: {message}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "== {source}: remote =="
+msgstr "== {source}: entfernt =="
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "== {source}: local =="
+msgstr "== {source}: lokal =="
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  source {name} -> {subvolume} [{state}]"
+msgstr "  Quelle {name} -> {subvolume} [{state}]"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  warning: {message}"
+msgstr "  Warnung: {message}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "daemon: unit not installed (normal for manual/CLI-only runs)"
+msgstr "Dienst: Unit nicht installiert (normal bei rein manueller Nutzung über die Kommandozeile)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "daemon: could not query ({error})"
+msgstr "Dienst: Abfrage nicht möglich ({error})"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Language: automatic ({language})"
+msgstr "Sprache: automatisch ({language})"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Language: {language}"
+msgstr "Sprache: {language}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "e.g. {user}; leave empty to skip remote provisioning"
+msgstr "z. B. {user}; leer lassen, um die Einrichtung des entfernten Ziels zu überspringen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "User name (administrator account used to install the remote receiver; {skip})"
+msgstr "Benutzername (Administratorkonto zum Installieren des entfernten Empfängers; {skip})"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Warning: could not create the SSH key at {path}: {error}"
+msgstr "Warnung: SSH-Schlüssel unter {path} konnte nicht erzeugt werden: {error}"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  delete {name}  ({reason})"
+msgstr "  löschen {name}  ({reason})"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  delete {name}"
+msgstr "  löschen {name}"
+
+#: src/btrfs_remote_backup/cli/main.py src/btrfs_remote_backup/gui/remote_setup.py
+msgid "destination {destination}: FAILED"
+msgstr "Ziel {destination}: FEHLGESCHLAGEN"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "daemon: NOT RUNNING"
+msgstr "Dienst: LÄUFT NICHT"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  restart it: sudo systemctl restart btrfs-remote-backup-daemon"
+msgstr "  neu starten: sudo systemctl restart btrfs-remote-backup-daemon"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "daemon: running"
+msgstr "Dienst: läuft"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "daemon: running but NOT reachable on D-Bus ({bus} has no owner)"
+msgstr "Dienst: läuft, ist aber über D-Bus NICHT erreichbar ({bus} hat keinen Besitzer)"
+
+#: src/btrfs_remote_backup/config.py
+msgid "no such source: {name}"
+msgstr "keine solche Quelle: {name}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "{field} must be a string path"
+msgstr "{field} muss ein Pfad als Zeichenkette sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "config root must be a table"
+msgstr "die oberste Ebene der Konfiguration muss eine Tabelle sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "destination.path is no longer supported: use remote_path for type = \"ssh\" and local_path for type = \"local\""
+msgstr "destination.path wird nicht mehr unterstützt: remote_path für type = \"ssh\" und local_path für type = \"local\" verwenden"
+
+#: src/btrfs_remote_backup/config.py
+msgid "destination type {type} requires destination.{key}"
+msgstr "Zieltyp {type} erfordert destination.{key}"
+
+#: src/btrfs_remote_backup/config.py src/btrfs_remote_backup/gui/remote_setup.py
+msgid ""
+"configuration file not found: {path}\n"
+"Copy the example from data/config/config.example.toml to get started."
+msgstr ""
+"Konfigurationsdatei nicht gefunden: {path}\n"
+"Kopieren Sie zum Start das Beispiel aus data/config/config.example.toml."
+
+#: src/btrfs_remote_backup/config.py
+msgid "invalid source name: {name}"
+msgstr "ungültiger Quellname: {name}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "source subvolume must be absolute: {path}"
+msgstr "das Quell-Subvolume muss ein absoluter Pfad sein: {path}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "unknown destination type: {type}"
+msgstr "unbekannter Zieltyp: {type}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "destination path must be absolute: {path}"
+msgstr "der Zielpfad muss absolut sein: {path}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "destination type 'ssh' requires a host"
+msgstr "Zieltyp 'ssh' erfordert einen Rechner (host)"
+
+#: src/btrfs_remote_backup/config.py
+msgid "destination SSH user cannot be empty"
+msgstr "der SSH-Benutzer des Ziels darf nicht leer sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "destination known_hosts path must be absolute"
+msgstr "der known_hosts-Pfad des Ziels muss absolut sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "invalid port: {port}"
+msgstr "ungültiger Port: {port}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "bandwidth_limit_kbps must be >= 0"
+msgstr "bandwidth_limit_kbps muss >= 0 sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "unknown compression: {compression}"
+msgstr "unbekannte Kompression: {compression}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "retention.local.keep_snapshots must be >= 1"
+msgstr "retention.local.keep_snapshots muss >= 1 sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "unknown schedule mode: {mode}"
+msgstr "unbekannter Zeitplan-Modus: {mode}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "schedule mode 'custom' requires a 'custom' expression"
+msgstr "Zeitplan-Modus 'custom' erfordert einen 'custom'-Ausdruck"
+
+#: src/btrfs_remote_backup/config.py
+msgid "schedule.require_network must not be empty"
+msgstr "schedule.require_network darf nicht leer sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "behaviour.allow_full_send must be one of {choices}"
+msgstr "behaviour.allow_full_send muss einer dieser Werte sein: {choices}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "behaviour.notify must be one of ('all','errors','never')"
+msgstr "behaviour.notify muss einer dieser Werte sein: ('all','errors','never')"
+
+#: src/btrfs_remote_backup/config.py
+msgid "language must be one of {choices}"
+msgstr "language muss einer dieser Werte sein: {choices}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "unsupported config version {version} (this build understands {supported})"
+msgstr "nicht unterstützte Konfigurationsversion {version} (diese Version versteht {supported})"
+
+#: src/btrfs_remote_backup/config.py
+msgid "no [[source]] entries configured"
+msgstr "keine [[source]]-Einträge konfiguriert"
+
+#: src/btrfs_remote_backup/config.py
+msgid "each [[source]] needs a 'subvolume'"
+msgstr "jeder [[source]]-Eintrag benötigt ein 'subvolume'"
+
+#: src/btrfs_remote_backup/config.py src/btrfs_remote_backup/gui/config_source.py
+msgid "{path}: invalid TOML: {error}"
+msgstr "{path}: ungültiges TOML: {error}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "source.exclude entries must be absolute patterns: {pattern}"
+msgstr "source.exclude-Einträge müssen absolute Muster sein: {pattern}"
+
+#: src/btrfs_remote_backup/config.py
+msgid "retention.{name} must be >= 0"
+msgstr "retention.{name} muss >= 0 sein"
+
+#: src/btrfs_remote_backup/config.py
+msgid "duplicate source name: {name}"
+msgstr "doppelter Quellname: {name}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py src/btrfs_remote_backup/gui/remote_setup.py
+msgid "ROOT CAUSE: {cause}"
+msgstr "URSACHE: {cause}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "{summary} (exit {code}): {command}"
+msgstr "{summary} (Exit-Code {code}): {command}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "cannot find remote setup asset {name}"
+msgstr "Datei {name} für die Einrichtung des entfernten Ziels nicht gefunden"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "check that the administrator key is the correct private key for {admin} (tried {key})"
+msgstr "prüfen Sie, ob der Administrator-Schlüssel der richtige private Schlüssel für {admin} ist (versucht: {key})"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "check that the administrator key is the correct private key for {admin}"
+msgstr "prüfen Sie, ob der Administrator-Schlüssel der richtige private Schlüssel für {admin} ist"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "if the key is protected by a passphrase, load it with ssh-add before the setup"
+msgstr "ist der Schlüssel mit einer Passphrase geschützt, laden Sie ihn vor der Einrichtung mit ssh-add"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "verify the public key is listed in ~/.ssh/authorized_keys on the destination"
+msgstr "prüfen Sie, ob der öffentliche Schlüssel auf dem Ziel in ~/.ssh/authorized_keys eingetragen ist"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "Preflight: connecting to {admin} (port {port}) …"
+msgstr "Vorabprüfung: Verbindung zu {admin} (Port {port}) …"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "administrator SSH connection OK ({admin})"
+msgstr "SSH-Verbindung als Administrator OK ({admin})"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "cannot connect to {admin}"
+msgstr "keine Verbindung zu {admin} möglich"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "btrfs-progs is available on the destination"
+msgstr "btrfs-progs ist auf dem Ziel vorhanden"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "btrfs-progs is required on the destination"
+msgstr "btrfs-progs wird auf dem Ziel benötigt"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "realpath is available on the destination"
+msgstr "realpath ist auf dem Ziel vorhanden"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "realpath is required on the destination"
+msgstr "realpath wird auf dem Ziel benötigt"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote destination parent exists: {path}"
+msgstr "übergeordnetes Verzeichnis des Ziels existiert: {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote destination parent does not exist: {path}"
+msgstr "übergeordnetes Verzeichnis des Ziels existiert nicht: {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote destination is on Btrfs: {path}"
+msgstr "das entfernte Ziel liegt auf Btrfs: {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "the destination path is not on a usable Btrfs filesystem: {path}"
+msgstr "der Zielpfad liegt nicht auf einem nutzbaren Btrfs-Dateisystem: {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "Remote receiver installed and retention policy persisted."
+msgstr "Entfernter Empfänger installiert und Aufbewahrungsregeln gespeichert."
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "output:"
+msgstr "Ausgabe:"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "hints:"
+msgstr "Hinweise:"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote provisioning requires an SSH destination"
+msgstr "die Einrichtung eines entfernten Ziels erfordert ein SSH-Ziel"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "public key does not exist: {path}"
+msgstr "öffentlicher Schlüssel existiert nicht: {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "admin must be a user@host SSH target"
+msgstr "admin muss ein SSH-Ziel der Form benutzer@host sein"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote provisioning requires a complete retention policy"
+msgstr "die Einrichtung eines entfernten Ziels erfordert vollständige Aufbewahrungsregeln"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote setup assets are missing"
+msgstr "Dateien für die Einrichtung des entfernten Ziels fehlen"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "administrator key file does not exist: {path}"
+msgstr "Schlüsseldatei des Administrators existiert nicht: {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "administrator key file {path} is readable by group/others; ssh refuses such keys -- run: chmod 600 {path}"
+msgstr "Schlüsseldatei des Administrators {path} ist für Gruppe/andere lesbar; ssh lehnt solche Schlüssel ab -- ausführen: chmod 600 {path}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "Preflight: {message}"
+msgstr "Vorabprüfung: {message}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "root access via passwordless sudo OK"
+msgstr "Root-Zugriff über sudo ohne Passwort OK"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "cannot run commands as root on the destination"
+msgstr "auf dem Ziel können keine Befehle als root ausgeführt werden"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote setup requires an SSH destination"
+msgstr "die Einrichtung des entfernten Ziels erfordert ein SSH-Ziel"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "Destination check after setup: OK"
+msgstr "Prüfung des Ziels nach der Einrichtung: OK"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "  - {hint}"
+msgstr "  - {hint}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote setup command failed"
+msgstr "Befehl der Einrichtung des entfernten Ziels fehlgeschlagen"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "remote setup preflight failed: {summary}"
+msgstr "Vorabprüfung der Einrichtung fehlgeschlagen: {summary}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "create or mount the backup disk at {path} on the destination first"
+msgstr "legen Sie zuerst auf dem Ziel die Sicherungsfestplatte unter {path} an oder hängen Sie sie dort ein"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "mount a Btrfs filesystem at {path} -- btrfs-remote-backup stores snapshots as Btrfs subvolumes"
+msgstr "hängen Sie unter {path} ein Btrfs-Dateisystem ein -- btrfs-remote-backup speichert Snapshots als Btrfs-Subvolumes"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "ssh-keyscan returned no host key for {host}: {detail}"
+msgstr "ssh-keyscan lieferte keinen Host-Schlüssel für {host}: {detail}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "Destination host key ({fingerprint}) pinned to {path}."
+msgstr "Host-Schlüssel des Ziels ({fingerprint}) in {path} hinterlegt."
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "destination check after setup failed: {error}"
+msgstr "Prüfung des Ziels nach der Einrichtung fehlgeschlagen: {error}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "allow passwordless sudo for the administrator account (e.g. a NOPASSWD rule in /etc/sudoers.d on the destination), or use the root account as the administrator"
+msgstr "erlauben Sie dem Administratorkonto sudo ohne Passwort (z. B. eine NOPASSWD-Regel in /etc/sudoers.d auf dem Ziel) oder verwenden Sie das root-Konto als Administrator"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "could not fetch the SSH host key for {host}: {error}"
+msgstr "SSH-Host-Schlüssel für {host} konnte nicht abgerufen werden: {error}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "could not read {path}: {error}"
+msgstr "{path} konnte nicht gelesen werden: {error}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "could not write {path}: {error}"
+msgstr "{path} konnte nicht geschrieben werden: {error}"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "checked the remote account"
+msgstr "entferntes Konto geprüft"
+
+#: src/btrfs_remote_backup/core/remote_provision.py
+msgid "cannot query the remote account"
+msgstr "entferntes Konto kann nicht abgefragt werden"
+
+#: src/btrfs_remote_backup/core/setup.py
+msgid "cannot create the initial configuration: config.example.toml was not installed"
+msgstr "die anfängliche Konfiguration kann nicht angelegt werden: config.example.toml wurde nicht installiert"
+
+#: src/btrfs_remote_backup/core/setup.py src/btrfs_remote_backup/gui/settings.py
+msgid "Path does not exist: {path}"
+msgstr "Pfad existiert nicht: {path}"
+
+#: src/btrfs_remote_backup/core/setup.py
+msgid "/var/lib/docker detected. Consider excluding Docker storage to save space."
+msgstr "/var/lib/docker gefunden. Erwägen Sie, den Docker-Speicher auszuschließen, um Platz zu sparen."
+
+#: src/btrfs_remote_backup/core/setup.py
+msgid "/var/lib/libvirt detected. VM disk images may cause large incremental snapshots."
+msgstr "/var/lib/libvirt gefunden. Abbilder virtueller Maschinen können große inkrementelle Snapshots verursachen."
+
+#: src/btrfs_remote_backup/core/setup.py src/btrfs_remote_backup/gui/remote_setup.py
+msgid "public key missing at {path}"
+msgstr "öffentlicher Schlüssel fehlt unter {path}"
+
+#: src/btrfs_remote_backup/core/setup.py
+msgid "failed to generate SSH key: {detail}"
+msgstr "SSH-Schlüssel konnte nicht erzeugt werden: {detail}"
+
+#: src/btrfs_remote_backup/core/setup.py
+msgid "cannot create {path}: {error}"
+msgstr "{path} kann nicht angelegt werden: {error}"
+
+#: src/btrfs_remote_backup/core/setup.py
+msgid "Active swapfile detected on this subvolume ({path}). Swapfiles on Btrfs subvolumes require special NOCOW setup."
+msgstr "Aktive Auslagerungsdatei auf diesem Subvolume gefunden ({path}). Auslagerungsdateien auf Btrfs-Subvolumes erfordern eine spezielle NOCOW-Einrichtung."
+
+#: src/btrfs_remote_backup/core/setup.py src/btrfs_remote_backup/gui/remote_setup.py
+msgid "could not secure SSH key permissions: {error}"
+msgstr "Zugriffsrechte des SSH-Schlüssels konnten nicht abgesichert werden: {error}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The remote host must not be empty."
+msgstr "Der entfernte Rechner darf nicht leer sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The remote host must not contain spaces."
+msgstr "Der entfernte Rechner darf keine Leerzeichen enthalten."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Enter only the host name, without a scheme such as ssh://."
+msgstr "Geben Sie nur den Rechnernamen ein, ohne Schema wie ssh://."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Enter only the host name; the user names are asked separately."
+msgstr "Geben Sie nur den Rechnernamen ein; die Benutzernamen werden separat abgefragt."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Enter only the host name; set the port in the SSH Port field."
+msgstr "Geben Sie nur den Rechnernamen ein; den Port legen Sie im Feld SSH-Port fest."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The destination path must not be empty."
+msgstr "Der Zielpfad darf nicht leer sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The destination path must not contain line breaks."
+msgstr "Der Zielpfad darf keine Zeilenumbrüche enthalten."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The destination path must be absolute (start with /)."
+msgstr "Der Zielpfad muss absolut sein (mit / beginnen)."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The destination path must not contain '..'."
+msgstr "Der Zielpfad darf kein '..' enthalten."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The destination path must not be the root directory."
+msgstr "Der Zielpfad darf nicht das Wurzelverzeichnis sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "backup user"
+msgstr "Sicherungsbenutzer"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The key file must not be empty."
+msgstr "Die Schlüsseldatei darf nicht leer sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The key file must be an absolute path."
+msgstr "Die Schlüsseldatei muss ein absoluter Pfad sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Select the private key, not the .pub public key."
+msgstr "Wählen Sie den privaten Schlüssel, nicht den öffentlichen .pub-Schlüssel."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The runtime SSH key must not be empty."
+msgstr "Der SSH-Betriebsschlüssel darf nicht leer sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The runtime SSH key must be an absolute path."
+msgstr "Der SSH-Betriebsschlüssel muss ein absoluter Pfad sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Enter the private key path, not the .pub public key."
+msgstr "Geben Sie den Pfad des privaten Schlüssels ein, nicht den öffentlichen .pub-Schlüssel."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "user name"
+msgstr "Benutzername"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "IPv6 addresses are not supported here; enter a host name."
+msgstr "IPv6-Adressen werden hier nicht unterstützt; geben Sie einen Rechnernamen ein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The runtime SSH key must not be your administrator key; it gets restricted to backups on the destination."
+msgstr "Der SSH-Betriebsschlüssel darf nicht Ihr Administrator-Schlüssel sein; er wird auf dem Ziel auf Sicherungen beschränkt."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "{host} is only an example; enter the real backup host."
+msgstr "{host} ist nur ein Beispiel; geben Sie den echten Sicherungsrechner ein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Not a valid host name: {host}"
+msgstr "Kein gültiger Rechnername: {host}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The {label} must not be empty."
+msgstr "Das Feld „{label}“ darf nicht leer sein."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Enter only the {label}; the host was already asked for."
+msgstr "Geben Sie im Feld „{label}“ nur den Namen ein; der Rechner wurde bereits abgefragt."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The {label} must not contain spaces."
+msgstr "Das Feld „{label}“ darf keine Leerzeichen enthalten."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Not a valid {label}: {name}"
+msgstr "Ungültiger Wert für „{label}“: {name}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The remote setup always creates the account {user}; other backup user names are not supported."
+msgstr "Die Einrichtung des entfernten Ziels legt immer das Konto {user} an; andere Namen für den Sicherungsbenutzer werden nicht unterstützt."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Local path does not exist: {path}"
+msgstr "Lokaler Pfad existiert nicht: {path}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The key file is not a file: {path}"
+msgstr "Die Schlüsseldatei ist keine Datei: {path}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The key file is not readable: {path}"
+msgstr "Die Schlüsseldatei ist nicht lesbar: {path}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The key file is readable by group/others and ssh would refuse it; run: chmod 600 {path}"
+msgstr "Die Schlüsseldatei ist für Gruppe/andere lesbar und ssh würde sie ablehnen; ausführen: chmod 600 {path}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "Cannot create the runtime SSH key below {path}: not a directory."
+msgstr "Der SSH-Betriebsschlüssel kann unterhalb von {path} nicht angelegt werden: kein Verzeichnis."
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The runtime SSH key is not a file: {path}"
+msgstr "Der SSH-Betriebsschlüssel ist keine Datei: {path}"
+
+#: src/btrfs_remote_backup/core/setup_validation.py
+msgid "The public key is missing next to the runtime SSH key: {path}"
+msgstr "Der öffentliche Schlüssel neben dem SSH-Betriebsschlüssel fehlt: {path}"
+
+#: src/btrfs_remote_backup/daemon/main.py src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup failed"
+msgstr "Sicherung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/daemon/main.py
+msgid "Backup complete"
+msgstr "Sicherung abgeschlossen"
+
+#: src/btrfs_remote_backup/daemon/main.py
+msgid "{count} source(s) backed up"
+msgstr "{count} Quelle(n) gesichert"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Could not manage daemon service with administrator privileges: {error}"
+msgstr "Der Sicherungsdienst konnte mit Administratorrechten nicht verwaltet werden: {error}"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Could not run btrfs-remote-backup {command} with administrator privileges: {error}"
+msgstr "btrfs-remote-backup {command} konnte mit Administratorrechten nicht ausgeführt werden: {error}"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "pkexec not found; Polkit is required for administrator privileges"
+msgstr "pkexec nicht gefunden; für Administratorrechte wird Polkit benötigt"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Could not write {path} with administrator privileges: {error}"
+msgstr "{path} konnte mit Administratorrechten nicht geschrieben werden: {error}"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Could not chmod {path} with administrator privileges: {error}"
+msgstr "Zugriffsrechte von {path} konnten mit Administratorrechten nicht geändert werden: {error}"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Cannot launch the privileged helper: {error}"
+msgstr "Das privilegierte Hilfsprogramm kann nicht gestartet werden: {error}"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Could not restart backup service with administrator privileges: {error}"
+msgstr "Der Sicherungsdienst konnte mit Administratorrechten nicht neu gestartet werden: {error}"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "authorization failed"
+msgstr "Autorisierung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/auth_helper.py
+msgid "Could not check the destination with administrator privileges: {error}"
+msgstr "Das Ziel konnte mit Administratorrechten nicht geprüft werden: {error}"
+
+#: src/btrfs_remote_backup/gui/config_source.py
+msgid "Cannot read {path}: {error}"
+msgstr "{path} kann nicht gelesen werden: {error}"
+
+#: src/btrfs_remote_backup/gui/config_source.py
+msgid ""
+"Cannot read {path}: {error}.\n"
+"The backup service could not provide it either: {service_error}"
+msgstr ""
+"{path} kann nicht gelesen werden: {error}.\n"
+"Auch der Sicherungsdienst konnte die Datei nicht liefern: {service_error}"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "success"
+msgstr "erfolgreich"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "failed"
+msgstr "fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "needs-full-send"
+msgstr "vollständige Übertragung nötig"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "running"
+msgstr "läuft"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "cancelled"
+msgstr "abgebrochen"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "full"
+msgstr "vollständig"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "incremental"
+msgstr "inkrementell"
+
+#: src/btrfs_remote_backup/gui/history.py src/btrfs_remote_backup/gui/status.py
+msgid "Source"
+msgstr "Quelle"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "Snapshot"
+msgstr "Snapshot"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "Local"
+msgstr "Lokal"
+
+#: src/btrfs_remote_backup/gui/history.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Destination"
+msgstr "Ziel"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "Snapshot History"
+msgstr "Snapshot-Verlauf"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "Loading snapshots…"
+msgstr "Snapshots werden geladen …"
+
+#: src/btrfs_remote_backup/gui/history.py src/btrfs_remote_backup/gui/status.py
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "{source}: {local} local, {destination} on the destination"
+msgstr "{source}: {local} lokal, {destination} auf dem Ziel"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "No sources configured."
+msgstr "Keine Quellen konfiguriert."
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "yes"
+msgstr "ja"
+
+#: src/btrfs_remote_backup/gui/history.py
+msgid "Could not load the snapshot list: {error}"
+msgstr "Die Snapshot-Liste konnte nicht geladen werden: {error}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Destination: reachable"
+msgstr "Ziel: erreichbar"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Never"
+msgstr "Nie"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Just now"
+msgstr "Gerade eben"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "%d %b %Y, %H:%M"
+msgstr "%d.%m.%Y, %H:%M"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "unknown error"
+msgstr "unbekannter Fehler"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "1 minute ago"
+msgstr "vor 1 Minute"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "1 hour ago"
+msgstr "vor 1 Stunde"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Transfer paused"
+msgstr "Übertragung pausiert"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Unknown error"
+msgstr "Unbekannter Fehler"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Action required"
+msgstr "Handlung erforderlich"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Automatic backups are paused"
+msgstr "Automatische Sicherungen sind pausiert"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "No backup yet"
+msgstr "Noch keine Sicherung"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backups up to date"
+msgstr "Sicherungen sind aktuell"
+
+#: src/btrfs_remote_backup/gui/presenter.py
 msgid "Back Up Now (Full Send)…"
 msgstr "Jetzt sichern (vollständige Übertragung)…"
 
-msgid "Cancel Backup"
-msgstr "Sicherung abbrechen"
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
+msgid "Back Up Now"
+msgstr "Jetzt sichern"
 
-msgid "Pause Backup"
-msgstr "Sicherung pausieren"
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Destination check failed: {error}"
+msgstr "Prüfung des Ziels fehlgeschlagen: {error}"
 
-msgid "Resume Backup"
-msgstr "Sicherung fortsetzen"
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "{count} minutes ago"
+msgstr "vor {count} Minuten"
 
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "{count} hours ago"
+msgstr "vor {count} Stunden"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Yesterday, {time}"
+msgstr "Gestern, {time}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "{count} days ago"
+msgstr "vor {count} Tagen"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup paused"
+msgstr "Sicherung pausiert"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
+msgid "Backing up"
+msgstr "Sicherung läuft"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backups paused"
+msgstr "Sicherungen pausiert"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup out of date"
+msgstr "Sicherung veraltet"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Status & Overview…"
+msgstr "Status & Übersicht…"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
 msgid "Restore Files…"
 msgstr "Dateien wiederherstellen…"
 
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
 msgid "Snapshot History…"
 msgstr "Snapshot-Verlauf…"
 
-msgid "Setup Wizard…"
-msgstr "Einrichtungsassistent…"
-
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
 msgid "Settings…"
 msgstr "Einstellungen…"
 
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Quit"
+msgstr "Beenden"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Destination: reachable (warning: {warning})"
+msgstr "Ziel: erreichbar (Warnung: {warning})"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "{done} of {total}"
+msgstr "{done} von {total}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup has never run"
+msgstr "Noch nie gesichert"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/tray.py
+msgid "Full send required"
+msgstr "Vollständige Übertragung erforderlich"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Automatic backups are paused until {time}"
+msgstr "Automatische Sicherungen sind bis {time} pausiert"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Last backup: {age}"
+msgstr "Letzte Sicherung: {age}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "For 1 hour"
+msgstr "Für 1 Stunde"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Until tomorrow"
+msgstr "Bis morgen"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Until re-enabled"
+msgstr "Bis zur erneuten Aktivierung"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
+msgid "Cancel Backup"
+msgstr "Sicherung abbrechen"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
 msgid "Resume Automatic Backups"
 msgstr "Automatische Sicherungen fortsetzen"
 
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
 msgid "Pause Automatic Backups"
 msgstr "Automatische Sicherungen pausieren"
 
-msgid "Quit"
-msgstr "Beenden"
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup of {source} paused"
+msgstr "Sicherung von {source} pausiert"
+
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
+msgid "Backing up {source}"
+msgstr "Sichere {source}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup failed: {error}"
+msgstr "Sicherung fehlgeschlagen: {error}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup has never run: {error}"
+msgstr "Noch nie gesichert: {error}"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid ""
+"A backup is running right now. The remote setup changes the destination the backup is writing to, so the run must complete first.\n"
+"\n"
+"Open the remote setup again when the backup has finished."
+msgstr ""
+"Gerade läuft eine Sicherung. Die Einrichtung des entfernten Ziels ändert das Ziel, auf das die Sicherung schreibt, daher muss der Lauf zuerst abgeschlossen werden.\n"
+"\n"
+"Öffnen Sie die Einrichtung erneut, wenn die Sicherung beendet ist."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "cannot create {path}: administrator privileges are required (install polkit/pkexec or run the setup wizard as root)"
+msgstr "{path} kann nicht angelegt werden: Administratorrechte sind erforderlich (polkit/pkexec installieren oder den Einrichtungsassistenten als root ausführen)"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote Setup Wizard"
+msgstr "Assistent für entferntes Ziel"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Backup Destination"
+msgstr "Sicherungsziel"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Where snapshots are stored on the remote host. The dedicated backup account is created on the destination during this wizard."
+msgstr "Wo die Snapshots auf dem entfernten Rechner gespeichert werden. Das eigene Sicherungskonto wird während dieses Assistenten auf dem Ziel angelegt."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Remote Host:"
+msgstr "Entfernter Rechner:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "SSH Port:"
+msgstr "SSH-Port:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Backup User:"
+msgstr "Sicherungsbenutzer:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Destination Path:"
+msgstr "Zielpfad:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Administrator Access"
+msgstr "Administratorzugang"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "One administrator SSH session installs the canonical receiver, creates the backup account and validates sudoers. Normal backups never use this account."
+msgstr "Eine SSH-Sitzung als Administrator installiert den Standard-Empfänger, legt das Sicherungskonto an und prüft die sudoers-Regeln. Normale Sicherungen verwenden dieses Konto nie."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Browse…"
+msgstr "Durchsuchen…"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/wizard.py
+msgid "User name:"
+msgstr "Benutzername:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Key file:"
+msgstr "Schlüsseldatei:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Runtime SSH key:"
+msgstr "SSH-Betriebsschlüssel:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Install Remote Receiver"
+msgstr "Entfernten Empfänger installieren"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Review the summary, then run the remote setup. The working values are written back into the configuration afterwards."
+msgstr "Prüfen Sie die Zusammenfassung und starten Sie dann die Einrichtung. Die funktionierenden Werte werden anschließend in die Konfiguration übernommen."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote setup output appears here …"
+msgstr "Hier erscheint die Ausgabe der Einrichtung …"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Run Remote Setup"
+msgstr "Einrichtung starten"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Select SSH Key File"
+msgstr "SSH-Schlüsseldatei auswählen"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Starting remote setup …"
+msgstr "Einrichtung des entfernten Ziels startet …"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote setup finished. Click Finish to update the configuration."
+msgstr "Einrichtung abgeschlossen. Klicken Sie auf Fertigstellen, um die Konfiguration zu aktualisieren."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote setup failed."
+msgstr "Einrichtung des entfernten Ziels fehlgeschlagen."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid ""
+"remote setup command failed (exit {code}): {command}\n"
+"{detail}"
+msgstr ""
+"Befehl der Einrichtung fehlgeschlagen (Exit-Code {code}): {command}\n"
+"{detail}"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Host:"
+msgstr "Rechner:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Backup user:"
+msgstr "Sicherungsbenutzer:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Destination path:"
+msgstr "Zielpfad:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Administrator:"
+msgstr "Administrator:"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote Setup"
+msgstr "Einrichtung des entfernten Ziels"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Runtime SSH key ready: {path}"
+msgstr "SSH-Betriebsschlüssel bereit: {path}"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote Setup Failed"
+msgstr "Einrichtung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote Setup Incomplete"
+msgstr "Einrichtung unvollständig"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "The key file is your personal private key, e.g. {path}. The runtime key is generated for the backup account if it does not exist yet."
+msgstr "Die Schlüsseldatei ist Ihr persönlicher privater Schlüssel, z. B. {path}. Der Betriebsschlüssel wird für das Sicherungskonto erzeugt, falls er noch nicht existiert."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Remote setup incomplete."
+msgstr "Einrichtung des entfernten Ziels unvollständig."
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "Backup Running"
+msgstr "Sicherung läuft"
+
+#: src/btrfs_remote_backup/gui/remote_setup.py
+msgid "{host} (port {port})"
+msgstr "{host} (Port {port})"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "%-d %b %Y, %H:%M"
+msgstr "%-d.%-m.%Y, %H:%M"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Restore Files"
+msgstr "Dateien wiederherstellen"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Up"
+msgstr "Nach oben"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Restore…"
+msgstr "Wiederherstellen…"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Restore to…"
+msgstr "Wiederherstellen nach…"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Restore complete"
+msgstr "Wiederherstellung abgeschlossen"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Today, {time}"
+msgstr "Heute, {time}"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py src/btrfs_remote_backup/gui/settings.py
+msgid "Name"
+msgstr "Name"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Size"
+msgstr "Größe"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Modified"
+msgstr "Geändert"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Source:"
+msgstr "Quelle:"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Snapshots"
+msgstr "Snapshots"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Restore failed"
+msgstr "Wiederherstellung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "{count} item(s) restored to {path}"
+msgstr "{count} Element(e) wiederhergestellt nach {path}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Path must be absolute."
+msgstr "Der Pfad muss absolut sein."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Every hour"
+msgstr "Stündlich"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Once a day"
+msgstr "Einmal täglich"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Manually only"
+msgstr "Nur manuell"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Custom expression"
+msgstr "Eigener Ausdruck"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Ask when needed"
+msgstr "Bei Bedarf nachfragen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Always allow full send"
+msgstr "Vollständige Übertragung immer erlauben"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Never full send"
+msgstr "Nie vollständig übertragen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Errors only"
+msgstr "Nur Fehler"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "All events"
+msgstr "Alle Ereignisse"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Never notify"
+msgstr "Nie benachrichtigen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Auto"
+msgstr "Automatisch"
+
+#: src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "None"
+msgstr "Keine"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Automatic (system language)"
+msgstr "Automatisch (Systemsprache)"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Host"
+msgstr "Rechner"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Snapshots kept at"
+msgstr "Snapshots gespeichert unter"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Full sends"
+msgstr "Vollständige Übertragungen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Notifications"
+msgstr "Benachrichtigungen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Backup Settings"
+msgstr "Sicherungseinstellungen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Add Source"
+msgstr "Quelle hinzufügen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Remove Source"
+msgstr "Quelle entfernen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Recheck Warnings"
+msgstr "Warnungen erneut prüfen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid " MB/s (0 = unlimited)"
+msgstr " MB/s (0 = unbegrenzt)"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Limits transfer speed using 'pv' (0 = unlimited)."
+msgstr "Begrenzt die Übertragungsgeschwindigkeit mit 'pv' (0 = unbegrenzt)."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Compression:"
+msgstr "Kompression:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Type:"
+msgstr "Typ:"
+
+#: src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "SSH User:"
+msgstr "SSH-Benutzer:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "SSH Key Path:"
+msgstr "Pfad des SSH-Schlüssels:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Bandwidth Limit:"
+msgstr "Bandbreitenbegrenzung:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Check Connection"
+msgstr "Verbindung prüfen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Run Remote Setup Wizard…"
+msgstr "Assistent für entferntes Ziel starten…"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Guided remote setup: install the receiver on the destination with an administrator SSH account, then update this configuration with the values that worked (same flow as 'btrfs-remote-backup setup')."
+msgstr "Geführte Einrichtung des entfernten Ziels: installiert den Empfänger auf dem Ziel über ein Administrator-SSH-Konto und übernimmt anschließend die funktionierenden Werte in diese Konfiguration (wie 'btrfs-remote-backup setup')."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Schedule"
+msgstr "Zeitplan"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "systemd OnCalendar format (e.g. *-*-* 02,14:00:00 or Mon,Fri 03:00)"
+msgstr "systemd-OnCalendar-Format (z. B. *-*-* 02,14:00:00 oder Mon,Fri 03:00)"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Run backups on AC power only"
+msgstr "Sicherungen nur im Netzbetrieb ausführen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select Network…"
+msgstr "Netzwerk auswählen…"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Network requirement: 'any' (connected), 'offline' (allowed offline), or SSID name."
+msgstr "Netzwerkbedingung: 'any' (verbunden), 'offline' (auch ohne Netz) oder ein SSID-Name."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Skip backups on metered connections"
+msgstr "Sicherungen bei getakteten Verbindungen überspringen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Mode:"
+msgstr "Modus:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Custom Expression:"
+msgstr "Eigener Ausdruck:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Required Network:"
+msgstr "Erforderliches Netzwerk:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Behaviour"
+msgstr "Verhalten"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Strategy when parent snapshot is missing: 'ask' prompts user, 'always' falls back to full send, 'never' aborts."
+msgstr "Vorgehen, wenn der Basis-Snapshot fehlt: 'ask' fragt nach, 'always' überträgt vollständig, 'never' bricht ab."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Used by the tray, all windows, the command line and notifications. Log messages stay English. Windows that are open keep their language until they are opened again."
+msgstr "Gilt für das Kontrollleisten-Symbol, alle Fenster, die Kommandozeile und Benachrichtigungen. Log-Meldungen bleiben englisch. Bereits geöffnete Fenster behalten ihre Sprache, bis sie neu geöffnet werden."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Full Send Strategy:"
+msgstr "Vollständige Übertragung:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Notifications:"
+msgstr "Benachrichtigungen:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Language:"
+msgstr "Sprache:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Remote Retention Policy (Number of snapshots to keep)"
+msgstr "Aufbewahrung auf dem Ziel (Anzahl der zu behaltenden Snapshots)"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "All Snapshots Hours:"
+msgstr "Alle Snapshots (Stunden):"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Hourly Snapshots:"
+msgstr "Stündliche Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Daily Snapshots:"
+msgstr "Tägliche Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Weekly Snapshots:"
+msgstr "Wöchentliche Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Monthly Snapshots:"
+msgstr "Monatliche Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Yearly Snapshots:"
+msgstr "Jährliche Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Local Retention Policy"
+msgstr "Lokale Aufbewahrung"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Local Parent Snapshots:"
+msgstr "Lokale Basis-Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Snapshot Base Path:"
+msgstr "Basispfad für Snapshots:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "State Database Path:"
+msgstr "Pfad der Zustandsdatenbank:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Lock File Path:"
+msgstr "Pfad der Sperrdatei:"
+
+#: src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Sources"
+msgstr "Quellen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Schedule & Behaviour"
+msgstr "Zeitplan & Verhalten"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Retention"
+msgstr "Aufbewahrung"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Paths & Advanced"
+msgstr "Pfade & Erweitert"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Save Settings"
+msgstr "Einstellungen speichern"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Reload"
+msgstr "Neu laden"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Close"
+msgstr "Schließen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select Snapshot Base Directory"
+msgstr "Basisverzeichnis für Snapshots auswählen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select State Database File"
+msgstr "Zustandsdatenbank auswählen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select Lock File"
+msgstr "Sperrdatei auswählen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select Required Network"
+msgstr "Erforderliches Netzwerk auswählen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Choose 'any', 'offline', or a specific Wi-Fi SSID:"
+msgstr "Wählen Sie 'any', 'offline' oder eine bestimmte WLAN-SSID:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select Btrfs Subvolume Directory for Source"
+msgstr "Btrfs-Subvolume-Verzeichnis für die Quelle auswählen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Destination is reachable and remote setup is verified!"
+msgstr "Das Ziel ist erreichbar und die Einrichtung ist bestätigt!"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Settings Saved"
+msgstr "Einstellungen gespeichert"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Remote Setup Complete"
+msgstr "Einrichtung abgeschlossen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Parent directory does not exist: {path}"
+msgstr "Übergeordnetes Verzeichnis existiert nicht: {path}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Parent path is not a directory: {path}"
+msgstr "Übergeordneter Pfad ist kein Verzeichnis: {path}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Subvolume Path"
+msgstr "Subvolume-Pfad"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Enabled"
+msgstr "Aktiviert"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Warnings"
+msgstr "Warnungen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Subvolume path is empty."
+msgstr "Der Subvolume-Pfad ist leer."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "OK"
+msgstr "OK"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "No warnings for this subvolume."
+msgstr "Keine Warnungen für dieses Subvolume."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Select Destination Directory"
+msgstr "Zielverzeichnis auswählen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Invalid Subvolume"
+msgstr "Ungültiges Subvolume"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Invalid Subvolume Root"
+msgstr "Keine Subvolume-Wurzel"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Saving is disabled so the real configuration is not overwritten with default values. Start the backup service and press Reload."
+msgstr "Speichern ist deaktiviert, damit die echte Konfiguration nicht mit Standardwerten überschrieben wird. Starten Sie den Sicherungsdienst und klicken Sie auf Neu laden."
+
+#: src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Connection Successful"
+msgstr "Verbindung erfolgreich"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Configuration successfully saved to {path}."
+msgstr "Konfiguration erfolgreich in {path} gespeichert."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "The new language is used from now on; open windows show it after they are opened again."
+msgstr "Die neue Sprache gilt ab sofort; geöffnete Fenster zeigen sie, sobald sie neu geöffnet werden."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "the current configuration could not be loaded"
+msgstr "die aktuelle Konfiguration konnte nicht geladen werden"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Not a directory: {path}"
+msgstr "Kein Verzeichnis: {path}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Not a file: {path}"
+msgstr "Keine Datei: {path}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Connection Check Failed"
+msgstr "Verbindungsprüfung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Equivalent shell command:"
+msgstr "Entsprechender Shell-Befehl:"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Invalid Configuration"
+msgstr "Ungültige Konfiguration"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Remote Setup Finished"
+msgstr "Einrichtung beendet"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"The remote setup succeeded and the configuration was updated with the values that worked:\n"
+"\n"
+"{detail}\n"
+"\n"
+"The backup service will now be restarted to use it."
+msgstr ""
+"Die Einrichtung war erfolgreich und die Konfiguration wurde mit den funktionierenden Werten aktualisiert:\n"
+"\n"
+"{detail}\n"
+"\n"
+"Der Sicherungsdienst wird jetzt neu gestartet, um sie zu verwenden."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "The selected path '{path}' is not on a Btrfs filesystem."
+msgstr "Der gewählte Pfad '{path}' liegt nicht auf einem Btrfs-Dateisystem."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "The selected path '{path}' is not the root of a Btrfs subvolume."
+msgstr "Der gewählte Pfad '{path}' ist nicht die Wurzel eines Btrfs-Subvolumes."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "{path} does not exist yet. The values below are defaults; saving creates the file."
+msgstr "{path} existiert noch nicht. Die Werte unten sind Standardwerte; beim Speichern wird die Datei angelegt."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"{path} is not a valid configuration:\n"
+"{error}\n"
+"\n"
+"Saving will replace it with the values shown below."
+msgstr ""
+"{path} ist keine gültige Konfiguration:\n"
+"{error}\n"
+"\n"
+"Beim Speichern wird sie durch die unten angezeigten Werte ersetzt."
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"Invalid configuration:\n"
+"{error}"
+msgstr ""
+"Ungültige Konfiguration:\n"
+"{error}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"Cannot save configuration:\n"
+"{error}"
+msgstr ""
+"Konfiguration kann nicht gespeichert werden:\n"
+"{error}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"The remote setup succeeded and the values below were filled in, but saving the configuration failed:\n"
+"{error}\n"
+"\n"
+"{detail}"
+msgstr ""
+"Die Einrichtung war erfolgreich und die Werte unten wurden eingetragen, aber das Speichern der Konfiguration ist fehlgeschlagen:\n"
+"{error}\n"
+"\n"
+"{detail}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Could not run checks: {error}"
+msgstr "Prüfungen konnten nicht ausgeführt werden: {error}"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "(no output)"
+msgstr "(keine Ausgabe)"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Btrfs Remote Backup — Status & Overview"
+msgstr "Btrfs Remote Backup — Status & Übersicht"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Current Status"
+msgstr "Aktueller Status"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Initializing..."
+msgstr "Initialisierung …"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Transfer Progress"
+msgstr "Übertragungsfortschritt"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Pause Backup"
+msgstr "Sicherung pausieren"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Resume Backup"
+msgstr "Sicherung fortsetzen"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Start Backup Service"
+msgstr "Sicherungsdienst starten"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Restarts the backup service, which also recovers a service that is running but unreachable."
+msgstr "Startet den Sicherungsdienst neu; das behebt auch einen Dienst, der läuft, aber nicht erreichbar ist."
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Recent Backup Runs"
+msgstr "Letzte Sicherungsläufe"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Actions && Tools"
+msgstr "Aktionen && Werkzeuge"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "(exit code {code})"
+msgstr "(Exit-Code {code})"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Sent:"
+msgstr "Gesendet:"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Speed:"
+msgstr "Geschwindigkeit:"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Elapsed:"
+msgstr "Dauer:"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "When"
+msgstr "Wann"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Status"
+msgstr "Status"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Detail"
+msgstr "Details"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "paused"
+msgstr "pausiert"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Could not cancel the backup"
+msgstr "Die Sicherung konnte nicht abgebrochen werden"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Could not pause the backup"
+msgstr "Die Sicherung konnte nicht pausiert werden"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Could not resume the backup"
+msgstr "Die Sicherung konnte nicht fortgesetzt werden"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Could not pause automatic backups"
+msgstr "Automatische Sicherungen konnten nicht pausiert werden"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Could not resume automatic backups"
+msgstr "Automatische Sicherungen konnten nicht fortgesetzt werden"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "the backup service is not responding"
+msgstr "der Sicherungsdienst antwortet nicht"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Replace the configuration?"
+msgstr "Konfiguration ersetzen?"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "(timed out after {seconds} seconds)"
+msgstr "(Zeitüberschreitung nach {seconds} Sekunden)"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "(could not run: {error})"
+msgstr "(konnte nicht ausgeführt werden: {error})"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Speed (last {seconds} seconds):"
+msgstr "Geschwindigkeit (letzte {seconds} Sekunden):"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "No data has been transferred for {duration}. The connection or the destination may be stuck; you can cancel the backup and try again."
+msgstr "Seit {duration} wurden keine Daten übertragen. Die Verbindung oder das Ziel hängt möglicherweise; Sie können die Sicherung abbrechen und es erneut versuchen."
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "D-Bus error: {error}"
+msgstr "D-Bus-Fehler: {error}"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid ""
+"The current configuration could not be read:\n"
+"{problem}\n"
+"\n"
+"Write a new configuration from the remote setup values and the detected subvolumes? Settings that are not part of the remote setup (sources, schedule, paths) are reset."
+msgstr ""
+"Die aktuelle Konfiguration konnte nicht gelesen werden:\n"
+"{problem}\n"
+"\n"
+"Eine neue Konfiguration aus den Werten der Einrichtung und den erkannten Subvolumes schreiben? Einstellungen, die nicht zur Einrichtung des entfernten Ziels gehören (Quellen, Zeitplan, Pfade), werden zurückgesetzt."
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "The backup service declined the request; the backup may already have finished."
+msgstr "Der Sicherungsdienst hat die Anfrage abgelehnt; die Sicherung ist möglicherweise bereits beendet."
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Backup service unreachable"
+msgstr "Sicherungsdienst nicht erreichbar"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Backup error"
+msgstr "Sicherungsfehler"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Try these commands in a terminal:"
+msgstr "Versuchen Sie diese Befehle in einem Terminal:"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid ""
+"The btrfs-remote-backup daemon is not running or not reachable.\n"
+"Backups (scheduled or manual) will not run until it is started."
+msgstr ""
+"Der btrfs-remote-backup-Dienst läuft nicht oder ist nicht erreichbar.\n"
+"Sicherungen (geplant oder manuell) laufen erst, wenn er gestartet ist."
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Destination check failed"
+msgstr "Prüfung des Ziels fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid ""
+"There is no common snapshot to send incrementally from, so the entire subvolume must be sent. This can take a long time and use a lot of network bandwidth.\n"
+"\n"
+"Start a full backup now?"
+msgstr ""
+"Es gibt keinen gemeinsamen Snapshot als Basis für eine inkrementelle Übertragung, daher muss das gesamte Subvolume übertragen werden. Das kann lange dauern und viel Netzwerkbandbreite verbrauchen.\n"
+"\n"
+"Jetzt eine vollständige Sicherung starten?"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Start Full Backup"
+msgstr "Vollständige Sicherung starten"
+
+#: src/btrfs_remote_backup/gui/tray.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Try starting it:"
+msgstr "Versuchen Sie, ihn zu starten:"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "PyQt6 is required for the tray applet"
+msgstr "Für das Kontrollleisten-Symbol wird PyQt6 benötigt"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "The btrfs-remote-backup daemon is not running or not reachable."
+msgstr "Der btrfs-remote-backup-Dienst läuft nicht oder ist nicht erreichbar."
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Backup in progress"
+msgstr "Sicherung läuft"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "A backup run is already in progress."
+msgstr "Es läuft bereits ein Sicherungslauf."
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Could not start backup"
+msgstr "Sicherung konnte nicht gestartet werden"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Sources: {sources}"
+msgstr "Quellen: {sources}"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Diagnostics:"
+msgstr "Diagnose:"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "(could not collect diagnostics: {error})"
+msgstr "(Diagnose konnte nicht gesammelt werden: {error})"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "btrfs-remote-backup — Setup Wizard"
+msgstr "btrfs-remote-backup — Einrichtungsassistent"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<h2>Welcome to Btrfs Remote Backup</h2>"
+msgstr "<h2>Willkommen bei Btrfs Remote Backup</h2>"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "This wizard will guide you through setting up Time-Machine-like automated incremental backups of your Btrfs subvolumes.<br><br><b>Requirements:</b><br>• At least one Btrfs subvolume to back up (e.g., / or /home)<br>• A remote host running Btrfs over SSH or a locally attached Btrfs disk.<br><br>Click <b>Next</b> to begin auto-detecting your subvolumes."
+msgstr "Dieser Assistent führt Sie durch die Einrichtung automatischer, inkrementeller Sicherungen Ihrer Btrfs-Subvolumes im Stil von Time Machine.<br><br><b>Voraussetzungen:</b><br>• Mindestens ein zu sicherndes Btrfs-Subvolume (z. B. / oder /home)<br>• Ein entfernter Rechner mit Btrfs, erreichbar über SSH, oder eine lokal angeschlossene Btrfs-Festplatte.<br><br>Klicken Sie auf <b>Weiter</b>, um Ihre Subvolumes automatisch zu erkennen."
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Detected Btrfs Subvolumes"
+msgstr "Erkannte Btrfs-Subvolumes"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Destination Type"
+msgstr "Zieltyp"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Remote host over SSH"
+msgstr "Entfernter Rechner über SSH"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Locally attached Btrfs disk"
+msgstr "Lokal angeschlossene Btrfs-Festplatte"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Destination Details"
+msgstr "Angaben zum Ziel"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Test Connection"
+msgstr "Verbindung testen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Runtime SSH key location:"
+msgstr "Speicherort des SSH-Betriebsschlüssels:"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Generate SSH Key"
+msgstr "SSH-Schlüssel erzeugen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<b>Remote access:</b><br>The wizard uses the administrator connection once to install one canonical forced receiver, create the dedicated btrfs-backup account, validate sudoers, and configure the destination. It never asks you to edit authorized_keys or choose a receiver mode."
+msgstr "<b>Entfernter Zugriff:</b><br>Der Assistent nutzt die Administrator-Verbindung einmalig, um den fest zugeordneten Standard-Empfänger zu installieren, das eigene Konto btrfs-backup anzulegen, die sudoers-Regeln zu prüfen und das Ziel zu konfigurieren. Sie müssen weder authorized_keys bearbeiten noch einen Empfänger-Modus wählen."
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Conservative (Hourly, 5 yrs, 3 local)"
+msgstr "Vorsichtig (stündlich, 5 Jahre, 3 lokal)"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Balanced (Hourly, 3 yrs, 2 local)"
+msgstr "Ausgewogen (stündlich, 3 Jahre, 2 lokal)"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Space-saving (Daily, 1 yr, 1 local)"
+msgstr "Platzsparend (täglich, 1 Jahr, 1 lokal)"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Configuration Summary"
+msgstr "Zusammenfassung der Konfiguration"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Run initial full backup immediately"
+msgstr "Erste vollständige Sicherung sofort ausführen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Back"
+msgstr "Zurück"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Next"
+msgstr "Weiter"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Destination is reachable and verified!"
+msgstr "Das Ziel ist erreichbar und bestätigt!"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<h3>Step 1: Choose Subvolumes to Back Up</h3>"
+msgstr "<h3>Schritt 1: Zu sichernde Subvolumes wählen</h3>"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<h3>Step 2: Choose Backup Destination</h3>"
+msgstr "<h3>Schritt 2: Sicherungsziel wählen</h3>"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<h3>Step 3: Set Up Remote Access</h3>"
+msgstr "<h3>Schritt 3: Entfernten Zugriff einrichten</h3>"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<h3>Step 4: Schedule & Retention Preset</h3>"
+msgstr "<h3>Schritt 4: Zeitplan & Aufbewahrungsvorgabe</h3>"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "<h3>Step 5: Review & Finish</h3>"
+msgstr "<h3>Schritt 5: Prüfen & Fertigstellen</h3>"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Finish"
+msgstr "Fertigstellen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Key Generated"
+msgstr "Schlüssel erzeugt"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Validation Error"
+msgstr "Ungültige Eingabe"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Cannot Proceed"
+msgstr "Fortfahren nicht möglich"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Setup Complete"
+msgstr "Einrichtung abgeschlossen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Configuration saved to /etc/btrfs-remote-backup/config.toml."
+msgstr "Konfiguration in /etc/btrfs-remote-backup/config.toml gespeichert."
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Key Generation Failed"
+msgstr "Schlüsselerzeugung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Connection Failed"
+msgstr "Verbindung fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "Failed to Save Configuration"
+msgstr "Konfiguration konnte nicht gespeichert werden"
+
+#: src/btrfs_remote_backup/gui/wizard.py
+msgid "SSH key created at {path}"
+msgstr "SSH-Schlüssel unter {path} erzeugt"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Unknown step"
+msgstr "Unbekannter Schritt"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Conservative"
+msgstr "Vorsichtig"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Balanced"
+msgstr "Ausgewogen"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Space-saving"
+msgstr "Platzsparend"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Custom"
+msgstr "Eigene"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "all {all}h; daily {daily}; weekly {weekly}; monthly {monthly}; yearly {yearly}; local {local}"
+msgstr "alle {all} h; täglich {daily}; wöchentlich {weekly}; monatlich {monthly}; jährlich {yearly}; lokal {local}"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Preset"
+msgstr "Vorgabe"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Initial Retention"
+msgstr "Anfängliche Aufbewahrung"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Initial Backup"
+msgstr "Erste Sicherung"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "At least one source subvolume must be selected."
+msgstr "Mindestens ein Quell-Subvolume muss ausgewählt sein."
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Destination path cannot be empty."
+msgstr "Der Zielpfad darf nicht leer sein."
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Please select a schedule/retention preset."
+msgstr "Bitte wählen Sie eine Vorgabe für Zeitplan und Aufbewahrung."
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Local: {path}"
+msgstr "Lokal: {path}"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Start immediately"
+msgstr "Sofort starten"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "Manual start later"
+msgstr "Später manuell starten"
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "SSH remote host is required."
+msgstr "Der entfernte SSH-Rechner ist erforderlich."
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "SSH key path is required."
+msgstr "Der Pfad des SSH-Schlüssels ist erforderlich."
+
+#: src/btrfs_remote_backup/gui/wizard_presenter.py
+msgid "An administrator user name is required to install the receiver."
+msgstr "Zum Installieren des Empfängers ist ein Administrator-Benutzername erforderlich."
+
+#: src/btrfs_remote_backup/restore/bootstrap.py
+msgid "restore target is not a directory: {path}"
+msgstr "das Wiederherstellungsziel ist kein Verzeichnis: {path}"
+
+#: src/btrfs_remote_backup/restore/bootstrap.py
+msgid ""
+"Data restored. Remaining manual steps:\n"
+"\n"
+"  1. Received subvolumes are read-only. Make writable copies:\n"
+"{renames}\n"
+"     btrfs subvolume snapshot <ro-subvol> <writable-name>\n"
+"\n"
+"  2. Update /etc/fstab on the restored root to match the new UUIDs\n"
+"     (blkid) and subvolume names.\n"
+"\n"
+"  3. Reinstall the bootloader, e.g. with the restored root mounted:\n"
+"     for d in dev proc sys run; do mount --rbind /$d /mnt/root/$d; done\n"
+"     chroot /mnt/root grub-install /dev/sdX\n"
+"     chroot /mnt/root update-grub\n"
+"\n"
+"  4. Reboot and verify before deleting anything on the backup disk."
+msgstr ""
+"Daten wiederhergestellt. Verbleibende manuelle Schritte:\n"
+"\n"
+"  1. Empfangene Subvolumes sind schreibgeschützt. Beschreibbare Kopien anlegen:\n"
+"{renames}\n"
+"     btrfs subvolume snapshot <ro-subvol> <beschreibbarer-name>\n"
+"\n"
+"  2. /etc/fstab im wiederhergestellten Root an die neuen UUIDs\n"
+"     (blkid) und Subvolume-Namen anpassen.\n"
+"\n"
+"  3. Bootloader neu installieren, z. B. bei eingehängtem Root:\n"
+"     for d in dev proc sys run; do mount --rbind /$d /mnt/root/$d; done\n"
+"     chroot /mnt/root grub-install /dev/sdX\n"
+"     chroot /mnt/root update-grub\n"
+"\n"
+"  4. Neu starten und alles prüfen, bevor auf der Sicherungsfestplatte etwas gelöscht wird."
+
+#: src/btrfs_remote_backup/restore/bootstrap.py
+msgid "Restore target: {path}"
+msgstr "Wiederherstellungsziel: {path}"
+
+#: src/btrfs_remote_backup/restore/bootstrap.py
+msgid "no snapshots available for source {name}"
+msgstr "keine Snapshots für die Quelle {name} vorhanden"
+
+#: src/btrfs_remote_backup/restore/bootstrap.py
+msgid "restoring {source}/{name} failed: {detail}"
+msgstr "Wiederherstellen von {source}/{name} fehlgeschlagen: {detail}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "path escapes the snapshot: {path}"
+msgstr "Pfad verlässt den Snapshot: {path}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "sshfs is required to browse snapshots on a remote destination; install it, or restore the whole subvolume instead"
+msgstr "zum Durchsuchen von Snapshots auf einem entfernten Ziel wird sshfs benötigt; installieren Sie es oder stellen Sie stattdessen das ganze Subvolume wieder her"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "no snapshot {name} for source {source}"
+msgstr "kein Snapshot {name} für die Quelle {source}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "no paths selected for restore"
+msgstr "keine Pfade zum Wiederherstellen ausgewählt"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "restore target already exists: {path}"
+msgstr "Wiederherstellungsziel existiert bereits: {path}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "restore failed: send={send} receive={receive} {detail}"
+msgstr "Wiederherstellung fehlgeschlagen: send={send} receive={receive} {detail}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "invalid snapshot path: {path}"
+msgstr "ungültiger Snapshot-Pfad: {path}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "not a directory inside the snapshot: {path}"
+msgstr "kein Verzeichnis im Snapshot: {path}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "snapshot path is outside destination: {path}"
+msgstr "Snapshot-Pfad liegt außerhalb des Ziels: {path}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "{path} does not exist in snapshot {name}"
+msgstr "{path} existiert nicht im Snapshot {name}"

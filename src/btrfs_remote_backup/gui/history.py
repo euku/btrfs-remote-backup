@@ -11,6 +11,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
+from ..i18n import N_, _
 from .client import DBusBackupClient
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,24 @@ STATUS_ICONS = {
 }
 
 
+#: Run statuses and strategies as stored in the history, marked for translation.
+RUN_WORDS = (
+    N_("success"),
+    N_("failed"),
+    N_("needs-full-send"),
+    N_("running"),
+    N_("cancelled"),
+    N_("interrupted"),
+    N_("full"),
+    N_("incremental"),
+)
+
+
+def _word(value: str) -> str:
+    """Translate a known status/strategy word; anything else is shown as is."""
+    return _(value) if value in RUN_WORDS else value
+
+
 def status_icon(status: str) -> str:
     """Theme icon name for a run status."""
     return STATUS_ICONS.get(status, "dialog-information")
@@ -34,11 +53,11 @@ def format_run(run: dict[str, str]) -> tuple[str, str, str, str]:
     """``(when, source, status, detail)`` columns for one run."""
     started = run.get("started", "").replace("T", " ")[:19]
     detail = run.get("message") or run.get("snapshot") or ""
-    strategy = run.get("strategy") or ""
+    strategy = _word(run.get("strategy") or "")
     if strategy and not run.get("message"):
         detail = f"{strategy}: {detail}" if detail else strategy
     first_line = detail.splitlines()[0] if detail else ""
-    return started, run.get("source", ""), run.get("status", ""), first_line
+    return started, run.get("source", ""), _word(run.get("status", "")), first_line
 
 
 @dataclass(frozen=True)
@@ -109,7 +128,9 @@ def build_inventory(entries: list[dict[str, str]]) -> Inventory:
 def describe_counts(inventory: Inventory) -> str:
     """'home: 2 local, 31 on the destination · root: …'."""
     return " · ".join(
-        f"{source}: {local} local, {dest} on the destination"
+        _("{source}: {local} local, {destination} on the destination").format(
+            source=source, local=local, destination=dest
+        )
         for source, (local, dest) in inventory.counts.items()
     )
 
@@ -117,7 +138,7 @@ def describe_counts(inventory: Inventory) -> str:
 class HistoryWindow:  # pragma: no cover - requires a display
     """Snapshots of every source, local and on the destination."""
 
-    COLUMNS = ["Source", "Snapshot", "Local", "Destination"]
+    COLUMNS = [N_("Source"), N_("Snapshot"), N_("Local"), N_("Destination")]
 
     def __init__(self, client: DBusBackupClient) -> None:
         from PyQt6.QtWidgets import (
@@ -133,21 +154,21 @@ class HistoryWindow:  # pragma: no cover - requires a display
 
         self.client = client
         self.widget = QWidget()
-        self.widget.setWindowTitle("Snapshot History")
+        self.widget.setWindowTitle(_("Snapshot History"))
         self.widget.resize(760, 420)
 
-        self.lbl_summary = QLabel("Loading snapshots…")
+        self.lbl_summary = QLabel(_("Loading snapshots…"))
         self.lbl_summary.setWordWrap(True)
         self.lbl_errors = QLabel()
         self.lbl_errors.setWordWrap(True)
         self.lbl_errors.setVisible(False)
-        self.btn_refresh = QPushButton("Refresh")
+        self.btn_refresh = QPushButton(_("Refresh"))
         self.btn_refresh.clicked.connect(
             lambda: asyncio.get_event_loop().create_task(self.reload())
         )
 
         self.table = QTableWidget(0, len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.setHorizontalHeaderLabels([_(column) for column in self.COLUMNS])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -192,10 +213,12 @@ class HistoryWindow:  # pragma: no cover - requires a display
                 entries = await asyncio.wait_for(self.client.list_all_snapshots(), 120)
             except Exception as exc:  # noqa: BLE001
                 log.error("could not load the snapshot list: %s", exc)
-                self.lbl_summary.setText(f"Could not load the snapshot list: {exc}")
+                self.lbl_summary.setText(
+                    _("Could not load the snapshot list: {error}").format(error=exc)
+                )
                 return
             inventory = build_inventory(entries)
-            self.lbl_summary.setText(describe_counts(inventory) or "No sources configured.")
+            self.lbl_summary.setText(describe_counts(inventory) or _("No sources configured."))
             if inventory.errors:
                 self.lbl_errors.setText(
                     "\n".join(
@@ -210,7 +233,7 @@ class HistoryWindow:  # pragma: no cover - requires a display
             for row, item in enumerate(inventory.rows):
                 cells = [QTableWidgetItem(item.source), QTableWidgetItem(item.created)]
                 for present in (item.local, item.destination):
-                    cell = QTableWidgetItem("yes" if present else "—")
+                    cell = QTableWidgetItem(_("yes") if present else "—")
                     if present:
                         cell.setIcon(yes)
                     cells.append(cell)

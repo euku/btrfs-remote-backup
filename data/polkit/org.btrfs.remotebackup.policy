@@ -8,7 +8,9 @@
 
   <action id="org.btrfs.remotebackup.backup-now">
     <description>Start or cancel a backup</description>
+    <description xml:lang="de">Eine Sicherung starten oder abbrechen</description>
     <message>Authentication is required to control backups</message>
+    <message xml:lang="de">Zum Steuern von Sicherungen ist eine Authentifizierung erforderlich</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -18,7 +20,9 @@
 
   <action id="org.btrfs.remotebackup.restore">
     <description>Restore files from a backup</description>
+    <description xml:lang="de">Dateien aus einer Sicherung wiederherstellen</description>
     <message>Authentication is required to restore files</message>
+    <message xml:lang="de">Zum Wiederherstellen von Dateien ist eine Authentifizierung erforderlich</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -28,7 +32,9 @@
 
   <action id="org.btrfs.remotebackup.configure">
     <description>Change backup settings</description>
+    <description xml:lang="de">Sicherungseinstellungen ändern</description>
     <message>Authentication is required to change backup settings</message>
+    <message xml:lang="de">Zum Ändern der Sicherungseinstellungen ist eine Authentifizierung erforderlich</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

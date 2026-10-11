@@ -328,6 +328,7 @@ file is:
 
 ```toml
 version = 2
+language = "auto"   # auto | en | de -- interface language; logs stay English
 
 [paths]
 snapshot_base = "/mnt/btrfs-remote-backup-snapshots"

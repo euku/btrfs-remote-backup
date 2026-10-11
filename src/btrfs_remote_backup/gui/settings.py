@@ -14,6 +14,7 @@ from typing import Any
 
 from ..config import DEFAULT_CONFIG_PATH, Config, parse_config
 from ..core.setup import check_subvolume_warnings, test_destination_connection
+from ..i18n import LANGUAGE_CHOICES, LANGUAGE_NAMES, N_, _, localized
 from ..journal import audited
 from .client import DBusBackupClient
 
@@ -37,47 +38,64 @@ def path_problem(text: str, kind: str, must_exist: bool = True) -> str | None:
         return None
     path = Path(text).expanduser()
     if not path.is_absolute():
-        return "Path must be absolute."
+        return _("Path must be absolute.")
     if path.exists():
         if kind == "dir" and not path.is_dir():
-            return f"Not a directory: {text}"
+            return _("Not a directory: {path}").format(path=text)
         if kind == "file" and not path.is_file():
-            return f"Not a file: {text}"
+            return _("Not a file: {path}").format(path=text)
         return None
     if must_exist:
-        return f"Path does not exist: {text}"
+        return _("Path does not exist: {path}").format(path=text)
     parent = path.parent
     if not parent.exists():
-        return f"Parent directory does not exist: {parent}"
+        return _("Parent directory does not exist: {path}").format(path=parent)
     if not parent.is_dir():
-        return f"Parent path is not a directory: {parent}"
+        return _("Parent path is not a directory: {path}").format(path=parent)
         return None
 
 
+# Labels are marked with N_ and translated where the combo boxes are filled.
 SCHEDULE_CHOICES = (
-    ("Every hour", "hourly"),
-    ("Once a day", "daily"),
-    ("Manually only", "manual"),
-    ("Custom expression", "custom"),
+    (N_("Every hour"), "hourly"),
+    (N_("Once a day"), "daily"),
+    (N_("Manually only"), "manual"),
+    (N_("Custom expression"), "custom"),
 )
 
 ALLOW_FULL_SEND_CHOICES = (
-    ("Ask when needed", "ask"),
-    ("Always allow full send", "always"),
-    ("Never full send", "never"),
+    (N_("Ask when needed"), "ask"),
+    (N_("Always allow full send"), "always"),
+    (N_("Never full send"), "never"),
 )
 
 NOTIFY_CHOICES = (
-    ("Errors only", "errors"),
-    ("All events", "all"),
-    ("Never notify", "never"),
+    (N_("Errors only"), "errors"),
+    (N_("All events"), "all"),
+    (N_("Never notify"), "never"),
 )
 
 COMPRESSION_CHOICES = (
-    ("Auto", "auto"),
+    (N_("Auto"), "auto"),
     ("Zstd", "zstd"),
-    ("None", "none"),
+    (N_("None"), "none"),
 )
+
+
+def language_labels() -> list[str]:
+    """Combo box labels for :data:`LANGUAGE_CHOICES`, in that order.
+
+    Language names stay in their own language so they can be found whatever
+    the interface currently speaks.
+    """
+    return [
+        _("Automatic (system language)") if value == "auto" else LANGUAGE_NAMES[value]
+        for value in LANGUAGE_CHOICES
+    ]
+
+
+def choice_labels(choices: tuple[tuple[str, str], ...]) -> list[str]:
+    return [_(label) for label, _value in choices]
 
 
 def list_wifi_ssids(
@@ -120,7 +138,7 @@ def list_wifi_ssids(
             text=True,
             timeout=5,
         )
-        for _ in range(max(attempts, 1)):
+        for _attempt in range(max(attempts, 1)):
             sleep(1.5)
             ssids = cached()
             if ssids:
@@ -182,17 +200,20 @@ class DestinationPaths:
 def describe_config(config: dict[str, str]) -> list[tuple[str, str]]:
     """Label/value rows for summary display."""
     return [
-        ("Destination", config.get("destination", "")),
-        ("Host", config.get("host", "") or "—"),
-        ("Snapshots kept at", config.get("snapshot_base", "")),
-        ("Full sends", config.get("allow_full_send", "")),
-        ("Notifications", config.get("notify", "")),
+        (_("Destination"), config.get("destination", "")),
+        (_("Host"), config.get("host", "") or "—"),
+        (_("Snapshots kept at"), config.get("snapshot_base", "")),
+        (_("Full sends"), config.get("allow_full_send", "")),
+        (_("Notifications"), config.get("notify", "")),
     ]
 
 
 class SettingsWindow:  # pragma: no cover - requires a display
     def __init__(
-        self, client: DBusBackupClient | None = None, config_path: Path | None = None
+        self,
+        client: DBusBackupClient | None = None,
+        config_path: Path | None = None,
+        on_language_changed: Any | None = None,
     ) -> None:
         from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import (
@@ -214,9 +235,12 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         self.client = client
         self.config_path = config_path or DEFAULT_CONFIG_PATH
+        # Called with the new ``language`` setting after it was saved, so the
+        # tray can switch its own language.
+        self.on_language_changed = on_language_changed
 
         self.widget = QWidget()
-        self.widget.setWindowTitle("Backup Settings")
+        self.widget.setWindowTitle(_("Backup Settings"))
         self.widget.resize(650, 520)
 
         self.tab_widget = QTabWidget()
@@ -226,14 +250,14 @@ class SettingsWindow:  # pragma: no cover - requires a display
         sources_layout = QVBoxLayout(self.tab_sources)
         self.sources_table = QTableWidget(0, 4)
         self.sources_table.setHorizontalHeaderLabels(
-            ["Name", "Subvolume Path", "Enabled", "Warnings"]
+            [_("Name"), _("Subvolume Path"), _("Enabled"), _("Warnings")]
         )
         self.sources_table.horizontalHeader().setStretchLastSection(True)
 
         sources_btn_layout = QHBoxLayout()
-        self.btn_add_source = QPushButton("Add Source")
-        self.btn_remove_source = QPushButton("Remove Source")
-        self.btn_recheck_sources = QPushButton("Recheck Warnings")
+        self.btn_add_source = QPushButton(_("Add Source"))
+        self.btn_remove_source = QPushButton(_("Remove Source"))
+        self.btn_recheck_sources = QPushButton(_("Recheck Warnings"))
         sources_btn_layout.addWidget(self.btn_add_source)
         sources_btn_layout.addWidget(self.btn_remove_source)
         sources_btn_layout.addWidget(self.btn_recheck_sources)
@@ -256,7 +280,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.combo_dest_type.currentTextChanged.connect(self._on_dest_type_changed)
 
         self.edit_dest_path = QLineEdit()
-        self.btn_browse_dest_path = QPushButton("Browse…")
+        self.btn_browse_dest_path = QPushButton(_("Browse…"))
         self.btn_browse_dest_path.clicked.connect(self._on_browse_dest_path)
         dest_path_box = QHBoxLayout()
         dest_path_box.addWidget(self.edit_dest_path)
@@ -269,7 +293,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         self.edit_dest_user = QLineEdit()
         self.edit_dest_key = QLineEdit()
-        self.btn_browse_key = QPushButton("Browse…")
+        self.btn_browse_key = QPushButton(_("Browse…"))
         self.btn_browse_key.clicked.connect(self._on_browse_key_path)
         key_box = QHBoxLayout()
         key_box.addWidget(self.edit_dest_key)
@@ -278,35 +302,35 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.spin_bandwidth = QDoubleSpinBox()
         self.spin_bandwidth.setRange(0.0, 10000.0)
         self.spin_bandwidth.setSingleStep(0.5)
-        self.spin_bandwidth.setSuffix(" MB/s (0 = unlimited)")
+        self.spin_bandwidth.setSuffix(_(" MB/s (0 = unlimited)"))
 
         self.lbl_bandwidth_hint = QLabel(
-            "Limits transfer speed using 'pv' (0 = unlimited)."
+            _("Limits transfer speed using 'pv' (0 = unlimited).")
         )
         self.lbl_bandwidth_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
         self.combo_compression = QComboBox()
-        self.combo_compression.addItems([label for label, _ in COMPRESSION_CHOICES])
-        self.lbl_compression = QLabel("Compression:")
+        self.combo_compression.addItems(choice_labels(COMPRESSION_CHOICES))
+        self.lbl_compression = QLabel(_("Compression:"))
 
-        dest_form.addRow("Type:", self.combo_dest_type)
-        dest_form.addRow("Destination Path:", dest_path_box)
-        dest_form.addRow("Remote Host:", self.edit_dest_host)
-        dest_form.addRow("SSH Port:", self.spin_dest_port)
-        dest_form.addRow("SSH User:", self.edit_dest_user)
-        dest_form.addRow("SSH Key Path:", key_box)
-        dest_form.addRow("Bandwidth Limit:", self.spin_bandwidth)
+        dest_form.addRow(_("Type:"), self.combo_dest_type)
+        dest_form.addRow(_("Destination Path:"), dest_path_box)
+        dest_form.addRow(_("Remote Host:"), self.edit_dest_host)
+        dest_form.addRow(_("SSH Port:"), self.spin_dest_port)
+        dest_form.addRow(_("SSH User:"), self.edit_dest_user)
+        dest_form.addRow(_("SSH Key Path:"), key_box)
+        dest_form.addRow(_("Bandwidth Limit:"), self.spin_bandwidth)
         dest_form.addRow("", self.lbl_bandwidth_hint)
         dest_form.addRow(self.lbl_compression, self.combo_compression)
 
-        self.btn_test_conn = QPushButton("Check Connection")
+        self.btn_test_conn = QPushButton(_("Check Connection"))
         self.btn_test_conn.clicked.connect(self._on_test_connection)
 
-        self.btn_remote_setup = QPushButton("Run Remote Setup Wizard…")
+        self.btn_remote_setup = QPushButton(_("Run Remote Setup Wizard…"))
         self.btn_remote_setup.setToolTip(
-            "Guided remote setup: install the receiver on the destination with "
+            _("Guided remote setup: install the receiver on the destination with "
             "an administrator SSH account, then update this configuration with "
-            "the values that worked (same flow as 'btrfs-remote-backup setup')."
+            "the values that worked (same flow as 'btrfs-remote-backup setup').")
         )
         self.btn_remote_setup.clicked.connect(self._on_remote_setup)
 
@@ -323,11 +347,11 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.tab_schedule = QWidget()
         sched_layout = QVBoxLayout(self.tab_schedule)
 
-        sched_group = QGroupBox("Schedule")
+        sched_group = QGroupBox(_("Schedule"))
         sched_form = QFormLayout(sched_group)
 
         self.combo_schedule = QComboBox()
-        self.combo_schedule.addItems([label for label, _ in SCHEDULE_CHOICES])
+        self.combo_schedule.addItems(choice_labels(SCHEDULE_CHOICES))
         self.combo_schedule.currentIndexChanged.connect(self._on_schedule_changed)
 
         self.edit_custom_schedule = QLineEdit()
@@ -335,52 +359,66 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.edit_custom_schedule.setEnabled(False)
 
         self.lbl_custom_hint = QLabel(
-            "systemd OnCalendar format (e.g. *-*-* 02,14:00:00 or Mon,Fri 03:00)"
+            _("systemd OnCalendar format (e.g. *-*-* 02,14:00:00 or Mon,Fri 03:00)")
         )
         self.lbl_custom_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
-        self.chk_on_ac = QCheckBox("Run backups on AC power only")
+        self.chk_on_ac = QCheckBox(_("Run backups on AC power only"))
 
         self.edit_require_network = QLineEdit("any")
-        self.btn_select_network = QPushButton("Select Network…")
+        self.btn_select_network = QPushButton(_("Select Network…"))
         self.btn_select_network.clicked.connect(self._on_select_network)
         network_box = QHBoxLayout()
         network_box.addWidget(self.edit_require_network)
         network_box.addWidget(self.btn_select_network)
 
         self.lbl_network_hint = QLabel(
-            "Network requirement: 'any' (connected), 'offline' (allowed offline), or SSID name."
+            _("Network requirement: 'any' (connected), 'offline' (allowed offline), or SSID name.")
         )
         self.lbl_network_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
-        self.chk_skip_metered = QCheckBox("Skip backups on metered connections")
+        self.chk_skip_metered = QCheckBox(_("Skip backups on metered connections"))
 
-        sched_form.addRow("Mode:", self.combo_schedule)
-        sched_form.addRow("Custom Expression:", self.edit_custom_schedule)
+        sched_form.addRow(_("Mode:"), self.combo_schedule)
+        sched_form.addRow(_("Custom Expression:"), self.edit_custom_schedule)
         sched_form.addRow("", self.lbl_custom_hint)
         sched_form.addRow("", self.chk_on_ac)
-        sched_form.addRow("Required Network:", network_box)
+        sched_form.addRow(_("Required Network:"), network_box)
         sched_form.addRow("", self.lbl_network_hint)
         sched_form.addRow("", self.chk_skip_metered)
 
-        beh_group = QGroupBox("Behaviour")
+        beh_group = QGroupBox(_("Behaviour"))
         beh_form = QFormLayout(beh_group)
 
         self.combo_allow_full_send = QComboBox()
-        self.combo_allow_full_send.addItems([label for label, _ in ALLOW_FULL_SEND_CHOICES])
+        self.combo_allow_full_send.addItems(choice_labels(ALLOW_FULL_SEND_CHOICES))
 
         self.lbl_full_send_hint = QLabel(
-            "Strategy when parent snapshot is missing: "
-            "'ask' prompts user, 'always' falls back to full send, 'never' aborts."
+            _("Strategy when parent snapshot is missing: "
+            "'ask' prompts user, 'always' falls back to full send, 'never' aborts.")
         )
         self.lbl_full_send_hint.setStyleSheet("font-size: 8pt; color: gray;")
 
         self.combo_notify = QComboBox()
-        self.combo_notify.addItems([label for label, _ in NOTIFY_CHOICES])
+        self.combo_notify.addItems(choice_labels(NOTIFY_CHOICES))
 
-        beh_form.addRow("Full Send Strategy:", self.combo_allow_full_send)
+        self.combo_language = QComboBox()
+        self.combo_language.addItems(language_labels())
+        self.lbl_language_hint = QLabel(
+            _(
+                "Used by the tray, all windows, the command line and notifications. "
+                "Log messages stay English. Windows that are open keep their "
+                "language until they are opened again."
+            )
+        )
+        self.lbl_language_hint.setWordWrap(True)
+        self.lbl_language_hint.setStyleSheet("font-size: 8pt; color: gray;")
+
+        beh_form.addRow(_("Full Send Strategy:"), self.combo_allow_full_send)
         beh_form.addRow("", self.lbl_full_send_hint)
-        beh_form.addRow("Notifications:", self.combo_notify)
+        beh_form.addRow(_("Notifications:"), self.combo_notify)
+        beh_form.addRow(_("Language:"), self.combo_language)
+        beh_form.addRow("", self.lbl_language_hint)
 
         sched_layout.addWidget(sched_group)
         sched_layout.addWidget(beh_group)
@@ -390,7 +428,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.tab_retention = QWidget()
         ret_layout = QVBoxLayout(self.tab_retention)
 
-        remote_group = QGroupBox("Remote Retention Policy (Number of snapshots to keep)")
+        remote_group = QGroupBox(_("Remote Retention Policy (Number of snapshots to keep)"))
         remote_form = QFormLayout(remote_group)
 
         self.spin_keep_all_hours = QSpinBox()
@@ -406,18 +444,18 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self.spin_keep_yearly = QSpinBox()
         self.spin_keep_yearly.setRange(0, 100)
 
-        remote_form.addRow("All Snapshots Hours:", self.spin_keep_all_hours)
-        remote_form.addRow("Hourly Snapshots:", self.spin_keep_hourly)
-        remote_form.addRow("Daily Snapshots:", self.spin_keep_daily)
-        remote_form.addRow("Weekly Snapshots:", self.spin_keep_weekly)
-        remote_form.addRow("Monthly Snapshots:", self.spin_keep_monthly)
-        remote_form.addRow("Yearly Snapshots:", self.spin_keep_yearly)
+        remote_form.addRow(_("All Snapshots Hours:"), self.spin_keep_all_hours)
+        remote_form.addRow(_("Hourly Snapshots:"), self.spin_keep_hourly)
+        remote_form.addRow(_("Daily Snapshots:"), self.spin_keep_daily)
+        remote_form.addRow(_("Weekly Snapshots:"), self.spin_keep_weekly)
+        remote_form.addRow(_("Monthly Snapshots:"), self.spin_keep_monthly)
+        remote_form.addRow(_("Yearly Snapshots:"), self.spin_keep_yearly)
 
-        local_group = QGroupBox("Local Retention Policy")
+        local_group = QGroupBox(_("Local Retention Policy"))
         local_form = QFormLayout(local_group)
         self.spin_keep_local_snapshots = QSpinBox()
         self.spin_keep_local_snapshots.setRange(1, 100)
-        local_form.addRow("Local Parent Snapshots:", self.spin_keep_local_snapshots)
+        local_form.addRow(_("Local Parent Snapshots:"), self.spin_keep_local_snapshots)
 
         ret_layout.addWidget(remote_group)
         ret_layout.addWidget(local_group)
@@ -429,29 +467,29 @@ class SettingsWindow:  # pragma: no cover - requires a display
         paths_form = QFormLayout()
 
         self.edit_snapshot_base = QLineEdit()
-        self.btn_browse_snapshot_base = QPushButton("Browse…")
+        self.btn_browse_snapshot_base = QPushButton(_("Browse…"))
         self.btn_browse_snapshot_base.clicked.connect(self._on_browse_snapshot_base)
         snapshot_box = QHBoxLayout()
         snapshot_box.addWidget(self.edit_snapshot_base)
         snapshot_box.addWidget(self.btn_browse_snapshot_base)
 
         self.edit_state_path = QLineEdit()
-        self.btn_browse_state_path = QPushButton("Browse…")
+        self.btn_browse_state_path = QPushButton(_("Browse…"))
         self.btn_browse_state_path.clicked.connect(self._on_browse_state_path)
         state_box = QHBoxLayout()
         state_box.addWidget(self.edit_state_path)
         state_box.addWidget(self.btn_browse_state_path)
 
         self.edit_lock_path = QLineEdit()
-        self.btn_browse_lock_path = QPushButton("Browse…")
+        self.btn_browse_lock_path = QPushButton(_("Browse…"))
         self.btn_browse_lock_path.clicked.connect(self._on_browse_lock_path)
         lock_box = QHBoxLayout()
         lock_box.addWidget(self.edit_lock_path)
         lock_box.addWidget(self.btn_browse_lock_path)
 
-        paths_form.addRow("Snapshot Base Path:", snapshot_box)
-        paths_form.addRow("State Database Path:", state_box)
-        paths_form.addRow("Lock File Path:", lock_box)
+        paths_form.addRow(_("Snapshot Base Path:"), snapshot_box)
+        paths_form.addRow(_("State Database Path:"), state_box)
+        paths_form.addRow(_("Lock File Path:"), lock_box)
 
         paths_layout.addLayout(paths_form)
         paths_layout.addStretch()
@@ -475,17 +513,17 @@ class SettingsWindow:  # pragma: no cover - requires a display
         )
 
         # Add tabs
-        self.tab_widget.addTab(self.tab_sources, "Sources")
-        self.tab_widget.addTab(self.tab_dest, "Destination")
-        self.tab_widget.addTab(self.tab_schedule, "Schedule & Behaviour")
-        self.tab_widget.addTab(self.tab_retention, "Retention")
-        self.tab_widget.addTab(self.tab_paths, "Paths & Advanced")
+        self.tab_widget.addTab(self.tab_sources, _("Sources"))
+        self.tab_widget.addTab(self.tab_dest, _("Destination"))
+        self.tab_widget.addTab(self.tab_schedule, _("Schedule & Behaviour"))
+        self.tab_widget.addTab(self.tab_retention, _("Retention"))
+        self.tab_widget.addTab(self.tab_paths, _("Paths & Advanced"))
 
         # Bottom Buttons
         bottom_layout = QHBoxLayout()
-        self.btn_save = QPushButton("Save Settings")
-        self.btn_reload = QPushButton("Reload")
-        self.btn_close = QPushButton("Close")
+        self.btn_save = QPushButton(_("Save Settings"))
+        self.btn_reload = QPushButton(_("Reload"))
+        self.btn_close = QPushButton(_("Close"))
 
         self.btn_save.clicked.connect(self._on_save)
         self.btn_reload.clicked.connect(self._on_reload)
@@ -589,21 +627,21 @@ class SettingsWindow:  # pragma: no cover - requires a display
             try:
                 warnings = check_subvolume_warnings(Path(text))
             except Exception as exc:  # noqa: BLE001 - a check must never crash the GUI
-                warnings = [f"Could not run checks: {exc}"]
+                warnings = [_("Could not run checks: {error}").format(error=exc)]
         else:
-            warnings = ["Subvolume path is empty."]
+            warnings = [_("Subvolume path is empty.")]
 
         item = QTableWidgetItem()
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
         if warnings:
             # The warning text goes straight into the cell so it is visible
             # without hovering; the tooltip repeats it for long lines.
-            text = "; ".join(warnings)
+            text = "; ".join(localized(warning) for warning in warnings)
             item.setText(f"⚠ {text}")
-            item.setToolTip("\n".join(f"• {warning}" for warning in warnings))
+            item.setToolTip("\n".join(f"• {localized(warning)}" for warning in warnings))
         else:
-            item.setText("OK")
-            item.setToolTip("No warnings for this subvolume.")
+            item.setText(_("OK"))
+            item.setToolTip(_("No warnings for this subvolume."))
         self.sources_table.setItem(row, 3, item)
 
         # A missing subvolume path is also marked red in the path column.
@@ -628,35 +666,41 @@ class SettingsWindow:  # pragma: no cover - requires a display
         from PyQt6.QtWidgets import QFileDialog
 
         if self.combo_dest_type.currentText() == "local":
-            dir_path = QFileDialog.getExistingDirectory(self.widget, "Select Destination Directory")
+            dir_path = QFileDialog.getExistingDirectory(
+                self.widget, _("Select Destination Directory")
+            )
             if dir_path:
                 self.edit_dest_path.setText(dir_path)
 
     def _on_browse_key_path(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
 
-        file_path, _ = QFileDialog.getOpenFileName(self.widget, "Select SSH Key File")
+        file_path, _filter = QFileDialog.getOpenFileName(self.widget, _("Select SSH Key File"))
         if file_path:
             self.edit_dest_key.setText(file_path)
 
     def _on_browse_snapshot_base(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
 
-        dir_path = QFileDialog.getExistingDirectory(self.widget, "Select Snapshot Base Directory")
+        dir_path = QFileDialog.getExistingDirectory(
+            self.widget, _("Select Snapshot Base Directory")
+        )
         if dir_path:
             self.edit_snapshot_base.setText(dir_path)
 
     def _on_browse_state_path(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
 
-        file_path, _ = QFileDialog.getSaveFileName(self.widget, "Select State Database File")
+        file_path, _filter = QFileDialog.getSaveFileName(
+            self.widget, _("Select State Database File")
+        )
         if file_path:
             self.edit_state_path.setText(file_path)
 
     def _on_browse_lock_path(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
 
-        file_path, _ = QFileDialog.getSaveFileName(self.widget, "Select Lock File")
+        file_path, _filter = QFileDialog.getSaveFileName(self.widget, _("Select Lock File"))
         if file_path:
             self.edit_lock_path.setText(file_path)
 
@@ -680,8 +724,8 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         item, ok = QInputDialog.getItem(
             self.widget,
-            "Select Required Network",
-            "Choose 'any', 'offline', or a specific Wi-Fi SSID:",
+            _("Select Required Network"),
+            _("Choose 'any', 'offline', or a specific Wi-Fi SSID:"),
             items,
             0,
             True,
@@ -697,7 +741,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         from PyQt6.QtWidgets import QCheckBox, QFileDialog, QMessageBox, QTableWidgetItem
 
         dir_path = QFileDialog.getExistingDirectory(
-            self.widget, "Select Btrfs Subvolume Directory for Source"
+            self.widget, _("Select Btrfs Subvolume Directory for Source")
         )
         if not dir_path:
             return
@@ -713,8 +757,10 @@ class SettingsWindow:  # pragma: no cover - requires a display
         if not _check_is_btrfs(p, Runner()):
             QMessageBox.warning(
                 self.widget,
-                "Invalid Subvolume",
-                f"The selected path '{dir_path}' is not on a Btrfs filesystem.",
+                _("Invalid Subvolume"),
+                _("The selected path '{path}' is not on a Btrfs filesystem.").format(
+                    path=dir_path
+                ),
             )
             return
 
@@ -727,8 +773,10 @@ class SettingsWindow:  # pragma: no cover - requires a display
         if not is_subvol_root and p != Path("/"):
             QMessageBox.warning(
                 self.widget,
-                "Invalid Subvolume Root",
-                f"The selected path '{dir_path}' is not the root of a Btrfs subvolume.",
+                _("Invalid Subvolume Root"),
+                _("The selected path '{path}' is not the root of a Btrfs subvolume.").format(
+                    path=dir_path
+                ),
             )
             return
 
@@ -756,19 +804,21 @@ class SettingsWindow:  # pragma: no cover - requires a display
         except FileNotFoundError:
             # Nothing to overwrite: start from defaults and allow saving.
             config = None
-            error = (
-                f"{self.config_path} does not exist yet. The values below are "
+            error = _(
+                "{path} does not exist yet. The values below are "
                 "defaults; saving creates the file."
-            )
+            ).format(path=self.config_path)
         except ConfigUnavailable as exc:
             log.error("could not load %s: %s", self.config_path, exc)
-            self._show_load_error(str(exc), blocking=True)
+            self._show_load_error(localized(exc), blocking=True)
             return
         except Exception as exc:  # noqa: BLE001 - invalid TOML or schema
             log.error("invalid configuration in %s: %s", self.config_path, exc)
             self._show_load_error(
-                f"{self.config_path} is not a valid configuration:\n{exc}\n\n"
-                "Saving will replace it with the values shown below.",
+                _(
+                    "{path} is not a valid configuration:\n{error}\n\n"
+                    "Saving will replace it with the values shown below."
+                ).format(path=self.config_path, error=localized(exc)),
                 blocking=False,
             )
             config = None
@@ -781,8 +831,8 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
     def _show_load_error(self, message: str, *, blocking: bool) -> None:
         if blocking:
-            message += (
-                "\n\nSaving is disabled so the real configuration is not "
+            message += "\n\n" + _(
+                "Saving is disabled so the real configuration is not "
                 "overwritten with default values. Start the backup service "
                 "and press Reload."
             )
@@ -848,6 +898,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
             combo_index(ALLOW_FULL_SEND_CHOICES, beh.allow_full_send)
         )
         self.combo_notify.setCurrentIndex(combo_index(NOTIFY_CHOICES, beh.notify))
+        self.combo_language.setCurrentIndex(LANGUAGE_CHOICES.index(config.language))
 
         # Populate Retention
         ret = config.retention
@@ -947,6 +998,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
 
         return {
             "version": 2,
+            "language": LANGUAGE_CHOICES[self.combo_language.currentIndex()],
             "sources": sources,
             "destination": dest,
             "schedule": sched,
@@ -969,8 +1021,8 @@ class SettingsWindow:  # pragma: no cover - requires a display
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
                 self.widget,
-                "Connection Check Failed",
-                f"Invalid configuration:\n{exc}",
+                _("Connection Check Failed"),
+                _("Invalid configuration:\n{error}").format(error=localized(exc)),
             )
             return
 
@@ -978,45 +1030,64 @@ class SettingsWindow:  # pragma: no cover - requires a display
         # the connection externally.
         command = make_destination(cfg.destination, Runner()).test_command_line()
         try:
-            warnings, _ = test_destination_connection(cfg.destination)
-            message = "Destination is reachable and remote setup is verified!"
+            warnings, _command = test_destination_connection(cfg.destination)
+            message = _("Destination is reachable and remote setup is verified!")
             if warnings:
-                message += "\n\nWarnings:\n" + "\n".join(
-                    f"• {warning}" for warning in warnings
+                message += "\n\n" + _("Warnings:") + "\n" + "\n".join(
+                    f"• {localized(warning)}" for warning in warnings
                 )
-            message += f"\n\nEquivalent shell command:\n{command}"
+            message += "\n\n" + _("Equivalent shell command:") + f"\n{command}"
             QMessageBox.information(
-                self.widget, "Connection Successful", message
+                self.widget, _("Connection Successful"), message
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
                 self.widget,
-                "Connection Check Failed",
-                f"{exc}\n\nEquivalent shell command:\n{command}",
+                _("Connection Check Failed"),
+                f"{localized(exc)}\n\n" + _("Equivalent shell command:") + f"\n{command}",
             )
 
     def _on_save(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
+        previous_language = self._loaded_config.language if self._loaded_config else None
         try:
             self._save_settings()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
-                self.widget, "Invalid Configuration", f"Cannot save configuration:\n{exc}"
+                self.widget,
+                _("Invalid Configuration"),
+                _("Cannot save configuration:\n{error}").format(error=localized(exc)),
             )
             return
-        QMessageBox.information(
-            self.widget,
-            "Settings Saved",
-            f"Configuration successfully saved to {self.config_path}.",
-        )
+        language = self._loaded_config.language if self._loaded_config else "auto"
+        if language != previous_language:
+            self._apply_language(language)
+        message = _("Configuration successfully saved to {path}.").format(path=self.config_path)
+        if language != previous_language:
+            message += "\n\n" + _(
+                "The new language is used from now on; open windows show it "
+                "after they are opened again."
+            )
+        QMessageBox.information(self.widget, _("Settings Saved"), message)
+
+    def _apply_language(self, language: str) -> None:
+        """Switch this process (and, through the callback, the tray) to ``language``."""
+        from ..i18n import setup_i18n
+
+        setup_i18n(language)
+        if self.on_language_changed is not None:
+            try:
+                self.on_language_changed(language)
+            except Exception:  # noqa: BLE001 - the setting is saved either way
+                log.exception("could not switch the tray to the new language")
 
     def _save_settings(self) -> None:
         from ..core.setup import changed_settings, render_config_toml
         from .auth_helper import write_file_privileged
 
         if not self.btn_save.isEnabled():
-            raise RuntimeError("the current configuration could not be loaded")
+            raise RuntimeError(_("the current configuration could not be loaded"))
         config_dict = self.build_config_dict()
         toml_str = render_config_toml(config_dict)
         # Compare what will be on disk, not the form's own dict shape.
@@ -1087,25 +1158,32 @@ class SettingsWindow:  # pragma: no cover - requires a display
             return False
 
         self._apply_remote_setup_values(wizard.result)
-        detail = "\n".join(f"• {line}" for line in wizard.messages)
+        detail = "\n".join(f"• {localized(line)}" for line in wizard.messages)
         if wizard.warnings:
-            detail += "\n" + "\n".join(f"• Warning: {line}" for line in wizard.warnings)
+            detail += "\n" + "\n".join(
+                "• " + _("Warning: {message}").format(message=localized(line))
+                for line in wizard.warnings
+            )
         try:
             self._save_settings()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
                 self.widget,
-                "Remote Setup Finished",
-                "The remote setup succeeded and the values below were filled "
-                f"in, but saving the configuration failed:\n{exc}\n\n{detail}",
+                _("Remote Setup Finished"),
+                _(
+                    "The remote setup succeeded and the values below were filled "
+                    "in, but saving the configuration failed:\n{error}\n\n{detail}"
+                ).format(error=localized(exc), detail=detail),
             )
             return False
         QMessageBox.information(
             self.widget,
-            "Remote Setup Complete",
-            "The remote setup succeeded and the configuration was updated "
-            f"with the values that worked:\n\n{detail}\n\n"
-            "The backup service will now be restarted to use it.",
+            _("Remote Setup Complete"),
+            _(
+                "The remote setup succeeded and the configuration was updated "
+                "with the values that worked:\n\n{detail}\n\n"
+                "The backup service will now be restarted to use it."
+            ).format(detail=detail),
         )
         return True
 

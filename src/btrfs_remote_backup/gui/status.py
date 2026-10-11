@@ -11,7 +11,7 @@ from typing import Any
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QTextEdit
 
-from ..i18n import _
+from ..i18n import N_, _, localized
 from .client import DBusBackupClient
 from .history import format_run, status_icon
 from .presenter import build_view, status_buttons
@@ -34,8 +34,8 @@ def run_check_command(timeout: float = 45.0) -> str:
         from .auth_helper import run_command_privileged
 
         returncode, output = run_command_privileged("check")
-        body = output.strip() or "(no output)"
-        return f"{header}\n{body}\n(exit code {returncode})"
+        body = output.strip() or _("(no output)")
+        return f"{header}\n{body}\n" + _("(exit code {code})").format(code=returncode)
     except Exception as exc:  # noqa: BLE001 - fall back to an unprivileged run
         log.debug("privileged check unavailable (%s); trying without elevation", exc)
 
@@ -53,12 +53,14 @@ def run_check_command(timeout: float = 45.0) -> str:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return f"{header}\n(timed out after {timeout:.0f} seconds)"
+        return f"{header}\n" + _("(timed out after {seconds} seconds)").format(
+            seconds=f"{timeout:.0f}"
+        )
     except OSError as exc:
-        return f"{header}\n(could not run: {exc})"
+        return f"{header}\n" + _("(could not run: {error})").format(error=exc)
     parts = [part.strip() for part in (result.stdout, result.stderr) if part and part.strip()]
-    body = "\n".join(parts) or "(no output)"
-    return f"{header}\n{body}\n(exit code {result.returncode})"
+    body = "\n".join(parts) or _("(no output)")
+    return f"{header}\n{body}\n" + _("(exit code {code})").format(code=result.returncode)
 
 
 def _html_escape(text: str) -> str:
@@ -245,14 +247,14 @@ class StatusWindow:  # pragma: no cover - requires a display
         self._last_reconnect = 0.0
 
         self.widget = QWidget()
-        self.widget.setWindowTitle("Btrfs Remote Backup — Status & Overview")
+        self.widget.setWindowTitle(_("Btrfs Remote Backup — Status & Overview"))
         self.widget.resize(760, 700)
 
         # Status Summary Box
-        self.status_box = QGroupBox("Current Status")
+        self.status_box = QGroupBox(_("Current Status"))
         status_layout = QVBoxLayout(self.status_box)
 
-        self.lbl_title = QLabel("Initializing...")
+        self.lbl_title = QLabel(_("Initializing..."))
         self.lbl_title.setStyleSheet("font-size: 14pt; font-weight: bold;")
         self.lbl_detail = QLabel()
         self.lbl_detail.setWordWrap(True)
@@ -285,7 +287,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_daemon_warning.setVisible(False)
 
         # Transfer progress row
-        self.progress_box = QGroupBox("Transfer Progress")
+        self.progress_box = QGroupBox(_("Transfer Progress"))
         progress_layout = QVBoxLayout(self.progress_box)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 0)  # indeterminate (btrfs has no total)
@@ -304,20 +306,22 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_elapsed = QLabel("—")
         for lbl in (self.lbl_sent, self.lbl_speed, self.lbl_elapsed):
             lbl.setStyleSheet("font-weight: bold;")
-        stats_layout.addWidget(QLabel("Sent:"))
+        stats_layout.addWidget(QLabel(_("Sent:")))
         stats_layout.addWidget(self.lbl_sent)
         stats_layout.addSpacing(20)
-        stats_layout.addWidget(QLabel("Speed:"))
+        stats_layout.addWidget(QLabel(_("Speed:")))
         stats_layout.addWidget(self.lbl_speed)
         stats_layout.addSpacing(20)
-        stats_layout.addWidget(QLabel("Elapsed:"))
+        stats_layout.addWidget(QLabel(_("Elapsed:")))
         stats_layout.addWidget(self.lbl_elapsed)
         stats_layout.addStretch()
 
         # Speed chart
         self.speed_chart = SpeedChart()
         chart_box = QVBoxLayout()
-        chart_box.addWidget(QLabel(f"Speed (last {CHART_SECONDS} seconds):"))
+        chart_box.addWidget(
+            QLabel(_("Speed (last {seconds} seconds):").format(seconds=CHART_SECONDS))
+        )
         chart_box.addWidget(self.speed_chart.qwidget())
 
         progress_layout.addWidget(self.progress_bar)
@@ -342,11 +346,11 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.btn_resume_transfer = QPushButton(_("Resume Backup"))
         self.btn_pause = QPushButton(_("Pause Automatic Backups"))
         self.btn_resume = QPushButton(_("Resume Automatic Backups"))
-        self.btn_refresh = QPushButton("Refresh")
-        self.btn_start_service = QPushButton("Start Backup Service")
+        self.btn_refresh = QPushButton(_("Refresh"))
+        self.btn_start_service = QPushButton(_("Start Backup Service"))
         self.btn_start_service.setToolTip(
-            "Restarts the backup service, which also recovers a service that "
-            "is running but unreachable."
+            _("Restarts the backup service, which also recovers a service that "
+            "is running but unreachable.")
         )
 
         for button in (
@@ -365,11 +369,11 @@ class StatusWindow:  # pragma: no cover - requires a display
         status_layout.addLayout(btn_layout)
 
         # Recent Backup Runs Box
-        history_box = QGroupBox("Recent Backup Runs")
+        history_box = QGroupBox(_("Recent Backup Runs"))
         history_layout = QVBoxLayout(history_box)
 
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["When", "Source", "Status", "Detail"])
+        self.table.setHorizontalHeaderLabels([_("When"), _("Source"), _("Status"), _("Detail")])
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
@@ -380,7 +384,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         history_layout.addWidget(self.table)
 
         # Navigation / Window Links
-        nav_box = QGroupBox("Actions && Tools")
+        nav_box = QGroupBox(_("Actions && Tools"))
         nav_layout = QHBoxLayout(nav_box)
 
         self.btn_nav_restore = QPushButton(_("Restore Files…"))
@@ -512,7 +516,7 @@ class StatusWindow:  # pragma: no cover - requires a display
             status = await self.client.get_status(timeout=POLL_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001
             log.error("could not load status in status window: %s", exc)
-            err = str(exc) or "the backup service is not responding"
+            err = localized(exc) or _("the backup service is not responding")
             status = {"state": "error", "last_error": err}
             # A failed or timed-out call disconnects the client.
             connection_error = await self._daemon_unreachable_full_message(err)
@@ -534,7 +538,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         if connection_error:
             has_error = True
             self._set_warning_html(
-                "<b>Backup service unreachable</b><br><br>"
+                "<b>" + _html_escape(_("Backup service unreachable")) + "</b><br><br>"
                 + _html_escape(connection_error).replace("\n", "<br>")
             )
             self._maybe_auto_setup_wizard(connection_error)
@@ -546,12 +550,14 @@ class StatusWindow:  # pragma: no cover - requires a display
             if state == "error" and last_error:
                 has_error = True
                 first = last_error.splitlines()[0]
-                self._set_warning_html(f"<b>Backup error</b><br>{_html_escape(first)}")
+                self._set_warning_html(
+                    f"<b>{_html_escape(_('Backup error'))}</b><br>{_html_escape(first)}"
+                )
                 self._maybe_auto_setup_wizard(last_error)
             elif dest_check == "failed" and dest_err:
                 has_error = True
                 self._set_warning_html(
-                    "<b>Destination check failed</b><br>"
+                    "<b>" + _html_escape(_("Destination check failed")) + "</b><br>"
                     + _html_escape(dest_err.splitlines()[0])
                 )
                 self._maybe_auto_setup_wizard(dest_err)
@@ -589,9 +595,9 @@ class StatusWindow:  # pragma: no cover - requires a display
 
         self.progress_box.setVisible(True)
         self.progress_bar.setRange(0, 0 if not paused else 1)
-        title = f"Backing up {source}" if source else "Backing up"
+        title = _("Backing up {source}").format(source=source) if source else _("Backing up")
         if paused:
-            title = f"{title} — paused"
+            title = f"{title} — " + _("paused")
         elif message:
             title = f"{title} — {message}"
         self.lbl_progress.setText(title)
@@ -599,9 +605,11 @@ class StatusWindow:  # pragma: no cover - requires a display
         stalled = self._sampler.stalled_for(now)
         if stage == "transfer" and not paused and stalled >= STALL_SECONDS:
             self.lbl_stall.setText(
-                f"No data has been transferred for {_format_duration(stalled)}. "
-                "The connection or the destination may be stuck; you can "
-                "cancel the backup and try again."
+                _(
+                    "No data has been transferred for {duration}. "
+                    "The connection or the destination may be stuck; you can "
+                    "cancel the backup and try again."
+                ).format(duration=_format_duration(stalled))
             )
             self.lbl_stall.setVisible(True)
         else:
@@ -611,8 +619,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_speed.setText(_format_speed(speed))
         self.lbl_elapsed.setText(_format_duration(elapsed))
         self.speed_chart.set_points(self._sampler.points(now))
-    RECOVERY_HINT = (
-        "Try these commands in a terminal:\n"
+    RECOVERY_COMMANDS = (
         "  sudo systemctl restart btrfs-remote-backup-daemon\n"
         "  sudo systemctl enable btrfs-remote-backup-daemon\n"
         "  systemctl status btrfs-remote-backup-daemon\n"
@@ -624,13 +631,21 @@ class StatusWindow:  # pragma: no cover - requires a display
         `btrfs-remote-backup check` -- a current report of the configuration,
         the destination reachability and daemon health -- rather than a stale
         block of journal lines."""
+        dbus_error = ""
+        if err and "not connected" not in err.lower():
+            dbus_error = "\n\n" + _("D-Bus error: {error}").format(error=err)
         return (
-            "The btrfs-remote-backup daemon is not running or not reachable.\n"
-            "Backups (scheduled or manual) will not run until it is started.\n\n"
-            + self.RECOVERY_HINT
+            _(
+                "The btrfs-remote-backup daemon is not running or not reachable.\n"
+                "Backups (scheduled or manual) will not run until it is started."
+            )
+            + "\n\n"
+            + _("Try these commands in a terminal:")
+            + "\n"
+            + self.RECOVERY_COMMANDS
             + "\n\nbtrfs-remote-backup check:\n"
             + check_output
-            + (f"\n\nD-Bus error: {err}" if err and "not connected" not in err.lower() else "")
+            + dbus_error
         )
 
     async def _daemon_unreachable_full_message(self, err: str) -> str:
@@ -682,11 +697,13 @@ class StatusWindow:  # pragma: no cover - requires a display
             if problem:
                 answer = QMessageBox.question(
                     self.widget,
-                    "Replace the configuration?",
-                    "The current configuration could not be read:\n"
-                    f"{problem}\n\nWrite a new configuration from the remote setup "
-                    "values and the detected subvolumes? Settings that are not part "
-                    "of the remote setup (sources, schedule, paths) are reset.",
+                    _("Replace the configuration?"),
+                    _(
+                        "The current configuration could not be read:\n"
+                        "{problem}\n\nWrite a new configuration from the remote setup "
+                        "values and the detected subvolumes? Settings that are not part "
+                        "of the remote setup (sources, schedule, paths) are reset."
+                    ).format(problem=problem),
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     return False
@@ -734,32 +751,32 @@ class StatusWindow:  # pragma: no cover - requires a display
 
     def _on_cancel(self) -> None:
         asyncio.get_event_loop().create_task(
-            self._control(self.client.cancel_backup, "Could not cancel the backup")
+            self._control(self.client.cancel_backup, N_("Could not cancel the backup"))
         )
 
     def _on_pause_transfer(self) -> None:
         asyncio.get_event_loop().create_task(
-            self._control(self.client.pause_transfer, "Could not pause the backup")
+            self._control(self.client.pause_transfer, N_("Could not pause the backup"))
         )
 
     def _on_resume_transfer(self) -> None:
         asyncio.get_event_loop().create_task(
-            self._control(self.client.resume_transfer, "Could not resume the backup")
+            self._control(self.client.resume_transfer, N_("Could not resume the backup"))
         )
 
     def _on_pause(self) -> None:
         asyncio.get_event_loop().create_task(
             self._control(
-                lambda: self.client.pause(60), "Could not pause automatic backups"
+                lambda: self.client.pause(60), N_("Could not pause automatic backups")
             )
         )
 
     def _on_resume(self) -> None:
         asyncio.get_event_loop().create_task(
-            self._control(self.client.resume, "Could not resume automatic backups")
+            self._control(self.client.resume, N_("Could not resume automatic backups"))
         )
 
-    async def _control(self, call, failure_title: str) -> None:
+    async def _control(self, call, failure_msgid: str) -> None:
         """Send one control request to the daemon and show the outcome.
 
         Talks to the daemon directly instead of through the tray, so the
@@ -770,6 +787,8 @@ class StatusWindow:  # pragma: no cover - requires a display
 
         from .remote_setup import run_modal
 
+        # ``failure_msgid`` is English for the journal and translated for the dialog.
+        failure_title = _(failure_msgid)
         # Dialogs go through run_modal: a nested Qt loop inside this task
         # would re-enter the 1 Hz polling tasks.
         try:
@@ -777,8 +796,8 @@ class StatusWindow:  # pragma: no cover - requires a display
                 await self.client.connect()
             accepted = await call()
         except Exception as exc:  # noqa: BLE001
-            log.error("%s: %s", failure_title, exc)
-            message = str(exc)
+            log.error("%s: %s", failure_msgid, exc)
+            message = localized(exc)
             await run_modal(lambda: QMessageBox.warning(self.widget, failure_title, message))
             accepted = True  # already reported
         if not accepted:
@@ -786,8 +805,8 @@ class StatusWindow:  # pragma: no cover - requires a display
                 lambda: QMessageBox.information(
                     self.widget,
                     failure_title,
-                    "The backup service declined the request; "
-                    "the backup may already have finished.",
+                    _("The backup service declined the request; "
+                    "the backup may already have finished."),
                 )
             )
         await self.reload()

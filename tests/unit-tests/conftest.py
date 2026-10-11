@@ -106,3 +106,33 @@ def isolated_systemd(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(scheduler, "active_networks", lambda: None)
     monkeypatch.setattr(scheduler, "network_is_metered", lambda: False)
     return SimpleNamespace(override_file=override_dir / "override.conf", systemctl=calls)
+
+
+@pytest.fixture(autouse=True)
+def english_locale(monkeypatch, tmp_path_factory):
+    """Run every test in English, whatever the developer's locale is.
+
+    Entry points resolve ``language = "auto"`` from the locale and would find
+    the German catalogue in ``po/``.  Tests that check translations select
+    German themselves; the catalogue is dropped afterwards so it cannot leak.
+    """
+    import gettext
+    import importlib
+
+    from btrfs_remote_backup import i18n
+
+    # ``btrfs_remote_backup.cli.main`` is shadowed by the package's main().
+    cli = importlib.import_module("btrfs_remote_backup.cli.main")
+
+    for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    # The CLI reads the language from /etc/btrfs-remote-backup/config.toml or
+    # asks the daemon on the system bus; neither may leak into a test.
+    etc = tmp_path_factory.mktemp("etc")
+    monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", etc / "config.toml")
+    monkeypatch.setattr(cli, "_daemon_language", lambda timeout=2.0: None)
+    i18n.setup_i18n("en")
+    yield
+    i18n.setup_i18n("en")
+    gettext._translations.clear()

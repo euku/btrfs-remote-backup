@@ -20,7 +20,8 @@ live ISO (see [`docs/bare-metal-restore.md`](docs/bare-metal-restore.md)).
 
 Includes a first-run setup wizard (`btrfs-remote-backup setup`), KDE Dolphin
 context menu integration ("Restore previous versions…"), Plasma applet variant,
-and i18n support. See [`DESIGN.md`](DESIGN.md) for architecture details.
+and an English and German interface (see [Language](#language)). See
+[`DESIGN.md`](DESIGN.md) for architecture details.
 
 ## Installation
 
@@ -88,6 +89,39 @@ remote_path = "/mnt/backup-disk/btrfs-remote-backup"
 local_path  = "/mnt/usb-backup/btrfs-remote-backup"   # optional, used for type = "local"
 ```
 
+### Language
+
+The CLI, the tray applet, all windows and notifications speak English or
+German. The choice is stored in `config.toml`:
+
+```toml
+language = "auto"   # auto | en | de
+```
+
+`auto` (the default) picks German when the locale asks for German (`LANGUAGE`,
+`LC_ALL`, `LC_MESSAGES` or `LANG`, in gettext's order) and English otherwise.
+Change it in **Settings → Schedule & Behaviour → Language**, or on the command
+line:
+
+```bash
+btrfs-remote-backup language            # show the current language
+sudo btrfs-remote-backup language de    # store a language: auto, en or de
+sudo btrfs-remote-backup setup --language de ...
+```
+
+Saved in the Settings window, the new language applies to the tray at once
+and to every window opened afterwards (windows that are already open keep
+theirs until they are reopened); a change made with the CLI reaches a running
+tray when it is started next. `language <x>` rewrites `config.toml` the same
+way the Settings window does, so comments in the file are not kept. The configuration file is root-only, so an
+unprivileged CLI asks the running daemon for the setting and falls back to the
+locale when the daemon is not reachable. Log messages, the audit trail and the
+run history always stay English, so journal entries read the same for everyone.
+The `.desktop` files, the Dolphin service menu, the Plasma applet, polkit
+prompts and KDE notification settings come with German texts that follow the
+desktop language rather than `config.toml`; the remote receiver on the backup
+host stays English.
+
 ## Usage
 
 ```bash
@@ -101,6 +135,7 @@ sudo btrfs-remote-backup backup --full    # allow/force a full send
 btrfs-remote-backup list                  # snapshots on both sides
 btrfs-remote-backup status                # recent run history
 sudo btrfs-remote-backup prune            # apply retention without backing up
+sudo btrfs-remote-backup language de      # interface language: auto, en or de
 ```
 
 Exit codes: `0` success, `1` a backup failed, `2` another run holds the lock,
@@ -370,6 +405,16 @@ dependency, because the package name differs across distros. Install
 pytest                      # ~450 unit tests; no root, btrfs, D-Bus or display
 pytest tests/unit-tests -k retention
 ruff check .
+```
+
+Translations live in `po/`. Mark user-facing text with `_()` (or `N_()` for
+module-level constants, translated where shown); errors that are also logged
+are raised with `i18n.Translatable` so the journal stays English. Then:
+
+```bash
+python3 po/extract_pot.py          # refresh po/btrfs-remote-backup.pot
+python3 po/extract_pot.py --check  # list messages po/de.po does not translate
+python3 po/compile_mo.py           # rebuild the committed .mo
 ```
 
 Unit tests fake all subprocess execution, so the full backup flow — including

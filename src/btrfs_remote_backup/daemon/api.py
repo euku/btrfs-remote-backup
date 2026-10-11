@@ -233,7 +233,9 @@ class BackupApi:
     # ---- configuration ---------------------------------------------------
 
     def get_config(self) -> dict[str, str]:
-        config = self.manager.config
+        # From the file, not the startup copy: ``language`` and other settings
+        # may have been changed (e.g. by the CLI) since the daemon started.
+        config = self._current_config()
         dest = config.destination
         retention = config.retention
         return {
@@ -255,6 +257,7 @@ class BackupApi:
             "keep_monthly": str(retention.keep_monthly),
             "keep_yearly": str(retention.keep_yearly),
             "keep_local_snapshots": str(config.local_retention.keep_snapshots),
+            "language": config.language,
         }
 
     def _current_config(self) -> Config:

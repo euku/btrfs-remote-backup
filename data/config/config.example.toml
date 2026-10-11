@@ -1,6 +1,10 @@
 # btrfs-remote-backup configuration
 # Install to /etc/btrfs-remote-backup/config.toml or create it with `setup`.
 version = 2
+# Interface language of the CLI, tray, windows and notifications:
+# auto (German for a German locale, English otherwise) | en | de.
+# Log messages are always English.
+language = "auto"
 
 [paths]
 snapshot_base = "/mnt/btrfs_snapshots"

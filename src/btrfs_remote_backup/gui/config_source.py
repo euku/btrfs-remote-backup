@@ -17,6 +17,7 @@ from typing import Any
 
 from ..config import DEFAULT_CONFIG_PATH, Config, parse_config
 from ..errors import ConfigError
+from ..i18n import Translatable, localized
 
 log = logging.getLogger(__name__)
 
@@ -50,13 +51,20 @@ async def read_config_text(client: Any | None, path: Path | None = None) -> str:
         except Exception as exc:  # noqa: BLE001 - reported below
             log.warning("could not read %s through the backup service: %s", path, exc)
             raise ConfigUnavailable(
-                f"Cannot read {path}: {direct_error}.\n"
-                f"The backup service could not provide it either: {exc}"
+                Translatable(
+                    "Cannot read {path}: {error}.\n"
+                    "The backup service could not provide it either: {service_error}",
+                    path=path,
+                    error=direct_error,
+                    service_error=exc,
+                )
             ) from exc
         if text:
             return text
         raise FileNotFoundError(str(path))
-    raise ConfigUnavailable(f"Cannot read {path}: {direct_error}")
+    raise ConfigUnavailable(
+        Translatable("Cannot read {path}: {error}", path=path, error=direct_error)
+    )
 
 
 def parse_config_text(text: str, path: Path | None = None) -> Config:
@@ -64,7 +72,11 @@ def parse_config_text(text: str, path: Path | None = None) -> Config:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path or DEFAULT_CONFIG_PATH}: invalid TOML: {exc}") from exc
+        raise ConfigError(
+            Translatable(
+                "{path}: invalid TOML: {error}", path=path or DEFAULT_CONFIG_PATH, error=exc
+            )
+        ) from exc
     return parse_config(data)
 
 
@@ -87,4 +99,4 @@ async def load_config_for_update(
     except FileNotFoundError:
         return None, ""
     except Exception as exc:  # noqa: BLE001 - unreadable or invalid
-        return None, str(exc)
+        return None, localized(exc)

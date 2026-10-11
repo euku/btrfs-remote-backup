@@ -31,6 +31,7 @@ from ..core.setup import (
 from ..core.setup_memory import load_last_setup, save_last_setup
 from ..core.setup_validation import validate_access, validate_destination
 from ..errors import BtrfsRemoteBackupError
+from ..i18n import N_, Translatable, _, localized
 from ..journal import audited
 
 log = logging.getLogger(__name__)
@@ -56,12 +57,21 @@ def shows_remote_setup_needed(output: str) -> bool:
         "SSH known-hosts parent does not exist",
         "configuration file not found",
     )
-    if any(marker in text for marker in markers):
+    # The configuration error may be shown in the interface language.
+    translated = _(
+        "configuration file not found: {path}\n"
+        "Copy the example from data/config/config.example.toml to get started."
+    ).split("{")[0]
+    if any(marker in text for marker in (*markers, translated)):
         return True
+    # ``check`` output may be in English or in the interface language.
+    failed_lines = {"destination {destination}: FAILED", _("destination {destination}: FAILED")}
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith("destination ") and stripped.endswith(": FAILED"):
-            return True
+        for template in failed_lines:
+            prefix, _sep, suffix = template.partition("{destination}")
+            if stripped.startswith(prefix) and stripped.endswith(suffix):
+                return True
     return "Permission denied" in text and "config.toml" in text
 
 
@@ -69,7 +79,7 @@ def shows_remote_setup_needed(output: str) -> bool:
 #: so a crashed GUI cannot leave them paused forever.
 SETUP_PAUSE_MINUTES = 120
 
-BACKUP_RUNNING_MESSAGE = (
+BACKUP_RUNNING_MESSAGE = N_(
     "A backup is running right now. The remote setup changes the destination "
     "the backup is writing to, so the run must complete first.\n\n"
     "Open the remote setup again when the backup has finished."
@@ -149,7 +159,7 @@ async def run_guarded_remote_setup(
         from PyQt6.QtWidgets import QMessageBox
 
         await run_modal(
-            lambda: QMessageBox.warning(parent, "Backup Running", BACKUP_RUNNING_MESSAGE)
+            lambda: QMessageBox.warning(parent, _("Backup Running"), _(BACKUP_RUNNING_MESSAGE))
         )
         return False
     try:
@@ -201,6 +211,7 @@ def save_setup_result(
         ] or [{"subvolume": "/", "name": "root", "enabled": True}]
         data = {
             "version": 2,
+            "language": "auto",
             "schedule": {
                 "mode": "hourly",
                 "on_ac_only": True,
@@ -233,7 +244,7 @@ def _is_error_line(line: str) -> bool:
     text = line.strip()
     lowered = text.lower()
     return (
-        text.startswith("ROOT CAUSE:")
+        text.startswith(("ROOT CAUSE:", _("ROOT CAUSE: {cause}").split("{")[0]))
         or "permission denied" in lowered
         or lowered.startswith(("error", "ssh:", "destination check"))
         or "failed" in lowered
@@ -265,7 +276,9 @@ def generate_runtime_key(key_path: Path) -> Path:
         _secure_key_permissions(key_path, elevate=True)
         return key_path
     if not pub_path.is_file():
-        raise BtrfsRemoteBackupError(f"public key missing at {pub_path}") from error
+        raise BtrfsRemoteBackupError(
+            Translatable("public key missing at {path}", path=pub_path)
+        ) from error
     # The pair exists -- the failure was about permissions (root-owned files
     # from an earlier elevated run).  Secure them through the helper instead.
     _secure_key_permissions(key_path, elevate=True)
@@ -282,8 +295,11 @@ def _generate_key_elevated(key_path: Path) -> None:
     ssh_keygen = shutil.which("ssh-keygen")
     if not pkexec or not ssh_keygen:
         raise BtrfsRemoteBackupError(
-            f"cannot create {key_path}: administrator privileges are required "
-            "(install polkit/pkexec or run the setup wizard as root)"
+            Translatable(
+                "cannot create {path}: administrator privileges are required "
+                "(install polkit/pkexec or run the setup wizard as root)",
+                path=key_path,
+            )
         )
     commands: list[list[str]] = []
     install = shutil.which("install")
@@ -308,12 +324,16 @@ def _generate_key_elevated(key_path: Path) -> None:
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip()
             raise BtrfsRemoteBackupError(
-                f"remote setup command failed (exit {res.returncode}): "
-                f"{shlex.join(cmd)}\n{detail}"
+                Translatable(
+                    "remote setup command failed (exit {code}): {command}\n{detail}",
+                    code=res.returncode,
+                    command=shlex.join(cmd),
+                    detail=detail,
+                )
             )
     pub_path = Path(f"{key_path}.pub")
     if not pub_path.is_file():
-        raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
+        raise BtrfsRemoteBackupError(Translatable("public key missing at {path}", path=pub_path))
 
 
 def _secure_key_permissions(key_path: Path, *, elevate: bool) -> None:
@@ -326,7 +346,7 @@ def _secure_key_permissions(key_path: Path, *, elevate: bool) -> None:
         except OSError as exc:
             if not elevate:
                 raise BtrfsRemoteBackupError(
-                    f"could not secure SSH key permissions: {exc}"
+                    Translatable("could not secure SSH key permissions: {error}", error=exc)
                 ) from exc
             try:
                 from .auth_helper import chmod_file_privileged
@@ -334,7 +354,7 @@ def _secure_key_permissions(key_path: Path, *, elevate: bool) -> None:
                 chmod_file_privileged(str(path), mode)
             except Exception as priv_exc:  # noqa: BLE001 - surfaced below
                 raise BtrfsRemoteBackupError(
-                    f"could not secure SSH key permissions: {exc}"
+                    Translatable("could not secure SSH key permissions: {error}", error=exc)
                 ) from priv_exc
 
 
@@ -428,7 +448,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         self._bridge.done.connect(self._on_run_done)
 
         self.wizard = _Wizard(parent)
-        self.wizard.setWindowTitle("Remote Setup Wizard")
+        self.wizard.setWindowTitle(_("Remote Setup Wizard"))
         self.wizard.resize(640, 480)
         from .window_state import remember_window
 
@@ -443,10 +463,10 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
 
         # Page 1: where the backups go.
         page_dest = _ValidatedPage(validate_destination)
-        page_dest.setTitle("Backup Destination")
+        page_dest.setTitle(_("Backup Destination"))
         page_dest.setSubTitle(
-            "Where snapshots are stored on the remote host. The dedicated backup "
-            "account is created on the destination during this wizard."
+            _("Where snapshots are stored on the remote host. The dedicated backup "
+            "account is created on the destination during this wizard.")
         )
         dest_layout = QVBoxLayout(page_dest)
         dest_form = QFormLayout()
@@ -458,10 +478,10 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         self.edit_user = QLineEdit(user)
         self.edit_path = QLineEdit(path)
         self.edit_path.setPlaceholderText(DEFAULT_DEST_PATH)
-        dest_form.addRow("Remote Host:", self.edit_host)
-        dest_form.addRow("SSH Port:", self.spin_port)
-        dest_form.addRow("Backup User:", self.edit_user)
-        dest_form.addRow("Destination Path:", self.edit_path)
+        dest_form.addRow(_("Remote Host:"), self.edit_host)
+        dest_form.addRow(_("SSH Port:"), self.spin_port)
+        dest_form.addRow(_("Backup User:"), self.edit_user)
+        dest_form.addRow(_("Destination Path:"), self.edit_path)
         dest_layout.addLayout(dest_form)
         dest_layout.addWidget(page_dest.error_label)
         dest_layout.addStretch()
@@ -469,11 +489,11 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         # Page 2: how the receiver gets installed.  The host was asked on
         # page 1, so only the administrator account name is needed here.
         page_access = _ValidatedPage(validate_access)
-        page_access.setTitle("Administrator Access")
+        page_access.setTitle(_("Administrator Access"))
         page_access.setSubTitle(
-            "One administrator SSH session installs the canonical receiver, "
+            _("One administrator SSH session installs the canonical receiver, "
             "creates the backup account and validates sudoers. Normal backups "
-            "never use this account."
+            "never use this account.")
         )
         access_layout = QVBoxLayout(page_access)
         access_form = QFormLayout()
@@ -482,7 +502,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         admin_key_guess = str(guess_private_key())
         self.edit_admin_key = QLineEdit(str(current.get("admin_key") or admin_key_guess))
         self.edit_admin_key.setPlaceholderText(admin_key_guess)
-        self.btn_browse_admin_key = QPushButton("Browse…")
+        self.btn_browse_admin_key = QPushButton(_("Browse…"))
         self.btn_browse_admin_key.clicked.connect(
             lambda: self._browse_key_file(self.edit_admin_key)
         )
@@ -491,21 +511,23 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         admin_key_box.addWidget(self.btn_browse_admin_key)
 
         self.edit_key = QLineEdit(key)
-        self.btn_browse_key = QPushButton("Browse…")
+        self.btn_browse_key = QPushButton(_("Browse…"))
         self.btn_browse_key.clicked.connect(lambda: self._browse_key_file(self.edit_key))
         key_box = QHBoxLayout()
         key_box.addWidget(self.edit_key)
         key_box.addWidget(self.btn_browse_key)
 
-        access_form.addRow("User name:", self.edit_admin_user)
-        access_form.addRow("Key file:", admin_key_box)
-        access_form.addRow("Runtime SSH key:", key_box)
+        access_form.addRow(_("User name:"), self.edit_admin_user)
+        access_form.addRow(_("Key file:"), admin_key_box)
+        access_form.addRow(_("Runtime SSH key:"), key_box)
         access_layout.addLayout(access_form)
         access_layout.addWidget(page_access.error_label)
         hint = QLabel(
-            "The key file is your personal private key, e.g. "
-            f"{admin_key_guess}. The runtime key is generated for the backup "
-            "account if it does not exist yet."
+            _(
+                "The key file is your personal private key, e.g. "
+                "{path}. The runtime key is generated for the backup "
+                "account if it does not exist yet."
+            ).format(path=admin_key_guess)
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 8pt; color: gray;")
@@ -514,18 +536,18 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
 
         # Page 3: perform the setup.
         page_run = QWizardPage()
-        page_run.setTitle("Install Remote Receiver")
+        page_run.setTitle(_("Install Remote Receiver"))
         page_run.setSubTitle(
-            "Review the summary, then run the remote setup. The working values "
-            "are written back into the configuration afterwards."
+            _("Review the summary, then run the remote setup. The working values "
+            "are written back into the configuration afterwards.")
         )
         run_layout = QVBoxLayout(page_run)
         self.lbl_summary = QLabel()
         self.lbl_summary.setWordWrap(True)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setPlaceholderText("Remote setup output appears here …")
-        self.btn_run = QPushButton("Run Remote Setup")
+        self.log.setPlaceholderText(_("Remote setup output appears here …"))
+        self.btn_run = QPushButton(_("Run Remote Setup"))
         self.btn_run.clicked.connect(self._on_run)
         run_layout.addWidget(self.lbl_summary)
         run_layout.addWidget(self.btn_run)
@@ -570,19 +592,27 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
     def _browse_key_file(self, edit: Any) -> None:
         from PyQt6.QtWidgets import QFileDialog
 
-        file_path, _ = QFileDialog.getOpenFileName(self.wizard, "Select SSH Key File")
+        file_path, _filter = QFileDialog.getOpenFileName(self.wizard, _("Select SSH Key File"))
         if file_path:
             edit.setText(file_path)
 
     def _update_summary(self) -> None:
         values = self._collect()
         admin = f"{values['admin_user']}@{values['host']}" if values["admin_user"] else "—"
+        from html import escape
+
+        rows = (
+            (
+                _("Host:"),
+                _("{host} (port {port})").format(host=values["host"], port=values["port"]),
+            ),
+            (_("Backup user:"), values["user"]),
+            (_("Destination path:"), values["path"]),
+            (_("Administrator:"), admin),
+            (_("Runtime SSH key:"), values["key"]),
+        )
         self.lbl_summary.setText(
-            f"<b>Host:</b> {values['host']} (port {values['port']})<br>"
-            f"<b>Backup user:</b> {values['user']}<br>"
-            f"<b>Destination path:</b> {values['path']}<br>"
-            f"<b>Administrator:</b> {admin}<br>"
-            f"<b>Runtime SSH key:</b> {values['key']}"
+            "<br>".join(f"<b>{escape(label)}</b> {escape(value)}" for label, value in rows)
         )
 
     def _collect(self) -> dict[str, str]:
@@ -625,7 +655,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         values = self._collect()
         problem = self._validate(values)
         if problem:
-            QMessageBox.warning(self.wizard, "Remote Setup", problem)
+            QMessageBox.warning(self.wizard, _("Remote Setup"), problem)
             return
         save_last_setup(values)
 
@@ -633,7 +663,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         self.result = None
         self.btn_run.setEnabled(False)
         self._set_nav_enabled(False)
-        self._append_log("Starting remote setup …")
+        self._append_log(_("Starting remote setup …"))
         threading.Thread(
             target=self._run_worker, args=(values,), name="remote-setup", daemon=True
         ).start()
@@ -642,10 +672,12 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         """Worker thread: no widget access, only ``_bridge`` signals."""
         from ..config import Destination
 
-        echo = self._bridge.line.emit
+        def echo(line: object) -> None:
+            self._bridge.line.emit(localized(line))
+
         try:
             key_path = generate_runtime_key(Path(values["key"]))
-            echo(f"Runtime SSH key ready: {key_path}")
+            echo(Translatable("Runtime SSH key ready: {path}", path=key_path))
             destination = Destination(
                 type="ssh",
                 path=Path(values["path"]),
@@ -679,33 +711,35 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
             self._set_nav_enabled(True)
             self._append_failure(outcome)
             QMessageBox.warning(
-                self.wizard, "Remote Setup Failed", self._failure_html(outcome)
+                self.wizard, _("Remote Setup Failed"), self._failure_html(outcome)
             )
             return
 
         result = outcome
         for line in result.messages:
-            self._append_log(line)
+            self._append_log(localized(line))
         for line in result.warnings:
-            self._append_log(f"Warning: {line}")
+            self._append_log(_("Warning: {message}").format(message=localized(line)))
         if result.errors:
             # The receiver is installed but the end-to-end check failed: the
             # setup is not complete, so no Finish and no success message.
             self.result = None
             self.btn_run.setEnabled(True)
             self._set_nav_enabled(True)
-            error_text = "\n".join(result.errors)
-            self._append_failure(RuntimeError(error_text), summary="Remote setup incomplete.")
+            error_text = "\n".join(localized(error) for error in result.errors)
+            self._append_failure(
+                RuntimeError(error_text), summary=_("Remote setup incomplete.")
+            )
             QMessageBox.warning(
                 self.wizard,
-                "Remote Setup Incomplete",
+                _("Remote Setup Incomplete"),
                 self._failure_html(RuntimeError(error_text)),
             )
             return
         self.result = dict(result.destination)
         self.messages = list(result.messages)
         self.warnings = list(result.warnings)
-        self._append_log("Remote setup finished. Click Finish to update the configuration.")
+        self._append_log(_("Remote setup finished. Click Finish to update the configuration."))
         self._set_nav_enabled(True)
 
     @staticmethod
@@ -714,7 +748,7 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
         from html import escape
 
         parts = []
-        for line in str(exc).splitlines():
+        for line in localized(exc).splitlines():
             if _is_error_line(line):
                 parts.append(
                     f'<span style="color:#b00020; font-weight:bold">{escape(line)}</span>'
@@ -723,13 +757,12 @@ class RemoteSetupWizard:  # pragma: no cover - requires a display
                 parts.append(escape(line))
         return "<br>".join(parts)
 
-    def _append_failure(
-        self, exc: BaseException, summary: str = "Remote setup failed."
-    ) -> None:
+    def _append_failure(self, exc: BaseException, summary: str | None = None) -> None:
         """Log a failure with every error line highlighted in red/bold."""
         from html import escape
 
-        for line in str(exc).splitlines():
+        summary = summary or _("Remote setup failed.")
+        for line in localized(exc).splitlines():
             if _is_error_line(line):
                 self.log.append(
                     f'<span style="color:#b00020; font-weight:bold">{escape(line)}</span>'

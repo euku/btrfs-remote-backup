@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..i18n import Translatable
 from ..journal import JournalHandler, audited, journal_available
 
 log = logging.getLogger(__name__)
@@ -132,7 +133,10 @@ def _restart_daemon_service_privileged() -> str:
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not restart backup service with administrator privileges: {exc}"
+                Translatable(
+                    "Could not restart backup service with administrator privileges: {error}",
+                    error=exc,
+                )
             ) from exc
         except PermissionError:
             _LAST_AUTH_TIME = time.time()
@@ -182,8 +186,10 @@ def _request_systemctl(helper: subprocess.Popen[str], request: str) -> str:
     status, _, message = line.rstrip("\n").partition(" ")
     if status != "ok":
         raise PermissionError(
-            f"Could not manage daemon service with administrator privileges: "
-            f"{message or 'authorization failed'}"
+            Translatable(
+                "Could not manage daemon service with administrator privileges: {error}",
+                error=message or Translatable("authorization failed"),
+            )
         )
     if message:
         try:
@@ -225,8 +231,12 @@ def run_command_privileged(subcommand: str) -> tuple[int, str]:
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not run btrfs-remote-backup {subcommand} "
-                f"with administrator privileges: {exc}"
+                Translatable(
+                    "Could not run btrfs-remote-backup {command} "
+                    "with administrator privileges: {error}",
+                    command=subcommand,
+                    error=exc,
+                )
             ) from exc
         except PermissionError:
             _LAST_AUTH_TIME = time.time()
@@ -253,8 +263,12 @@ def _request_run(
     status, _, message = line.rstrip("\n").partition(" ")
     if status != "ok":
         raise PermissionError(
-            f"Could not run btrfs-remote-backup {subcommand} with administrator "
-            f"privileges: {message or 'authorization failed'}"
+            Translatable(
+                "Could not run btrfs-remote-backup {command} "
+                "with administrator privileges: {error}",
+                command=subcommand,
+                error=message or Translatable("authorization failed"),
+            )
         )
     payload = ""
     if message:
@@ -311,7 +325,11 @@ def _write_file_elevated(path_str: str, content: str) -> None:
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not write {path_str} with administrator privileges: {exc}"
+                Translatable(
+                    "Could not write {path} with administrator privileges: {error}",
+                    path=path_str,
+                    error=exc,
+                )
             ) from exc
         except PermissionError:
             # Authorization did succeed; the helper refused the request
@@ -352,7 +370,7 @@ def _chmod_file_privileged(path_str: str, mode: int) -> None:
         helper = _HELPER
         if is_auth_valid() and helper is not None:
             try:
-                _request_simple(helper, request, f"Could not chmod {path_str}")
+                _request_simple(helper, request, path_str)
                 return
             except _TransportError:
                 log.warning("privileged helper died; requesting new authorization")
@@ -362,11 +380,15 @@ def _chmod_file_privileged(path_str: str, mode: int) -> None:
         helper = _spawn_helper()
         _HELPER = helper
         try:
-            _request_simple(helper, request, f"Could not chmod {path_str}")
+            _request_simple(helper, request, path_str)
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not chmod {path_str} with administrator privileges: {exc}"
+                Translatable(
+                    "Could not chmod {path} with administrator privileges: {error}",
+                    path=path_str,
+                    error=exc,
+                )
             ) from exc
         except PermissionError:
             _LAST_AUTH_TIME = time.time()
@@ -406,7 +428,10 @@ def verify_destination_privileged(fields: dict[str, object]) -> None:
             except _TransportError as exc:
                 _stop_helper()
                 raise PermissionError(
-                    f"Could not check the destination with administrator privileges: {exc}"
+                    Translatable(
+                        "Could not check the destination with administrator privileges: {error}",
+                        error=exc,
+                    )
                 ) from exc
             except PermissionError:
                 _LAST_AUTH_TIME = time.time()
@@ -455,7 +480,7 @@ def _worker_command() -> list[str]:
     pkexec = shutil.which("pkexec")
     if not pkexec:
         raise PermissionError(
-            "pkexec not found; Polkit is required for administrator privileges"
+            Translatable("pkexec not found; Polkit is required for administrator privileges")
         )
     env_bin = shutil.which("env") or "/usr/bin/env"
     python = sys.executable or shutil.which("python3") or "/usr/bin/python3"
@@ -489,7 +514,7 @@ def _spawn_helper() -> subprocess.Popen[str]:
         )
     except FileNotFoundError as exc:
         raise PermissionError(
-            f"Cannot launch the privileged helper: {exc}"
+            Translatable("Cannot launch the privileged helper: {error}", error=exc)
         ) from exc
 
 
@@ -508,13 +533,16 @@ def _request_write(helper: subprocess.Popen[str], request: str, path_str: str) -
     status, _, message = line.rstrip("\n").partition(" ")
     if status != "ok":
         raise PermissionError(
-            f"Could not write {path_str} with administrator privileges: "
-            f"{message or 'authorization failed'}"
+            Translatable(
+                "Could not write {path} with administrator privileges: {error}",
+                path=path_str,
+                error=message or Translatable("authorization failed"),
+            )
         )
 
 
-def _request_simple(helper: subprocess.Popen[str], request: str, description: str) -> None:
-    """Send one request and require an ``ok`` reply."""
+def _request_simple(helper: subprocess.Popen[str], request: str, path_str: str) -> None:
+    """Send one chmod request for ``path_str`` and require an ``ok`` reply."""
     if helper.stdin is None or helper.stdout is None:
         raise _TransportError("helper has no pipes")
     try:
@@ -528,7 +556,11 @@ def _request_simple(helper: subprocess.Popen[str], request: str, description: st
     status, _, message = line.rstrip("\n").partition(" ")
     if status != "ok":
         raise PermissionError(
-            f"{description} with administrator privileges: {message or 'authorization failed'}"
+            Translatable(
+                "Could not chmod {path} with administrator privileges: {error}",
+                path=path_str,
+                error=message or Translatable("authorization failed"),
+            )
         )
 
 

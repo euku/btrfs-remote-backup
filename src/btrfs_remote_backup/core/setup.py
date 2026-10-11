@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..config import Config, Destination, destination_path_key, parse_config
 from ..errors import BtrfsRemoteBackupError
+from ..i18n import Translatable
 from ..journal import audited
 from .remote import make_destination
 from .runner import Runner
@@ -148,7 +149,9 @@ def ensure_config_file(path: Path) -> bool:
     )
     if source is None:
         raise BtrfsRemoteBackupError(
-            "cannot create the initial configuration: config.example.toml was not installed"
+            Translatable(
+                "cannot create the initial configuration: config.example.toml was not installed"
+            )
         )
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +164,9 @@ def ensure_config_file(path: Path) -> bool:
             temporary.unlink()
         except (UnboundLocalError, FileNotFoundError):
             pass
-        raise BtrfsRemoteBackupError(f"cannot create {path}: {exc}") from exc
+        raise BtrfsRemoteBackupError(
+            Translatable("cannot create {path}: {error}", path=path, error=exc)
+        ) from exc
     return True
 
 
@@ -235,16 +240,21 @@ def check_subvolume_warnings(
     special NOCOW handling on Btrfs.
     """
     if not subvolume.exists():
-        return [f"Path does not exist: {subvolume}"]
+        return [Translatable("Path does not exist: {path}", path=subvolume)]
 
     warnings: list[str] = []
     if (subvolume / "var/lib/docker").exists():
         warnings.append(
-            "/var/lib/docker detected. Consider excluding Docker storage to save space."
+            Translatable(
+                "/var/lib/docker detected. Consider excluding Docker storage to save space."
+            )
         )
     if (subvolume / "var/lib/libvirt").exists():
         warnings.append(
-            "/var/lib/libvirt detected. VM disk images may cause large incremental snapshots."
+            Translatable(
+                "/var/lib/libvirt detected. VM disk images may cause large incremental "
+                "snapshots."
+            )
         )
     for swapfile in active_swapfiles(swaps_path):
         try:
@@ -253,8 +263,11 @@ def check_subvolume_warnings(
             inside = False
         if inside:
             warnings.append(
-                f"Active swapfile detected on this subvolume ({swapfile}). "
-                "Swapfiles on Btrfs subvolumes require special NOCOW setup."
+                Translatable(
+                    "Active swapfile detected on this subvolume ({path}). "
+                    "Swapfiles on Btrfs subvolumes require special NOCOW setup.",
+                    path=swapfile,
+                )
             )
             break
     return warnings
@@ -298,7 +311,7 @@ def generate_ssh_key(
             _create_ssh_key(key_path, runner)
 
     if not pub_path.exists():
-        raise BtrfsRemoteBackupError(f"public key missing at {pub_path}")
+        raise BtrfsRemoteBackupError(Translatable("public key missing at {path}", path=pub_path))
     try:
         # chmod only when the mode is wrong: a root-owned key from an earlier
         # elevated run must stay usable without forcing a re-authentication.
@@ -306,7 +319,9 @@ def generate_ssh_key(
             _secure_mode(key_path, 0o600)
         _secure_mode(pub_path, 0o644)
     except OSError as exc:
-        raise BtrfsRemoteBackupError(f"could not secure SSH key permissions: {exc}") from exc
+        raise BtrfsRemoteBackupError(
+            Translatable("could not secure SSH key permissions: {error}", error=exc)
+        ) from exc
 
     return key_path, pub_path.read_text().strip()
 
@@ -315,7 +330,9 @@ def _create_ssh_key(key_path: Path, runner: Runner) -> None:
     try:
         key_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise BtrfsRemoteBackupError(f"cannot create {key_path.parent}: {exc}") from exc
+        raise BtrfsRemoteBackupError(
+            Translatable("cannot create {path}: {error}", path=key_path.parent, error=exc)
+        ) from exc
     res = runner.run(
         [
             "ssh-keygen",
@@ -332,7 +349,9 @@ def _create_ssh_key(key_path: Path, runner: Runner) -> None:
     )
     if not res.ok:
         detail = (res.stderr or res.stdout or "").strip()
-        raise BtrfsRemoteBackupError(f"failed to generate SSH key: {detail}")
+        raise BtrfsRemoteBackupError(
+            Translatable("failed to generate SSH key: {detail}", detail=detail)
+        )
 
 
 def _secure_mode(path: Path, mode: int) -> None:
@@ -383,6 +402,7 @@ def config_to_dict(config: Config) -> dict[str, object]:
     """
     return {
         "version": config.version,
+        "language": config.language,
         "schedule": {
             "mode": config.schedule.mode,
             "custom": config.schedule.custom,
@@ -470,6 +490,7 @@ def render_config_toml(data: dict[str, object]) -> str:
     lines: list[str] = [
         "# /etc/btrfs-remote-backup/config.toml",
         f"version = {data.get('version', 2)}",
+        f"language = {_toml_string(data.get('language') or 'auto')}",
         "",
     ]
 

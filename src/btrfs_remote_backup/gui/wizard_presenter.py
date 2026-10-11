@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .. import i18n
 from ..core.setup import PRESETS, detect_subvolumes
+from ..i18n import _
 
 
 @dataclass
@@ -45,6 +47,9 @@ class WizardState:
     # Step 5: First Backup / Consent
     perform_first_backup: bool = True
 
+    # Keeps the language this session was started with in the new config.
+    language: str = field(default_factory=i18n.current_setting)
+
 
 class WizardPresenter:
     """Manages validation and data assembly for the setup wizard."""
@@ -69,33 +74,35 @@ class WizardPresenter:
         if step == 1:  # Choose What
             enabled = [s for s in self.state.detected_sources if s.get("enabled")]
             if not enabled:
-                return False, "At least one source subvolume must be selected."
+                return False, _("At least one source subvolume must be selected.")
             return True, ""
         if step == 2:  # Choose Where
             if not self.state.dest_path:
-                return False, "Destination path cannot be empty."
+                return False, _("Destination path cannot be empty.")
             if self.state.dest_type == "ssh":
                 if not self.state.dest_host:
-                    return False, "SSH remote host is required."
+                    return False, _("SSH remote host is required.")
             return True, ""
         if step == 3:  # Set Up Access
             if self.state.dest_type == "ssh":
                 if not self.state.ssh_key_path:
-                    return False, "SSH key path is required."
+                    return False, _("SSH key path is required.")
                 if not self.state.admin_target:
                     return (
                         False,
-                        "An administrator user name is required to install "
-                        "the receiver.",
+                        _(
+                            "An administrator user name is required to install "
+                            "the receiver."
+                        ),
                     )
             return True, ""
         if step == 4:  # Schedule & Retention
             if self.state.selected_preset not in PRESETS and self.state.selected_preset != "custom":
-                return False, "Please select a schedule/retention preset."
+                return False, _("Please select a schedule/retention preset.")
             return True, ""
         if step == 5:  # First Backup / Summary
             return True, ""
-        return False, "Unknown step"
+        return False, _("Unknown step")
 
     def next_step(self) -> bool:
         ok, _msg = self.can_advance()
@@ -154,6 +161,7 @@ class WizardPresenter:
 
         return {
             "version": 2,
+            "language": self.state.language,
             "schedule": preset_data["schedule"],
             "sources": sources,
             "destination": dest,
@@ -167,10 +175,16 @@ class WizardPresenter:
         remote = data["retention"]
         local = data["local_retention"]
         assert isinstance(remote, dict) and isinstance(local, dict)
-        return (
-            f"all {remote['keep_all_hours']}h; daily {remote['keep_daily']}; "
-            f"weekly {remote['keep_weekly']}; monthly {remote['keep_monthly']}; "
-            f"yearly {remote['keep_yearly']}; local {local['keep_snapshots']}"
+        return _(
+            "all {all}h; daily {daily}; weekly {weekly}; monthly {monthly}; "
+            "yearly {yearly}; local {local}"
+        ).format(
+            all=remote["keep_all_hours"],
+            daily=remote["keep_daily"],
+            weekly=remote["keep_weekly"],
+            monthly=remote["keep_monthly"],
+            yearly=remote["keep_yearly"],
+            local=local["keep_snapshots"],
         )
 
     def summary_rows(self) -> list[tuple[str, str]]:
@@ -182,18 +196,27 @@ class WizardPresenter:
             f"SSH: {self.state.dest_user + '@' if self.state.dest_user else ''}"
             f"{self.state.dest_host}:{self.state.dest_path}"
             if self.state.dest_type == "ssh"
-            else f"Local: {self.state.dest_path}"
+            else _("Local: {path}").format(path=self.state.dest_path)
         )
+        presets = {
+            "conservative": _("Conservative"),
+            "balanced": _("Balanced"),
+            "space-saving": _("Space-saving"),
+            "custom": _("Custom"),
+        }
+        preset = self.state.selected_preset
         return [
-            ("Sources", ", ".join(enabled_sources) or "None"),
-            ("Destination", dest_desc),
-            ("Preset", self.state.selected_preset.capitalize()),
+            (_("Sources"), ", ".join(enabled_sources) or _("None")),
+            (_("Destination"), dest_desc),
+            (_("Preset"), presets.get(preset, preset.capitalize())),
             (
-                "Initial Retention",
+                _("Initial Retention"),
                 self._retention_summary(),
             ),
             (
-                "Initial Backup",
-                "Start immediately" if self.state.perform_first_backup else "Manual start later",
+                _("Initial Backup"),
+                _("Start immediately")
+                if self.state.perform_first_backup
+                else _("Manual start later"),
             ),
         ]

@@ -85,6 +85,15 @@ class DBusBackupClient:
         self._iface.on_progress_changed(self._dispatch_progress)
         log.info("connected to %s", BUS_NAME)
 
+    def disconnect(self) -> None:
+        if self._bus is not None:
+            try:
+                self._bus.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+        self._bus = None
+        self._iface = None
+
     @property
     def connected(self) -> bool:
         return self._iface is not None

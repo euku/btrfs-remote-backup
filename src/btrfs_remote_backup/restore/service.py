@@ -26,6 +26,7 @@ from ..core.remote import DestinationBackend, make_destination
 from ..core.runner import Runner
 from ..core.snapshots import Snapshot
 from ..errors import BtrfsRemoteBackupError, RemoteError
+from ..i18n import Translatable
 from ..state import RunRecord, StateStore
 
 log = logging.getLogger(__name__)
@@ -95,8 +96,10 @@ class SnapshotMount:
             return self.mountpoint
         if shutil.which("sshfs") is None:
             raise RestoreError(
-                "sshfs is required to browse snapshots on a remote destination; "
-                "install it, or restore the whole subvolume instead"
+                Translatable(
+                    "sshfs is required to browse snapshots on a remote destination; "
+                    "install it, or restore the whole subvolume instead"
+                )
             )
         self._temp = tempfile.mkdtemp(prefix="btrfs-remote-backup-restore-")
         cfg = self.destination.config
@@ -156,7 +159,11 @@ class RestoreService:
         """
         available = {s.name for s in self.destination.list_snapshots(source)}
         if name not in available:
-            raise RestoreError(f"no snapshot {name!r} for source {source!r}")
+            raise RestoreError(
+                Translatable(
+                    "no snapshot {name} for source {source}", name=repr(name), source=repr(source)
+                )
+            )
         return self.destination.source_dir(source) / name
 
     # ---- browsing --------------------------------------------------------
@@ -167,7 +174,9 @@ class RestoreService:
         with SnapshotMount(self.destination, snapshot, runner=self.runner) as root:
             target = _safe_join(root, subpath)
             if not target.is_dir():
-                raise RestoreError(f"not a directory inside the snapshot: {subpath}")
+                raise RestoreError(
+                    Translatable("not a directory inside the snapshot: {path}", path=subpath)
+                )
             entries: list[FileEntry] = []
             for child in sorted(
                 target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
@@ -206,7 +215,7 @@ class RestoreService:
         from Time Machine's "restore to a new location".
         """
         if not paths:
-            raise RestoreError("no paths selected for restore")
+            raise RestoreError(Translatable("no paths selected for restore"))
         snapshot = self.snapshot_path(source, name)
         destination = Path(target) if target else self._default_target(name)
         if not overwrite:
@@ -217,7 +226,11 @@ class RestoreService:
             for relative in paths:
                 origin = _safe_join(root, relative)
                 if not origin.exists():
-                    raise RestoreError(f"{relative} does not exist in snapshot {name}")
+                    raise RestoreError(
+                        Translatable(
+                            "{path} does not exist in snapshot {name}", path=relative, name=name
+                        )
+                    )
                 out = destination if overwrite else destination / Path(relative).name
                 self._copy(origin, out, overwrite=overwrite)
                 restored.append(relative)
@@ -256,7 +269,9 @@ class RestoreService:
         target_dir.mkdir(parents=True, exist_ok=True)
         received = target_dir / f"{name}-restored"
         if received.exists():
-            raise RestoreError(f"restore target already exists: {received}")
+            raise RestoreError(
+                Translatable("restore target already exists: {path}", path=received)
+            )
 
         send_argv = self._remote_send_argv(snapshot)
         receive_argv = ["btrfs", "receive", str(target_dir)]
@@ -266,8 +281,12 @@ class RestoreService:
         result = run_pipeline([send_argv, receive_argv], self.runner)
         if not result.ok:
             raise RestoreError(
-                f"restore failed: send={result.send_returncode} "
-                f"receive={result.receive_returncode} {result.receive_stderr}"
+                Translatable(
+                    "restore failed: send={send} receive={receive} {detail}",
+                    send=result.send_returncode,
+                    receive=result.receive_returncode,
+                    detail=result.receive_stderr,
+                )
             )
         produced = target_dir / name
         if produced.exists() and not received.exists():
@@ -283,9 +302,11 @@ class RestoreService:
         try:
             relative = snapshot.relative_to(self.destination.root)
         except ValueError as exc:
-            raise RestoreError(f"snapshot path is outside destination: {snapshot}") from exc
+            raise RestoreError(
+                Translatable("snapshot path is outside destination: {path}", path=snapshot)
+            ) from exc
         if len(relative.parts) != 2:
-            raise RestoreError(f"invalid snapshot path: {snapshot}")
+            raise RestoreError(Translatable("invalid snapshot path: {path}", path=snapshot))
         return relative.parts[0], relative.parts[1]
 
     # ---- diagnostics -----------------------------------------------------
@@ -306,7 +327,7 @@ def _safe_join(root: Path, relative: str) -> Path:
     candidate = (root / relative.lstrip("/")).resolve()
     root_resolved = root.resolve()
     if candidate != root_resolved and root_resolved not in candidate.parents:
-        raise RestoreError(f"path escapes the snapshot: {relative}")
+        raise RestoreError(Translatable("path escapes the snapshot: {path}", path=relative))
     return candidate
 
 

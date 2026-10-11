@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from ..i18n import _
+from ..i18n import N_, _
 
 # KStatusNotifierItem statuses.
 SNI_PASSIVE = "Passive"
@@ -62,37 +62,45 @@ def destination_info(status: dict[str, str]) -> str:
     if check == "reachable":
         warning = status.get("destination_error", "")
         if warning:
-            return f"Destination: reachable (warning: {warning.splitlines()[0]})"
-        return "Destination: reachable"
+            return _("Destination: reachable (warning: {warning})").format(
+                warning=warning.splitlines()[0]
+            )
+        return _("Destination: reachable")
     if check == "failed":
         error = status.get("destination_error", "")
-        first = error.splitlines()[0] if error else "unknown error"
-        return f"Destination check failed: {first}"
+        first = error.splitlines()[0] if error else _("unknown error")
+        return _("Destination check failed: {error}").format(error=first)
     return ""
 
 
 def humanize_age(moment: datetime | None, now: datetime) -> str:
     """'42 minutes ago', 'Yesterday, 14:05', 'Never'."""
     if moment is None:
-        return "Never"
+        return _("Never")
     delta = now - moment
     seconds = delta.total_seconds()
     if seconds < 0:
         return moment.strftime("%H:%M")
     if seconds < 60:
-        return "Just now"
+        return _("Just now")
     if seconds < 3600:
         minutes = int(seconds // 60)
-        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+        if minutes == 1:
+            return _("1 minute ago")
+        return _("{count} minutes ago").format(count=minutes)
     if seconds < 86400 and moment.date() == now.date():
         hours = int(seconds // 3600)
-        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+        if hours == 1:
+            return _("1 hour ago")
+        return _("{count} hours ago").format(count=hours)
     if (now.date() - moment.date()).days == 1:
-        return f"Yesterday, {moment:%H:%M}"
+        return _("Yesterday, {time}").format(time=f"{moment:%H:%M}")
     if seconds < 7 * 86400:
         days = (now.date() - moment.date()).days
-        return f"{days} days ago"
-    return moment.strftime("%d %b %Y, %H:%M")
+        return _("{count} days ago").format(count=days)
+    # The format itself is translated: month names from strftime would
+    # follow the C locale, not the configured language.
+    return moment.strftime(_("%d %b %Y, %H:%M"))
 
 
 def humanize_bytes(count: int) -> str:
@@ -140,13 +148,21 @@ def _build_view(status: dict[str, str], now: datetime) -> TrayView:
         total = int(status.get("total") or 0)
         detail = message
         if total > 0:
-            detail = f"{humanize_bytes(current)} of {humanize_bytes(total)}"
+            detail = _("{done} of {total}").format(
+                done=humanize_bytes(current), total=humanize_bytes(total)
+            )
         transfer_paused = status.get("transfer_paused") == "true"
         if transfer_paused:
-            title = f"Backup of {source} paused" if source else "Backup paused"
-            detail = "Transfer paused"
+            title = (
+                _("Backup of {source} paused").format(source=source)
+                if source
+                else _("Backup paused")
+            )
+            detail = _("Transfer paused")
         else:
-            title = f"Backing up {source}" if source else "Backing up"
+            title = (
+                _("Backing up {source}").format(source=source) if source else _("Backing up")
+            )
         return TrayView(
             icon=ICON_PAUSED if transfer_paused else ICON_RUNNING,
             status=SNI_ACTIVE,
@@ -158,7 +174,7 @@ def _build_view(status: dict[str, str], now: datetime) -> TrayView:
         )
 
     if state == "error":
-        first = last_error.splitlines()[0] if last_error else "Unknown error"
+        first = last_error.splitlines()[0] if last_error else _("Unknown error")
         ever_ran = last_success is not None or status.get("ever_ran") == "true"
         if not ever_ran:
             # A failed setup or a first run that never completed is not a
@@ -166,55 +182,61 @@ def _build_view(status: dict[str, str], now: datetime) -> TrayView:
             return TrayView(
                 icon=ICON_WARNING,
                 status=SNI_NEEDS_ATTENTION,
-                title="Backup has never run",
-                tooltip=f"Backup has never run: {first}",
+                title=_("Backup has never run"),
+                tooltip=_("Backup has never run: {error}").format(error=first),
             )
         return TrayView(
             icon=ICON_ERROR,
             status=SNI_NEEDS_ATTENTION,
-            title="Backup failed",
-            tooltip=f"Backup failed: {first}",
+            title=_("Backup failed"),
+            tooltip=_("Backup failed: {error}").format(error=first),
         )
 
     if state == "needs-attention":
-        first = last_error.splitlines()[0] if last_error else "Action required"
+        first = last_error.splitlines()[0] if last_error else _("Action required")
         needs_full = "needs-full-send" in last_error or "a full send is required" in last_error
         return TrayView(
             icon=ICON_WARNING,
             status=SNI_NEEDS_ATTENTION,
-            title="Full send required" if needs_full else "Action required",
+            title=_("Full send required") if needs_full else _("Action required"),
             tooltip=first,
             needs_full_send=needs_full,
             full_send_reason=last_error,
         )
 
     if state == "paused":
-        until = (
-            f" until {paused_until:%H:%M}" if paused_until else ""
+        tooltip = (
+            _("Automatic backups are paused until {time}").format(time=f"{paused_until:%H:%M}")
+            if paused_until
+            else _("Automatic backups are paused")
         )
         return TrayView(
             icon=ICON_PAUSED,
             status=SNI_PASSIVE,
-            title="Backups paused",
-            tooltip=f"Automatic backups are paused{until}",
+            title=_("Backups paused"),
+            tooltip=tooltip,
             is_paused=True,
         )
 
     age = humanize_age(last_success, now)
     if last_success is None or now - last_success > timedelta(hours=STALE_AFTER_HOURS):
-        reason = "No backup yet" if last_success is None else f"Last backup: {age}"
+        reason = (
+            _("No backup yet")
+            if last_success is None
+            else _("Last backup: {age}").format(age=age)
+        )
         return TrayView(
             icon=ICON_WARNING,
             status=SNI_NEEDS_ATTENTION,
-            title="Backup out of date",
+            title=_("Backup out of date"),
             tooltip=reason,
         )
 
     return TrayView(
         icon=ICON_IDLE,
         status=SNI_PASSIVE,
-        title="Backups up to date",
-        tooltip=f"Last backup: {age}",
+        title=_("Backups up to date"),
+        tooltip=_("Last backup: {age}").format(age=age),
     )
 
 
@@ -228,7 +250,11 @@ class MenuModel:
     is_paused: bool
     needs_full_send: bool = False
     pause_options: tuple[tuple[str, int], ...] = field(
-        default=(("For 1 hour", 60), ("Until tomorrow", 720), ("Until re-enabled", 0))
+        default=(
+            (N_("For 1 hour"), 60),
+            (N_("Until tomorrow"), 720),
+            (N_("Until re-enabled"), 0),
+        )
     )
 
     def entries(self) -> list[tuple[str, str, bool]]:
@@ -304,7 +330,7 @@ def build_menu(status: dict[str, str], now: datetime | None = None) -> MenuModel
     view = build_view(status, now)
     last_success = _parse(status.get("last_success", ""))
     return MenuModel(
-        last_backup_label=f"Last backup: {humanize_age(last_success, now)}",
+        last_backup_label=_("Last backup: {age}").format(age=humanize_age(last_success, now)),
         can_backup=view.can_backup,
         can_cancel=view.can_cancel,
         is_paused=view.is_paused,

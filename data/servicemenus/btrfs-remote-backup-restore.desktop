@@ -8,5 +8,6 @@ Icon=document-save-symbolic
 
 [Desktop Action RestorePrevious]
 Name=Restore previous versions…
+Name[de]=Frühere Versionen wiederherstellen…
 Icon=document-save-symbolic
 Exec=btrfs-remote-backup-tray --restore "%f"

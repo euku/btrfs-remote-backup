@@ -62,7 +62,7 @@ src/btrfs_remote_backup/
   state.py                SQLite run history + snapshot inventory (an index, not the source of truth)
   job.py                  one backup run: preflight → snapshot → transfer → finalize → retention, with rollback
   errors.py               exception hierarchy (CommandError, RemoteError, …)
-  i18n.py                 gettext wrapper `_()`; domain "btrfs-remote-backup"
+  i18n.py                 gettext wrapper `_()`, `N_()`, `Translatable`, language resolution
   journal.py              native journald handler, per-component setup_logging, audit()/audited()
   core/
     runner.py             ALL subprocess execution goes through Runner (argv lists, dry-run aware)
@@ -96,7 +96,7 @@ remote/
   uninstall-remote.sh          copied into the backup account's home by setup
 data/                     systemd units, D-Bus policy, polkit policy, desktop/autostart, notifyrc,
                           Dolphin service menu, Plasma plasmoid, config.example.toml
-po/                       gettext catalogue (.pot, de.po, compiled de .mo) + pure-Python compile_mo.py
+po/                       gettext catalogue (.pot, de.po, compiled de .mo), extract_pot.py, compile_mo.py
 packaging/build-package.sh  .deb/.rpm via fpm
 install.sh                source install / --uninstall (root)
 tests/unit-tests/         hermetic unit tests (the only implemented suite)
@@ -191,15 +191,36 @@ repo file is `remote/btrfs-remote-backup-helper`, installed under the
   matching `ReadWritePaths` entry.
 - CLI exit codes are a contract: `0` ok, `1` backup failed, `2` lock held,
   `3` configuration error.
-- i18n: only the tray menu and the matching status-window buttons are wrapped
-  in `i18n._()` so far; `setup_i18n()` is called in the tray's `main()`. Call
-  `_()` at use time, never in module-level constants or dataclass defaults.
-  When you add a translatable string, add it to `po/btrfs-remote-backup.pot`
-  and `po/de.po`, then run `python3 po/compile_mo.py`. The compiled `.mo` is
-  committed, and `test_i18n.py` fails if it is out of date. The PO header must
-  keep `charset=UTF-8`; without it gettext cannot decode `…`/umlauts.
-  Tests that load a catalogue must reset `i18n._translation` afterwards, or
-  German labels leak into other tests.
+- i18n: every user-facing text (CLI output and `--help`, tray, windows,
+  dialogs, notifications) is translated; English and German exist. The
+  language is `language = "auto" | "en" | "de"` at the top of `config.toml`;
+  `auto` follows the locale (`i18n.resolve_language`). Each entry point calls
+  `setup_i18n(setting)` before producing output: the CLI pre-reads the config
+  (asking the daemon when the file is root-only), the tray reads it from the
+  daemon's `GetConfig`, the daemon's fallback notifications use
+  `config.language`. Every code path that builds a config dict from scratch
+  must carry `language`, or the next save drops it.
+- **Logs stay English.** Never pass a `_()` result to a logger or `audited()`
+  (`test_language.py` checks `log.*` calls). Three tools keep that apart:
+  `_()` for text that is only displayed; `N_()` to mark a log format string
+  or module-level constant (the CLI's console formatter translates log
+  messages, the journal gets the original); and `i18n.Translatable` for
+  exception/warning messages that are both logged and shown: `str()` is
+  English, `i18n.localized(exc)` gives the translation, so GUI dialogs show
+  `localized(exc)`, never `str(exc)`. Daemon-side errors (job, transfer,
+  remote) and the remote receiver stay English; the tray parses some of them.
+- Use `_("… {name}").format(name=…)`, never `_(f"…")`, and call `_()` at use
+  time, never in module-level constants or dataclass defaults. Avoid `_` as a
+  throwaway variable in functions that translate (ruff F823 catches it).
+- When you add or change a translatable string, run `python3
+  po/extract_pot.py`, add the German text to `po/de.po` (`python3
+  po/extract_pot.py --check` lists what is missing) and run `python3
+  po/compile_mo.py`. The `.pot` and compiled `.mo` are committed;
+  `test_language.py`/`test_i18n.py` fail if a message is untranslated, a
+  translation changes a placeholder, or the `.pot`/`.mo` is stale. The PO
+  header must keep `charset=UTF-8`; without it gettext cannot decode `…` or
+  umlauts. The `english_locale` autouse fixture runs every test in English;
+  tests that select German call `setup_i18n("de")` and the fixture resets it.
 
 ## Logs (journalctl)
 

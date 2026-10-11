@@ -30,12 +30,12 @@ PlasmoidItem {
         }
 
         PlasmaComponents.Button {
-            text: "Back Up Now"
+            text: i18nd("btrfs-remote-backup", "Back Up Now")
             icon.name: "document-save-symbolic"
         }
 
         PlasmaComponents.Button {
-            text: "Restore Files…"
+            text: i18nd("btrfs-remote-backup", "Restore Files…")
             icon.name: "document-open-symbolic"
         }
     }

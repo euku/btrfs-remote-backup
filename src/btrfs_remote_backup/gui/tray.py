@@ -22,7 +22,8 @@ import logging
 import sys
 from datetime import datetime
 
-from ..i18n import setup_i18n
+from ..config import DEFAULT_CONFIG_PATH
+from ..i18n import _, language_from_config_file, localized, setup_i18n
 from ..journal import setup_logging
 from .client import DBusBackupClient
 from .presenter import build_menu, build_view, full_send_sources
@@ -111,7 +112,7 @@ class TrayApplet:
             self._status = await self.client.get_status()
         except Exception as exc:  # noqa: BLE001 - daemon may be restarting
             log.warning("could not read status: %s", exc)
-            self._status = {"state": "error", "last_error": str(exc)}
+            self._status = {"state": "error", "last_error": localized(exc)}
         self.render()
 
     def schedule_refresh(self) -> None:
@@ -141,17 +142,17 @@ class TrayApplet:
         sources = full_send_sources(reason)
         box = QMessageBox()
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Full send required")
+        box.setWindowTitle(_("Full send required"))
         box.setText(
-            "There is no common snapshot to send incrementally from, so the "
+            _("There is no common snapshot to send incrementally from, so the "
             "entire subvolume must be sent. This can take a long time and use "
-            "a lot of network bandwidth.\n\nStart a full backup now?"
+            "a lot of network bandwidth.\n\nStart a full backup now?")
         )
         if sources:
-            box.setInformativeText("Sources: " + ", ".join(sources))
+            box.setInformativeText(_("Sources: {sources}").format(sources=", ".join(sources)))
         box.setDetailedText(reason)
-        full_btn = box.addButton("Start Full Backup", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        full_btn = box.addButton(_("Start Full Backup"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(_("Cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(full_btn)
         box.exec()
         return box.clickedButton() is full_btn
@@ -159,8 +160,10 @@ class TrayApplet:
     def _connection_help(self) -> str:
         from ..core.sysd import daemon_diagnostic
         help_text = (
-            "The btrfs-remote-backup daemon is not running or not reachable.\n\n"
-            "Try starting it:\n"
+            _("The btrfs-remote-backup daemon is not running or not reachable.")
+            + "\n\n"
+            + _("Try starting it:")
+            + "\n"
             "  sudo systemctl restart btrfs-remote-backup-daemon\n"
             "  sudo systemctl enable btrfs-remote-backup-daemon\n"
             "  systemctl status btrfs-remote-backup-daemon\n"
@@ -169,9 +172,11 @@ class TrayApplet:
             diag = daemon_diagnostic()
             if diag:
                 log.warning("daemon diagnostics:\n%s", diag)
-                help_text += "\nDiagnostics:\n" + diag
+                help_text += "\n" + _("Diagnostics:") + "\n" + diag
         except Exception as diag_exc:  # noqa: BLE001
-            help_text += f"\n(could not collect diagnostics: {diag_exc})"
+            help_text += "\n" + _("(could not collect diagnostics: {error})").format(
+                error=diag_exc
+            )
         return help_text
 
     async def _start_backup(
@@ -182,7 +187,7 @@ class TrayApplet:
                 await self.client.connect()
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not connect to daemon: %s", exc)
-                self.notify("Could not start backup", self._connection_help(), error=True)
+                self.notify(_("Could not start backup"), self._connection_help(), error=True)
                 return
 
         if not full:
@@ -202,15 +207,15 @@ class TrayApplet:
             started = await self.client.start_backup(sources or [], full)
             if not started:
                 self.notify(
-                    "Backup in progress",
-                    "A backup run is already in progress.",
+                    _("Backup in progress"),
+                    _("A backup run is already in progress."),
                     error=False,
                 )
         except Exception as exc:  # noqa: BLE001
-            message = str(exc)
-            if "not connected" in message.lower():
+            message = localized(exc)
+            if "not connected" in str(exc).lower():
                 message = self._connection_help()
-            self.notify("Could not start backup", message, error=True)
+            self.notify(_("Could not start backup"), message, error=True)
         await self.refresh()
         if started and (self._follow_task is None or self._follow_task.done()):
             self._follow_task = asyncio.get_running_loop().create_task(self._follow_run())
@@ -328,10 +333,31 @@ class TrayApplet:
 
         window = self._windows.get("settings")
         if window is None:
-            window = SettingsWindow(self.client)
+            window = SettingsWindow(self.client, on_language_changed=self.apply_language)
             self._windows["settings"] = window
         window.show()
         window.raise_()
+
+    def apply_language(self, language: str) -> None:
+        """Switch to ``language`` (a ``language`` setting, e.g. ``auto``).
+
+        The menu is rebuilt at once.  Hidden windows are dropped so they are
+        built in the new language when opened next; visible ones stay as they
+        are rather than vanishing under the user.
+        """
+        setup_i18n(language)
+        for name, window in list(self._windows.items()):
+            widget = getattr(window, "widget", window)
+            try:
+                visible = bool(widget.isVisible())
+            except Exception:  # noqa: BLE001 - already deleted by Qt
+                visible = False
+            if not visible:
+                timer = getattr(window, "_timer", None)
+                if timer is not None:
+                    timer.stop()
+                del self._windows[name]
+        self.render()
 
     def action_quit(self) -> None:
         self.tray.hide()
@@ -373,12 +399,14 @@ def main(argv: list[str] | None = None) -> int:
         console_level=logging.DEBUG if args.verbose else logging.INFO,
         journal_level=logging.DEBUG if args.verbose else logging.INFO,
     )
-    setup_i18n()
+    # A readable configuration gives the language at once; otherwise the
+    # locale is used until the daemon has told us the setting (_startup).
+    setup_i18n(language_from_config_file(DEFAULT_CONFIG_PATH))
 
     try:
         from PyQt6.QtWidgets import QApplication
     except ImportError:
-        print("PyQt6 is required for the tray applet", file=sys.stderr)
+        print(_("PyQt6 is required for the tray applet"), file=sys.stderr)
         return 1
 
     app = QApplication(sys.argv)
@@ -421,6 +449,14 @@ async def _startup(client: DBusBackupClient, applet: TrayApplet) -> None:
         await client.connect()
     except Exception as exc:  # noqa: BLE001
         log.error("cannot reach the backup service: %s", exc)
+    else:
+        try:
+            language = (await client.get_config()).get("language")
+        except Exception as exc:  # noqa: BLE001 - keep the language chosen so far
+            log.warning("could not read the language setting: %s", exc)
+        else:
+            if language:
+                setup_i18n(language)
     applet.show()
     await applet.refresh()
 

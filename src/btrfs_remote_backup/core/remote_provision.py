@@ -23,6 +23,7 @@ from pathlib import Path
 
 from ..config import Destination
 from ..errors import BtrfsRemoteBackupError, ConfigError
+from ..i18n import Translatable, join_translatable, localized
 from ..journal import audited
 
 #: Seconds ssh/scp wait for the destination to answer before giving up.
@@ -66,21 +67,30 @@ def _remote_error(
     result: subprocess.CompletedProcess[str],
     hints: tuple[str, ...] = (),
 ) -> BtrfsRemoteBackupError:
-    """Build a failure message that leads with the highlighted root cause."""
+    """Build a failure message that leads with the highlighted root cause.
+
+    The message is English in logs and the audit trail and translated where it
+    is shown (see :class:`Translatable`); the tool output stays as it is.
+    """
     stdout = result.stdout or ""
     stderr = result.stderr or ""
-    lines = [
-        f"ROOT CAUSE: {_root_cause(stderr, stdout)}",
-        f"{summary} (exit {result.returncode}): {shlex.join(argv)}",
+    lines: list[object] = [
+        Translatable("ROOT CAUSE: {cause}", cause=_root_cause(stderr, stdout)),
+        Translatable(
+            "{summary} (exit {code}): {command}",
+            summary=summary,
+            code=result.returncode,
+            command=shlex.join(argv),
+        ),
     ]
     output = "\n".join(part for part in (stderr.strip(), stdout.strip()) if part)
     if output:
-        lines.append("output:")
+        lines.append(Translatable("output:"))
         lines.extend(f"  {line}" for line in output.splitlines())
     if hints:
-        lines.append("hints:")
-        lines.extend(f"  - {hint}" for hint in hints)
-    return BtrfsRemoteBackupError("\n".join(lines))
+        lines.append(Translatable("hints:"))
+        lines.extend(Translatable("  - {hint}", hint=hint) for hint in hints)
+    return BtrfsRemoteBackupError(join_translatable(lines))
 
 
 def _check_script(check: str, error: str) -> str:
@@ -98,7 +108,7 @@ def _asset(name: str) -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    raise ConfigError(f"cannot find remote setup asset {name}")
+    raise ConfigError(Translatable("cannot find remote setup asset {name}", name=name))
 
 
 def provision_remote(
@@ -128,11 +138,11 @@ def provision_remote(
     """
 
     if destination.type != "ssh":
-        raise ConfigError("remote provisioning requires an SSH destination")
+        raise ConfigError(Translatable("remote provisioning requires an SSH destination"))
     if not public_key.is_file():
-        raise ConfigError(f"public key does not exist: {public_key}")
+        raise ConfigError(Translatable("public key does not exist: {path}", path=public_key))
     if not admin or any(char.isspace() for char in admin):
-        raise ConfigError("admin must be a user@host SSH target")
+        raise ConfigError(Translatable("admin must be a user@host SSH target"))
     required = (
         "keep_all_hours",
         "keep_hourly",
@@ -142,19 +152,26 @@ def provision_remote(
         "keep_yearly",
     )
     if any(key not in retention for key in required):
-        raise ConfigError("remote provisioning requires a complete retention policy")
+        raise ConfigError(
+            Translatable("remote provisioning requires a complete retention policy")
+        )
 
     setup_script = setup_script or _asset("setup-remote.sh")
     receiver_script = receiver_script or _asset("btrfs-remote-backup-helper")
     uninstall_script = setup_script.with_name("uninstall-remote.sh")
     if not setup_script.is_file() or not receiver_script.is_file():
-        raise ConfigError("remote setup assets are missing")
+        raise ConfigError(Translatable("remote setup assets are missing"))
     if ssh_key is not None and not ssh_key.is_file():
-        raise ConfigError(f"administrator key file does not exist: {ssh_key}")
+        raise ConfigError(
+            Translatable("administrator key file does not exist: {path}", path=ssh_key)
+        )
     if ssh_key is not None and stat.S_IMODE(ssh_key.stat().st_mode) & 0o077:
         raise ConfigError(
-            f"administrator key file {ssh_key} is readable by group/others; "
-            f"ssh refuses such keys -- run: chmod 600 {ssh_key}"
+            Translatable(
+                "administrator key file {path} is readable by group/others; "
+                "ssh refuses such keys -- run: chmod 600 {path}",
+                path=ssh_key,
+            )
         )
 
     # A connect timeout makes an unreachable host fail within seconds instead
@@ -167,11 +184,12 @@ def provision_remote(
         scp += ["-i", str(ssh_key), "-o", "IdentitiesOnly=yes"]
     ssh += [admin]
 
-    def announce(message: str) -> None:
+    def announce(message: Translatable) -> None:
+        # ``echo`` may be a logger (English) or a GUI log (calls localized()).
         if echo is not None:
             echo(message)
         else:
-            print(message)
+            print(localized(message))
 
     def run(
         argv: list[str], *, check: bool = True, forward: bool = True
@@ -194,7 +212,7 @@ def provision_remote(
                 for line in err_lines:
                     print(line, file=sys.stderr)
         if check and result.returncode != 0:
-            raise _remote_error("remote setup command failed", argv, result)
+            raise _remote_error(Translatable("remote setup command failed"), argv, result)
         return result
 
     def preflight(
@@ -207,32 +225,54 @@ def provision_remote(
         result = run(argv, check=False, forward=False)
         if result.returncode != 0:
             raise _remote_error(
-                f"remote setup preflight failed: {summary}", argv, result, hints
+                Translatable("remote setup preflight failed: {summary}", summary=summary),
+                argv,
+                result,
+                hints,
             )
-        announce(f"Preflight: {ok_message}")
+        announce(Translatable("Preflight: {message}", message=ok_message))
         return result
 
-    connection_hints = (
-        "check that the administrator key is the correct private key for "
-        f"{admin}"
-        + (f" (tried {ssh_key})" if ssh_key else ""),
-        "if the key is protected by a passphrase, load it with ssh-add "
-        "before the setup",
-        "verify the public key is listed in ~/.ssh/authorized_keys on the "
-        "destination",
+    key_hint = (
+        Translatable(
+            "check that the administrator key is the correct private key for "
+            "{admin} (tried {key})",
+            admin=admin,
+            key=ssh_key,
+        )
+        if ssh_key
+        else Translatable(
+            "check that the administrator key is the correct private key for {admin}",
+            admin=admin,
+        )
     )
-    announce(f"Preflight: connecting to {admin} (port {destination.port}) …")
+    connection_hints = (
+        key_hint,
+        Translatable(
+            "if the key is protected by a passphrase, load it with ssh-add before the setup"
+        ),
+        Translatable(
+            "verify the public key is listed in ~/.ssh/authorized_keys on the destination"
+        ),
+    )
+    announce(
+        Translatable(
+            "Preflight: connecting to {admin} (port {port}) …",
+            admin=admin,
+            port=destination.port,
+        )
+    )
     preflight(
         ssh + ["true"],
-        f"administrator SSH connection OK ({admin})",
-        f"cannot connect to {admin}",
+        Translatable("administrator SSH connection OK ({admin})", admin=admin),
+        Translatable("cannot connect to {admin}", admin=admin),
         hints=connection_hints,
     )
     uid = (
         preflight(
             ssh + ["id -u"],
-            "checked the remote account",
-            "cannot query the remote account",
+            Translatable("checked the remote account"),
+            Translatable("cannot query the remote account"),
         ).stdout
         or ""
     ).strip()
@@ -240,12 +280,14 @@ def provision_remote(
     if not remote_root:
         preflight(
             ssh + ["sudo -n true"],
-            "root access via passwordless sudo OK",
-            "cannot run commands as root on the destination",
+            Translatable("root access via passwordless sudo OK"),
+            Translatable("cannot run commands as root on the destination"),
             hints=(
-                "allow passwordless sudo for the administrator account "
-                "(e.g. a NOPASSWD rule in /etc/sudoers.d on the destination), "
-                "or use the root account as the administrator",
+                Translatable(
+                    "allow passwordless sudo for the administrator account "
+                    "(e.g. a NOPASSWD rule in /etc/sudoers.d on the destination), "
+                    "or use the root account as the administrator"
+                ),
             ),
         )
     preflight(
@@ -255,8 +297,8 @@ def provision_remote(
                 "btrfs-progs is required on the destination",
             )
         ],
-        "btrfs-progs is available on the destination",
-        "btrfs-progs is required on the destination",
+        Translatable("btrfs-progs is available on the destination"),
+        Translatable("btrfs-progs is required on the destination"),
     )
     preflight(
         ssh + [
@@ -265,8 +307,8 @@ def provision_remote(
                 "realpath is required on the destination",
             )
         ],
-        "realpath is available on the destination",
-        "realpath is required on the destination",
+        Translatable("realpath is available on the destination"),
+        Translatable("realpath is required on the destination"),
     )
     parent = destination.path.parent
     quoted_parent = shlex.quote(str(parent))
@@ -277,10 +319,13 @@ def provision_remote(
                 f"remote destination parent does not exist: {parent}",
             )
         ],
-        f"remote destination parent exists: {parent}",
-        f"remote destination parent does not exist: {parent}",
+        Translatable("remote destination parent exists: {path}", path=parent),
+        Translatable("remote destination parent does not exist: {path}", path=parent),
         hints=(
-            f"create or mount the backup disk at {parent} on the destination first",
+            Translatable(
+                "create or mount the backup disk at {path} on the destination first",
+                path=parent,
+            ),
         ),
     )
     preflight(
@@ -290,11 +335,16 @@ def provision_remote(
                 f"the destination path is not on a usable Btrfs filesystem: {parent}",
             )
         ],
-        f"remote destination is on Btrfs: {parent}",
-        f"the destination path is not on a usable Btrfs filesystem: {parent}",
+        Translatable("remote destination is on Btrfs: {path}", path=parent),
+        Translatable(
+            "the destination path is not on a usable Btrfs filesystem: {path}", path=parent
+        ),
         hints=(
-            f"mount a Btrfs filesystem at {parent} -- btrfs-remote-backup "
-            "stores snapshots as Btrfs subvolumes",
+            Translatable(
+                "mount a Btrfs filesystem at {path} -- btrfs-remote-backup "
+                "stores snapshots as Btrfs subvolumes",
+                path=parent,
+            ),
         ),
     )
 
@@ -400,7 +450,11 @@ def pin_host_key(
             timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return [f"could not fetch the SSH host key for {host}: {exc}"], None
+        return [
+            Translatable(
+                "could not fetch the SSH host key for {host}: {error}", host=host, error=exc
+            )
+        ], None
     lines = [
         line
         for line in (result.stdout or "").splitlines()
@@ -408,13 +462,19 @@ def pin_host_key(
     ]
     if result.returncode != 0 or not lines:
         detail = (result.stderr or "").strip()
-        return [f"ssh-keyscan returned no host key for {host}: {detail or 'no output'}"], None
+        return [
+            Translatable(
+                "ssh-keyscan returned no host key for {host}: {detail}",
+                host=host,
+                detail=detail or "no output",
+            )
+        ], None
     fingerprint = _host_key_fingerprint(lines[0])
     path = Path(known_hosts)
     try:
         existing = path.read_text() if path.is_file() else ""
     except OSError as exc:
-        return [f"could not read {path}: {exc}"], fingerprint
+        return [Translatable("could not read {path}: {error}", path=path, error=exc)], fingerprint
     new_lines = [line for line in lines if line not in existing]
     if not new_lines:
         return [], fingerprint
@@ -427,7 +487,9 @@ def pin_host_key(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
     except (OSError, ValueError, PermissionError) as exc:
-        return [f"could not write {path}: {exc}"], fingerprint
+        return [
+            Translatable("could not write {path}: {error}", path=path, error=exc)
+        ], fingerprint
     return [], fingerprint
 
 
@@ -452,7 +514,7 @@ def run_remote_setup(
     ``result.destination`` is safe to merge into the current configuration.
     """
     if destination.type != "ssh":
-        raise ConfigError("remote setup requires an SSH destination")
+        raise ConfigError(Translatable("remote setup requires an SSH destination"))
     # Only the CLI and the GUI wizards provision a remote, so this is always
     # a user action; "incomplete" means installed but the check failed.
     with audited(
@@ -501,7 +563,9 @@ def _run_remote_setup(
         ssh_key=Path(admin_key).expanduser() if admin_key else None,
         echo=echo,
     )
-    messages = ["Remote receiver installed and retention policy persisted."]
+    messages: list[str] = [
+        Translatable("Remote receiver installed and retention policy persisted.")
+    ]
     warnings: list[str] = []
     errors: list[str] = []
     if destination.known_hosts:
@@ -513,16 +577,22 @@ def _run_remote_setup(
         )
         if fingerprint:
             messages.append(
-                f"Destination host key ({fingerprint}) pinned to {destination.known_hosts}."
+                Translatable(
+                    "Destination host key ({fingerprint}) pinned to {path}.",
+                    fingerprint=fingerprint,
+                    path=destination.known_hosts,
+                )
             )
         warnings.extend(pin_warnings)
     if verify is None:
         from .setup import test_destination_connection as verify
     try:
         verify(destination)
-        messages.append("Destination check after setup: OK")
+        messages.append(Translatable("Destination check after setup: OK"))
     except Exception as exc:  # noqa: BLE001 - a check problem is reported, not fatal
-        errors.append(f"destination check after setup failed: {exc}")
+        errors.append(
+            Translatable("destination check after setup failed: {error}", error=exc)
+        )
     return RemoteSetupResult(
         destination=destination_values(destination),
         messages=tuple(messages),
