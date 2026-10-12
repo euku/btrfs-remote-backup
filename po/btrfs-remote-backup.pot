@@ -571,6 +571,14 @@ msgid "STRATEGY"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
+msgid "TRANSFERRED"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "DURATION"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
 msgid "DETAIL"
 msgstr ""
 
@@ -2387,6 +2395,14 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py
 msgid "Status"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Transferred"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Duration"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py

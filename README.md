@@ -154,7 +154,7 @@ sudo btrfs-remote-backup backup home      # back up one source
 sudo btrfs-remote-backup backup --dry-run # show what would happen, change nothing
 sudo btrfs-remote-backup backup --full    # allow/force a full send
 btrfs-remote-backup list                  # snapshots on both sides
-btrfs-remote-backup status                # recent run history
+btrfs-remote-backup status                # recent run history (size, duration)
 sudo btrfs-remote-backup prune            # apply retention without backing up
 sudo btrfs-remote-backup language de      # interface language: auto, en or de
 ```
@@ -261,7 +261,10 @@ The **Status & Overview** window:
 - A run that a crashed service left behind is marked `interrupted` the next
   time the service starts.
 - **Recent Backup Runs** lists every run, including failed and cancelled
-  ones.
+  ones, with the amount of data transferred (the size of the send stream, also
+  for a run that failed or was cancelled part-way) and how long the run took.
+  `btrfs-remote-backup status` shows the same columns. Runs recorded before
+  this column existed show `—`.
 
 **Snapshot History** lists the snapshots that exist, per source, and shows
 whether each one is kept locally and/or on the destination. It is the GUI

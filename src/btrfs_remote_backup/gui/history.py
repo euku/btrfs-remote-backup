@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 
+from ..core.transfer import format_run_figures
 from ..i18n import N_, _
 from .client import DBusBackupClient
 
@@ -49,15 +51,35 @@ def status_icon(status: str) -> str:
     return STATUS_ICONS.get(status, "dialog-information")
 
 
-def format_run(run: dict[str, str]) -> tuple[str, str, str, str]:
-    """``(when, source, status, detail)`` columns for one run."""
+def _run_duration(run: dict[str, str]) -> float | None:
+    try:
+        started = datetime.fromisoformat(run["started"])
+        finished = datetime.fromisoformat(run["finished"])
+    except (KeyError, ValueError):
+        return None  # still running, or a field is missing
+    return max((finished - started).total_seconds(), 0.0)
+
+
+def format_run(run: dict[str, str]) -> tuple[str, str, str, str, str, str]:
+    """``(when, source, status, size, duration, detail)`` columns for one run."""
     started = run.get("started", "").replace("T", " ")[:19]
     detail = run.get("message") or run.get("snapshot") or ""
     strategy = _word(run.get("strategy") or "")
     if strategy and not run.get("message"):
         detail = f"{strategy}: {detail}" if detail else strategy
     first_line = detail.splitlines()[0] if detail else ""
-    return started, run.get("source", ""), _word(run.get("status", "")), first_line
+    raw_bytes = run.get("bytes_sent", "")
+    size, took = format_run_figures(
+        int(raw_bytes) if raw_bytes.isdigit() else None, _run_duration(run)
+    )
+    return (
+        started,
+        run.get("source", ""),
+        _word(run.get("status", "")),
+        size,
+        took,
+        first_line,
+    )
 
 
 @dataclass(frozen=True)

@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS runs (
     strategy    TEXT,
     parent_name TEXT,
     snapshot    TEXT,
-    message     TEXT
+    message     TEXT,
+    bytes_sent  INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_source_started ON runs (source, started DESC);
@@ -61,6 +62,14 @@ class RunRecord:
     parent_name: str | None
     snapshot: str | None
     message: str | None
+    bytes_sent: int | None = None
+
+    @property
+    def duration(self) -> float | None:
+        """Seconds the run took, or None while it has not finished."""
+        if self.finished is None:
+            return None
+        return max((self.finished - self.started).total_seconds(), 0.0)
 
 
 class StateStore:
@@ -75,11 +84,22 @@ class StateStore:
         self.conn.execute("PRAGMA foreign_keys = ON")
         with closing(self.conn.cursor()):
             self.conn.executescript(SCHEMA)
+        self._add_missing_columns()
         self.conn.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
         )
         self.conn.commit()
+
+    def _add_missing_columns(self) -> None:
+        """Add columns that a database created by an earlier build lacks.
+
+        Only additive: the history is an index, so a column that is missing
+        just shows as unknown for the runs recorded before it existed.
+        """
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(runs)")}
+        if "bytes_sent" not in columns:
+            self.conn.execute("ALTER TABLE runs ADD COLUMN bytes_sent INTEGER")
 
     def __enter__(self) -> StateStore:
         return self
@@ -190,11 +210,13 @@ class StateStore:
         parent_name: str | None = None,
         snapshot: str | None = None,
         message: str | None = None,
+        bytes_sent: int | None = None,
     ) -> None:
         self.conn.execute(
             """
             UPDATE runs SET finished = ?, status = ?, strategy = ?,
-                            parent_name = ?, snapshot = ?, message = ?
+                            parent_name = ?, snapshot = ?, message = ?,
+                            bytes_sent = ?
             WHERE id = ?
             """,
             (
@@ -204,6 +226,7 @@ class StateStore:
                 parent_name,
                 snapshot,
                 message,
+                bytes_sent,
                 run_id,
             ),
         )
@@ -249,6 +272,7 @@ class StateStore:
                 parent_name=row["parent_name"],
                 snapshot=row["snapshot"],
                 message=row["message"],
+                bytes_sent=row["bytes_sent"],
             )
             for row in rows
         ]

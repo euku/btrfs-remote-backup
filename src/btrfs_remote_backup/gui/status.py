@@ -391,8 +391,10 @@ class StatusWindow:  # pragma: no cover - requires a display
         history_box = QGroupBox(_("Recent Backup Runs"))
         history_layout = QVBoxLayout(history_box)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels([_("When"), _("Source"), _("Status"), _("Detail")])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            [_("When"), _("Source"), _("Status"), _("Transferred"), _("Duration"), _("Detail")]
+        )
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
@@ -550,6 +552,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         view = build_view(status)
         self.lbl_title.setText(view.title)
         self.lbl_detail.setText(view.tooltip)
+        # While a backup runs, the progress box repeats this line below.
+        self.lbl_detail.setVisible(status.get("state") != "running")
         self.lbl_destination.setText(view.destination_info)
         self.lbl_destination.setVisible(bool(view.destination_info))
 
@@ -731,14 +735,22 @@ class StatusWindow:  # pragma: no cover - requires a display
 
         self.table.setRowCount(len(runs))
         for row, run in enumerate(runs):
-            when, source, status_str, detail = format_run(run)
+            when, source, status_str, size, took, detail = format_run(run)
             status_item = QTableWidgetItem(status_str)
             status_item.setIcon(QIcon.fromTheme(status_icon(status_str)))
+            figures = []
+            for text in (size, took):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+                figures.append(item)
             for col, item in enumerate(
                 [
                     QTableWidgetItem(when),
                     QTableWidgetItem(source),
                     status_item,
+                    *figures,
                     QTableWidgetItem(detail),
                 ]
             ):

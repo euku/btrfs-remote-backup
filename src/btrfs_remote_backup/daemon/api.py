@@ -226,6 +226,7 @@ class BackupApi:
                 "strategy": run.strategy or "",
                 "snapshot": run.snapshot or "",
                 "message": run.message or "",
+                "bytes_sent": "" if run.bytes_sent is None else str(run.bytes_sent),
             }
             for run in self.restore_service.list_runs(limit or 20)
         ]

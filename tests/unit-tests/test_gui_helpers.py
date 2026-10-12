@@ -93,23 +93,34 @@ def test_status_icons_are_theme_names():
 
 
 def test_format_run_columns():
-    when, source, status, detail = format_run(
+    when, source, status, size, took, detail = format_run(
         {
             "started": "2026-09-05T12:00:00",
+            "finished": "2026-09-05T13:02:03",
             "source": "home",
             "status": "success",
             "strategy": "incremental",
             "snapshot": "2026-09-05_12-00-00",
+            "bytes_sent": str(3 * 1024 * 1024),
         }
     )
     assert when == "2026-09-05 12:00:00"
     assert source == "home"
     assert status == "success"
+    assert size == "3.0 MB"
+    assert took == "1:02:03"
     assert "incremental" in detail
 
 
+def test_format_run_unknown_size_and_running_duration():
+    _when, _source, _status, size, took, _detail = format_run(
+        {"started": "2026-09-05T12:00:00", "finished": "", "bytes_sent": "", "status": "running"}
+    )
+    assert (size, took) == ("—", "—")
+
+
 def test_format_run_prefers_error_message():
-    _when, _source, _status, detail = format_run(
+    _when, _source, _status, _size, _took, detail = format_run(
         {
             "started": "2026-09-05T12:00:00",
             "source": "home",
@@ -121,7 +132,7 @@ def test_format_run_prefers_error_message():
 
 
 def test_format_run_tolerates_missing_fields():
-    assert format_run({}) == ("", "", "", "")
+    assert format_run({}) == ("", "", "", "—", "—", "")
 
 
 # ---- settings -----------------------------------------------------------

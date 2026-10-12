@@ -7,7 +7,7 @@ cover the API: authorisation, delegation and marshalling.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -180,10 +180,15 @@ def test_list_runs_marshals_history(iface, config):
     interface, _, _ = iface
     with StateStore(config.state_path) as state:
         run_id = state.start_run("home", NOW)
-        state.finish_run(run_id, status="success", finished=NOW, strategy="incremental")
+        state.finish_run(
+            run_id, status="success", finished=NOW, strategy="incremental", bytes_sent=42
+        )
+        state.start_run("root", NOW + timedelta(seconds=1))
     rows = interface.list_runs(10)
-    assert rows[0]["source"] == "home"
-    assert rows[0]["status"] == "success"
+    assert rows[1]["source"] == "home"
+    assert rows[1]["status"] == "success"
+    assert rows[1]["bytes_sent"] == "42"
+    assert rows[0]["bytes_sent"] == ""
     assert all(isinstance(v, str) for v in rows[0].values())
 
 

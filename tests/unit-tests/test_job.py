@@ -283,6 +283,28 @@ def test_successful_run_is_recorded(env):
     assert run.strategy == "full"
 
 
+def test_run_history_records_the_bytes_sent(env):
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda *_a: None
+    job.run()
+    assert env.state.recent_runs()[0].bytes_sent == 1024
+
+
+def test_failed_run_records_the_bytes_sent_before_the_failure(env):
+    env.destination.fail_transfer = True
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda *_a: None
+    job.run()
+    run = env.state.recent_runs()[0]
+    assert run.status == "failed"
+    assert run.bytes_sent == 1024
+
+
+def test_run_without_byte_counter_records_unknown_size(env):
+    env.make_job(force_full=True).run()
+    assert env.state.recent_runs()[0].bytes_sent is None
+
+
 def test_local_parents_are_pruned_to_configured_count(env):
     for hours in range(2, 8):
         name = format_timestamp(NOW - timedelta(hours=hours))

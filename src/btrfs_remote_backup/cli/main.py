@@ -30,6 +30,7 @@ from ..core.lock import RunLock
 from ..core.remote import make_destination
 from ..core.retention import plan_local_retention, plan_retention
 from ..core.runner import Runner
+from ..core.transfer import format_run_figures
 from ..errors import BtrfsRemoteBackupError, ConfigError, LockError
 from ..gui.client import BUS_NAME
 from ..i18n import (
@@ -1057,13 +1058,16 @@ def cmd_status(args: argparse.Namespace, config: Config) -> int:
             return 0
         print(
             f"{_('SOURCE'):<12} {_('STARTED'):<20} {_('STATUS'):<16} "
-            f"{_('STRATEGY'):<12} {_('DETAIL')}"
+            f"{_('STRATEGY'):<12} {_('TRANSFERRED'):>11}  {_('DURATION'):>8}  "
+            f"{_('DETAIL')}"
         )
         for run in runs:
             detail = run.message or run.snapshot or ""
+            size, took = format_run_figures(run.bytes_sent, run.duration)
             print(
                 f"{run.source:<12} {run.started:%Y-%m-%d %H:%M:%S}  "
                 f"{run.status:<16} {run.strategy or '-':<12} "
+                f"{size:>11}  {took:>8}  "
                 f"{detail.splitlines()[0] if detail else ''}"
             )
     return 0

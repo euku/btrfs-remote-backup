@@ -561,6 +561,12 @@ msgstr "STRATEGIE"
 msgid "DETAIL"
 msgstr "DETAILS"
 
+msgid "TRANSFERRED"
+msgstr "ÜBERTRAGEN"
+
+msgid "DURATION"
+msgstr "DAUER"
+
 #: src/btrfs_remote_backup/cli/main.py
 msgid "  local  ({count}): {names}"
 msgstr "  lokal  ({count}): {names}"
@@ -2212,6 +2218,12 @@ msgstr "Status"
 #: src/btrfs_remote_backup/gui/status.py
 msgid "Detail"
 msgstr "Details"
+
+msgid "Transferred"
+msgstr "Übertragen"
+
+msgid "Duration"
+msgstr "Dauer"
 
 #: src/btrfs_remote_backup/gui/status.py
 msgid "paused"

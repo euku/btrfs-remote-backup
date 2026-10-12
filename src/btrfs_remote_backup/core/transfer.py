@@ -554,6 +554,13 @@ def format_duration(seconds: float) -> str:
     return f"{m:d}:{s:02d}"
 
 
+def format_run_figures(bytes_sent: int | None, duration: float | None) -> tuple[str, str]:
+    """``(size, duration)`` history columns of one run; ``—`` where unknown."""
+    size = format_bytes(bytes_sent) if bytes_sent is not None else "—"
+    took = format_duration(duration) if duration is not None else "—"
+    return size, took
+
+
 def estimate_remaining(bytes_sent: int, bps: float, elapsed: float) -> str | None:
     """Estimate remaining time; returns None when not enough data."""
     if bps < 1 or elapsed < 1 or bytes_sent < 65536:

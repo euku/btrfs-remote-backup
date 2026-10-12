@@ -228,6 +228,31 @@ def test_backup_dry_run_records_history(config_file, capsys):
     out = capsys.readouterr().out
     assert "success" in out
     assert "home" in out
+    assert "TRANSFERRED" in out
+    assert "DURATION" in out
+
+
+def test_status_shows_size_and_duration(config_file, capsys):
+    from datetime import datetime, timedelta
+    from pathlib import Path
+
+    from btrfs_remote_backup.config import load_config
+    from btrfs_remote_backup.state import StateStore
+
+    path = config_file()
+    started = datetime(2026, 9, 5, 12, 0, 0)
+    with StateStore(load_config(Path(path)).state_path) as state:
+        run_id = state.start_run("home", started)
+        state.finish_run(
+            run_id,
+            status="success",
+            finished=started + timedelta(minutes=2, seconds=5),
+            bytes_sent=5 * 1024 * 1024,
+        )
+    assert main(["-c", path, "status"]) == 0
+    row = capsys.readouterr().out.splitlines()[1]
+    assert "5.0 MB" in row
+    assert "2:05" in row
 
 
 def test_unknown_source_is_a_config_error(config_file):

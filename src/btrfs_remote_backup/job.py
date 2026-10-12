@@ -80,6 +80,9 @@ class BackupJob:
     #: Bytes reaching a local destination disk; adds the real write rate to
     #: the progress message (see core/diskio.py).
     write_meter: WriteMeter | None = field(default=None, repr=False)
+    #: Size of the send stream so far, for the run history (also of failed or
+    #: cancelled runs); None when no byte-counting transfer ran.
+    bytes_sent: int | None = field(default=None, init=False, repr=False)
 
     # ---- helpers ---------------------------------------------------------
 
@@ -225,6 +228,7 @@ class BackupJob:
 
         def tp_progress(bytes_sent: int, bps: float, elapsed: float) -> None:
             nonlocal last_disk
+            self.bytes_sent = bytes_sent
             if not self.on_progress:
                 return
             state = "paused" if self.control is not None and self.control.paused else strategy
@@ -375,6 +379,7 @@ class BackupJob:
                 run_id,
                 status="success",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 parent_name=parent_name,
                 snapshot=self.snapshot_name,
@@ -396,6 +401,7 @@ class BackupJob:
                 run_id,
                 status="cancelled",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 parent_name=parent_name,
                 message=str(exc),
@@ -415,6 +421,7 @@ class BackupJob:
                 run_id,
                 status="needs-full-send",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 message=str(exc),
             )
@@ -431,6 +438,7 @@ class BackupJob:
                 run_id,
                 status="failed",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 parent_name=parent_name,
                 message=str(exc),
