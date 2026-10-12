@@ -86,11 +86,25 @@ class BackupApi:
     ) -> None:
         self.manager = manager
         self.authorizer = authorizer
+        # An injected service (tests) is kept; the default one follows reloads.
+        self._own_restore = restore is None
         self.restore_service = restore or RestoreService(manager.config)
+
+    def _refresh_config(self) -> None:
+        """Adopt an edited configuration file before acting on it.
+
+        GetStatus is polled by the tray and the status window, so a changed
+        destination is re-checked within seconds of being saved.
+        """
+        self.manager.reload_config_if_changed()
+        # Compared by identity: a reload may also happen inside manager.start().
+        if self._own_restore and self.restore_service.config is not self.manager.config:
+            self.restore_service = RestoreService(self.manager.config)
 
     # ---- status ----------------------------------------------------------
 
     def get_status(self) -> dict[str, str]:
+        self._refresh_config()
         return self.manager.status.as_dict()
 
     def status_value(self) -> str:
@@ -104,6 +118,7 @@ class BackupApi:
         return self.manager.status.last_error
 
     def sources(self) -> list[str]:
+        self._refresh_config()
         return [source.name for source in self.manager.config.sources]
 
     # ---- control ---------------------------------------------------------
@@ -123,6 +138,7 @@ class BackupApi:
         the timer to create a second backup engine.
         """
         await self.authorizer.check(ACTION_BACKUP)
+        self._refresh_config()
         if self.manager.is_paused:
             log.info("scheduled backup skipped: backups are paused")
             return False
@@ -165,6 +181,7 @@ class BackupApi:
     # ---- inventory -------------------------------------------------------
 
     def list_snapshots(self, source: str) -> list[dict[str, str]]:
+        self._refresh_config()
         return [
             {
                 "source": s.source,
@@ -184,6 +201,7 @@ class BackupApi:
         thread: the event loop must stay free for CancelBackup and status.
         """
         await self.authorizer.check(ACTION_BACKUP)
+        self._refresh_config()
         from ..core.btrfs import Btrfs
         from ..core.remote import make_destination
         from ..core.runner import Runner
@@ -198,6 +216,7 @@ class BackupApi:
         )
 
     def list_runs(self, limit: int) -> list[dict[str, str]]:
+        self._refresh_config()
         return [
             {
                 "source": run.source,
@@ -215,12 +234,14 @@ class BackupApi:
 
     async def browse(self, source: str, name: str, subpath: str) -> list[dict[str, str]]:
         await self.authorizer.check(ACTION_RESTORE)
+        self._refresh_config()
         return [entry.as_dict() for entry in self.restore_service.browse(source, name, subpath)]
 
     async def restore_paths(
         self, source: str, name: str, paths: list[str], target: str, overwrite: bool
     ) -> str:
         await self.authorizer.check(ACTION_RESTORE)
+        self._refresh_config()
         result = self.restore_service.restore_paths(
             source, name, list(paths), target or None, overwrite=overwrite
         )
@@ -228,6 +249,7 @@ class BackupApi:
 
     async def restore_subvolume(self, source: str, name: str) -> str:
         await self.authorizer.check(ACTION_RESTORE)
+        self._refresh_config()
         return str(self.restore_service.restore_subvolume(source, name))
 
     # ---- configuration ---------------------------------------------------

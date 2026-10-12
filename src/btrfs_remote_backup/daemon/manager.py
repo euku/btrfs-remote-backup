@@ -130,6 +130,8 @@ class JobManager:
         self._control = TransferControl()
         self._lock = threading.Lock()
         self._destination_check_enabled = False
+        self._check_generation = 0
+        self._config_stamp = self._stat_config()
         self._load_last_success()
 
     # ---- observation -----------------------------------------------------
@@ -186,21 +188,85 @@ class JobManager:
         permissions, unreachable host) even when no backup has run yet.
         """
         self._destination_check_enabled = True
+        self._check_generation += 1
         self.status.destination_check = "pending"
         threading.Thread(
-            target=self._check_destination, name="destination-check", daemon=True
+            target=self._check_destination,
+            args=(self._check_generation,),
+            name="destination-check",
+            daemon=True,
         ).start()
 
-    def _check_destination(self) -> None:
+    def _check_destination(self, generation: int | None = None) -> None:
         try:
             destination = make_destination(self.config.destination, Runner())
             warnings = destination.check_reachable()
-            self.status.destination_check = "reachable"
-            self.status.destination_error = "\n".join(warnings)
+            result, error = "reachable", "\n".join(warnings)
         except Exception as exc:  # noqa: BLE001 - any failure is worth showing
-            self.status.destination_check = "failed"
-            self.status.destination_error = str(exc)
+            result, error = "failed", str(exc)
+        # An SSH check can hang until its connect timeout; by then a newer
+        # check (e.g. for a just-configured destination) may have reported.
+        if generation is not None and generation != self._check_generation:
+            log.debug("discarding an outdated destination check result")
+            return
+        self.status.destination_check = result
+        self.status.destination_error = error
         self._publish()
+
+    # ---- configuration -----------------------------------------------------
+
+    def _stat_config(self) -> tuple[int, int, int] | None:
+        if self.config_path is None:
+            return None
+        try:
+            st = self.config_path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def _reload_locked(self) -> Config | None:
+        """Adopt the file on disk if it changed; returns the replaced config.
+
+        The CLI setup, the wizards and the settings window write the file
+        directly.  Without this the daemon would keep backing up to (and
+        health-checking) the destination it was started with.  Caller holds
+        ``self._lock``; never called during a run, so a job keeps one config.
+        """
+        if self.config_path is None or self.is_running:
+            return None
+        stamp = self._stat_config()
+        if stamp is None or stamp == self._config_stamp:
+            return None
+        # Remember the stamp even when loading fails, so a broken file is
+        # reported once rather than on every status poll.
+        self._config_stamp = stamp
+        from ..config import load_config
+
+        try:
+            config = load_config(self.config_path)
+        except Exception as exc:  # noqa: BLE001 - keep running on the old config
+            log.warning("cannot reload %s, keeping the loaded configuration: %s",
+                        self.config_path, exc)
+            return None
+        old, self.config = self.config, config
+        log.info("configuration reloaded from %s", self.config_path)
+        return old
+
+    def _after_reload(self, old: Config | None) -> bool:
+        if old is None:
+            return False
+        if old.destination != self.config.destination and self._destination_check_enabled:
+            # The published result belongs to the old destination.
+            self.status.destination_error = ""
+            self.start_destination_check()
+            self._publish()
+        return True
+
+    def reload_config_if_changed(self) -> bool:
+        """Pick up an edited configuration file while idle.  True if reloaded."""
+        with self._lock:
+            old = self._reload_locked()
+        return self._after_reload(old)
 
     def update_config(self, config: Config) -> None:
         """Replace validated runtime configuration when the daemon is idle."""
@@ -212,6 +278,7 @@ class JobManager:
                 from ..core.setup import config_to_dict, save_config_toml
 
                 save_config_toml(config_to_dict(config), self.config_path)
+                self._config_stamp = self._stat_config()
             self.config = config
 
     def update_retention(self, policy) -> None:
@@ -288,6 +355,7 @@ class JobManager:
         with self._lock:
             if self.is_running:
                 return False
+            old = self._reload_locked()
             self._control = TransferControl()
             # Set before the thread starts, so an immediately following start()
             # cannot slip in before the worker marks itself active.
@@ -303,7 +371,8 @@ class JobManager:
             except BaseException:
                 self._active.clear()
                 raise
-            return True
+        self._after_reload(old)
+        return True
 
     def run_sync(
         self, sources: Iterable[str] | None = None, *, force_full: bool = False

@@ -77,6 +77,11 @@ entries (which subvolumes to protect) and the `[destination]` block (where they
 go). [`data/config/config.example.toml`](data/config/config.example.toml) is the
 full schema.
 
+The daemon picks up an edited file without a restart: the next status poll,
+backup or restore request reloads it while no backup is running, and a changed
+destination is checked again right away. A file that fails to load is logged
+and the previous configuration stays in use.
+
 The destination path has one key per destination type: `remote_path` is used
 when `type = "ssh"` and `local_path` when `type = "local"`. Both may be set, so
 switching the type keeps the other path. The former single `path` key is no

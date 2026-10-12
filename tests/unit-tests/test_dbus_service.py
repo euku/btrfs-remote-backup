@@ -407,3 +407,32 @@ async def test_list_all_snapshots_denied(config):
     interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
     with pytest.raises(NotAuthorized):
         await interface.list_all_snapshots()
+
+
+def test_status_follows_an_edited_destination(config, tmp_path):
+    # Regression: after switching the destination in the config file the
+    # status window kept showing the old destination's check result.
+    from dataclasses import replace
+
+    from btrfs_remote_backup.core.setup import config_to_dict, save_config_toml
+
+    path = tmp_path / "config.toml"
+    save_config_toml(config_to_dict(config), path)
+    manager = JobManager(config, clock=lambda: NOW, config_path=path)
+    manager._destination_check_enabled = True
+    manager.status.destination_check = "failed"
+    manager.status.destination_error = "destination request failed: ssh://old"
+    interface = BackupApi(manager, RecordingAuthorizer())
+
+    new_dest = tmp_path / "new-dest"
+    (new_dest / "home").mkdir(parents=True)
+    save_config_toml(
+        config_to_dict(replace(config, destination=Destination(type="local", path=new_dest))),
+        path,
+    )
+
+    status = interface.get_status()
+    assert "ssh://old" not in status["destination_error"]
+    assert status["destination_check"] in {"pending", "reachable"}
+    assert manager.config.destination.path == new_dest
+    assert interface.restore_service.destination.describe().endswith(str(new_dest))
