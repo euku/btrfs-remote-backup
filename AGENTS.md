@@ -144,12 +144,7 @@ The repo file `remote/btrfs-remote-backup-helper` is installed under the
    retention candidate.
 9. **Retention and parent selection are pure functions**; inject `now`
    instead of reading the clock.
-10. **No migration code.** Config v2 and the `BRB/1` deployment are a
-    deliberate clean break: users reinstall and run setup again, and old
-    configs, state, keys and remote data are not adopted. Do not add
-    compatibility layers, legacy helper modes (`bare-helper`/`sudo-helper`),
-    or `migrate`/`adopt` commands.
-11. **Polkit is the local authorization boundary**: backup for active
+10. **Polkit is the local authorization boundary**: backup for active
     sessions; restore and configuration changes need admin. New D-Bus methods
     must go through `daemon/authz.py`.
 
