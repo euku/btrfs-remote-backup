@@ -232,17 +232,7 @@ class BackupJob:
             control=self.control,
         )
         if not result.ok:
-            details = []
-            if result.send_returncode != 0:
-                details.append(
-                    f"btrfs send exited {result.send_returncode}: {result.send_stderr}"
-                )
-            if result.receive_returncode != 0:
-                details.append(
-                    f"btrfs receive exited {result.receive_returncode}: "
-                    f"{result.receive_stderr}"
-                )
-            raise TransferError("; ".join(details))
+            raise TransferError(result.describe())
         self._progress("transfer", "stream complete")
 
     def finalize(self) -> None:

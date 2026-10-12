@@ -12,6 +12,7 @@ import os
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -46,6 +47,37 @@ class TransferResult:
     @property
     def ok(self) -> bool:
         return self.send_returncode == 0 and self.receive_returncode == 0
+
+    def describe(self) -> str:
+        """One failure message, receive first, keeping both stages apart.
+
+        A receiver that dies makes the sender fail with SIGPIPE, so the
+        receive error is the cause and goes first.  btrfs prints its
+        ``At subvol …`` progress line before the real ``ERROR:`` line, and
+        status summaries show only the first line, so that noise is dropped.
+        """
+        details = []
+        if self.receive_returncode != 0:
+            details.append(
+                f"btrfs receive exited {self.receive_returncode}: "
+                f"{_error_lines(self.receive_stderr)}"
+            )
+        if self.send_returncode == -signal.SIGPIPE and self.receive_returncode != 0:
+            details.append("btrfs send stopped because the receiver exited")
+        elif self.send_returncode != 0:
+            details.append(
+                f"btrfs send exited {self.send_returncode}: {_error_lines(self.send_stderr)}"
+            )
+        return "; ".join(details)
+
+
+def _error_lines(stderr: str) -> str:
+    lines = [
+        line.strip()
+        for line in stderr.splitlines()
+        if line.strip() and not line.startswith(("At subvol ", "At snapshot "))
+    ]
+    return " ".join(lines) or stderr.strip()
 
 
 def build_pipeline(

@@ -13,9 +13,16 @@ Restart=on-failure
 RestartSec=10
 
 # Hardening. btrfs send/receive and snapshot creation need CAP_SYS_ADMIN, and
-# reading every file to snapshot needs CAP_DAC_READ_SEARCH; nothing else.
+# reading every file to snapshot needs CAP_DAC_READ_SEARCH. A local btrfs
+# receive recreates every file as its owner had it: it writes into directories
+# owned by other users (CAP_DAC_OVERRIDE), chowns and chmods them (CAP_CHOWN,
+# CAP_FOWNER), keeps setuid/setgid bits (CAP_FSETID; without it the kernel
+# strips them silently), restores file capabilities such as ping's
+# security.capability (CAP_SETFCAP) and device nodes (CAP_MKNOD).
+# RestrictSUIDSGID= must stay off for the same reason: it makes the receive of
+# any setuid binary or setgid directory fail with EPERM.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_SETFCAP CAP_MKNOD
 ProtectSystem=strict
 ProtectHome=read-only
 # Tells the code it runs inside this sandbox (see core/remote.py).
@@ -29,7 +36,6 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM

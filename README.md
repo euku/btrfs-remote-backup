@@ -105,14 +105,10 @@ allow it with `sudo systemctl edit btrfs-remote-backup-daemon`:
 ReadWritePaths=/srv/backup-disk
 ```
 
-The daemon also lacks `CAP_DAC_OVERRIDE`, so the backup directory must belong to
-root. A disk moved over from another machine, for example from an SSH backup
-host, keeps that machine's user IDs; fix them with
-`sudo chown -R root:root <local_path>` (`received_uuid`s stay intact, so
-incremental backups continue). `btrfs-remote-backup check`, the connection test
-in the setup wizard and settings, and the tray's destination status warn about
-both problems (restoring still works); a failing backup names the cause
-and the fix instead of a bare `mkdir` error.
+`btrfs-remote-backup check`, the connection test in the setup wizard and
+settings, and the tray's destination status warn about a read-only destination
+(restoring still works); a failing backup names the cause and the fix instead
+of a bare `mkdir` error.
 
 ### Language
 

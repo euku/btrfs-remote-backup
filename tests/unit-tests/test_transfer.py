@@ -163,6 +163,34 @@ def test_failing_receiver_is_distinguishable():
     assert "recv boom" in result.receive_stderr
 
 
+def test_describe_leads_with_receive_error_and_drops_progress_lines():
+    # Regression: the CLI showed only "At subvol …" and hid the ERROR line.
+    result = transfer.TransferResult(
+        send_returncode=-13,
+        receive_returncode=1,
+        send_stderr="At subvol /snaps/home/2026-10-12_09-40-13",
+        receive_stderr=(
+            "At subvol 2026-10-12_09-40-13\n"
+            "ERROR: rename o258-16-0 -> eugo/.face.icon failed: Permission denied"
+        ),
+    )
+    assert result.describe() == (
+        "btrfs receive exited 1: "
+        "ERROR: rename o258-16-0 -> eugo/.face.icon failed: Permission denied; "
+        "btrfs send stopped because the receiver exited"
+    )
+
+
+def test_describe_keeps_a_failing_sender_separate():
+    result = transfer.TransferResult(
+        send_returncode=1,
+        receive_returncode=0,
+        send_stderr="At subvol /snaps/a\nERROR: send ioctl failed",
+        receive_stderr="",
+    )
+    assert result.describe() == "btrfs send exited 1: ERROR: send ioctl failed"
+
+
 # ---- progress, cancel and pause -------------------------------------------
 
 # A producer that writes forever and a receiver that reads forever: only a

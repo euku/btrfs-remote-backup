@@ -239,7 +239,6 @@ class _Statvfs:
 def test_local_write_problems_reports_read_only_daemon_sandbox(tmp_path):
     errors, warnings = local_write_problems(
         tmp_path / "backup" / "home" / "transfer",
-        euid=0,
         in_daemon=True,
         tree=tmp_path / "backup",
         statvfs=lambda path: _Statvfs(read_only=True),
@@ -253,35 +252,28 @@ def test_local_write_problems_reports_read_only_daemon_sandbox(tmp_path):
 def test_local_write_problems_warns_outside_writable_paths_only_outside_daemon():
     writable = _Statvfs(read_only=False)
     _, warnings = local_write_problems(
-        Path("/srv/backup"), euid=1000, in_daemon=False, statvfs=lambda p: writable
+        Path("/srv/backup"), in_daemon=False, statvfs=lambda p: writable
     )
     assert "outside the daemon's writable paths" in warnings[0]
     for path in ("/media/user/disk/backup", "/run/media/user/disk", "/mnt/backup"):
         assert local_write_problems(
-            Path(path), euid=1000, in_daemon=False, statvfs=lambda p: writable
+            Path(path), in_daemon=False, statvfs=lambda p: writable
         ) == ([], [])
     # Inside the daemon the sandbox itself is visible through statvfs.
     assert local_write_problems(
-        Path("/srv/backup"), euid=1000, in_daemon=True, statvfs=lambda p: writable
+        Path("/srv/backup"), in_daemon=True, statvfs=lambda p: writable
     ) == ([], [])
 
 
-def test_local_write_problems_rejects_foreign_owner_for_root(tmp_path):
-    # A disk moved from another machine keeps that machine's UIDs; the daemon
-    # has no CAP_DAC_OVERRIDE, so root cannot write into such a directory.
+def test_local_write_problems_accepts_foreign_owner(tmp_path):
+    # Regression: the daemon keeps CAP_DAC_OVERRIDE (btrfs receive writes into
+    # the user-owned directories it recreates), so a disk with another
+    # machine's UIDs is writable and must not be reported.
     backup = tmp_path / "backup"
     backup.mkdir(mode=0o700)
-    if backup.stat().st_uid == 0:
-        pytest.skip("needs a non-root owned directory")
     writable = _Statvfs(read_only=False)
-    errors, _ = local_write_problems(
-        backup, euid=0, in_daemon=True, statvfs=lambda p: writable
-    )
-    assert f"owned by uid {backup.stat().st_uid}, not root" in errors[0]
-    assert f"sudo chown -R root:root {backup}" in errors[0]
-    # Not root: ownership is not the daemon's problem.
     assert local_write_problems(
-        backup, euid=backup.stat().st_uid, in_daemon=True, statvfs=lambda p: writable
+        backup, in_daemon=True, statvfs=lambda p: writable
     ) == ([], [])
 
 
@@ -291,7 +283,6 @@ def test_local_ensure_dirs_names_read_only_cause(tmp_path, runner, monkeypatch):
     runner.expect("mkdir", returncode=1, stderr="mkdir: cannot create: Read-only file system")
     monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
     monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=True))
-    monkeypatch.setattr(remote_module.os, "geteuid", lambda: 1000)
     dest = LocalDestination(Destination(type="local", path=root), runner)
     with pytest.raises(RemoteError) as error:
         dest.ensure_dirs("home")
@@ -308,7 +299,6 @@ def test_local_ensure_dirs_reports_other_mkdir_failures(tmp_path, runner, monkey
     runner.expect("mkdir", returncode=1, stderr="mkdir: No space left on device")
     monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
     monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=False))
-    monkeypatch.setattr(remote_module.os, "geteuid", lambda: 1000)
     with pytest.raises(RemoteError, match="cannot create .*: mkdir: No space left on device"):
         LocalDestination(Destination(type="local", path=root), runner).ensure_dirs("home")
 

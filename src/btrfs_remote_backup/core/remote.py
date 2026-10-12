@@ -16,7 +16,6 @@ import logging
 import os
 import shlex
 import shutil
-import stat
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -77,7 +76,6 @@ def _nearest_existing(path: Path) -> Path:
 def local_write_problems(
     path: Path,
     *,
-    euid: int | None = None,
     in_daemon: bool | None = None,
     tree: Path | None = None,
     statvfs: Callable[[Path], os.statvfs_result] | None = None,
@@ -85,13 +83,11 @@ def local_write_problems(
     """Explain why the daemon could not write below ``path``.
 
     Returns ``(errors, warnings)``; each is a single line, cause first, then
-    the fix, because status summaries show only the first line.  Ownership
-    matters only for root: the daemon's capability set has no
-    ``CAP_DAC_OVERRIDE``, so root cannot write into another user's directory
-    (typically a disk moved over from another machine with different UIDs).
+    the fix, because status summaries show only the first line.  Ownership is
+    no problem: the daemon keeps ``CAP_DAC_OVERRIDE`` because btrfs receive
+    must write into the user-owned directories it recreates.
     ``tree`` is the directory the hints tell the user to fix (default ``path``).
     """
-    euid = os.geteuid() if euid is None else euid
     if in_daemon is None:
         in_daemon = os.environ.get(DAEMON_ENV) == "1"
     errors: list[str] = []
@@ -116,17 +112,6 @@ def local_write_problems(
             f"({', '.join(str(p) for p in DAEMON_WRITABLE_PATHS)}); backups will fail "
             "as read-only unless you " + _READ_ONLY_HINT.format(path=tree or path)
         )
-    if euid == 0:
-        try:
-            st = existing.stat()
-        except OSError:
-            st = None
-        if st is not None and st.st_uid != 0 and not st.st_mode & stat.S_IWOTH:
-            errors.append(
-                f"destination {existing} is owned by uid {st.st_uid}, not root; "
-                "the backup daemon cannot write into it; "
-                f"run: sudo chown -R root:root {tree or path}"
-            )
     return errors, warnings
 
 
