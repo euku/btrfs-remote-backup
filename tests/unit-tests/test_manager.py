@@ -255,6 +255,43 @@ def test_status_as_dict_is_all_strings(manager):
     assert data["state"] == "idle"
 
 
+
+class CountingMeter:
+    """Stands in for core.diskio.WriteMeter."""
+
+    def __init__(self) -> None:
+        self.value = 0
+
+    def written(self) -> int:
+        return self.value
+
+
+def test_disk_written_is_empty_without_a_meter(manager):
+    assert manager.status.as_dict()["disk_written"] == ""
+
+
+def test_disk_written_is_read_live_during_the_run_and_dropped_after(manager, monkeypatch):
+    meter = CountingMeter()
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.remote.LocalDestination.write_meter", lambda _self: meter
+    )
+    seen: dict[str, object] = {}
+
+    def fake_run(self):
+        seen["job_meter"] = self.write_meter
+        meter.value = 1000
+        seen["first"] = manager.status.as_dict()["disk_written"]
+        # The disk keeps writing after the last progress event (finalize).
+        meter.value = 5000
+        seen["later"] = manager.status.as_dict()["disk_written"]
+        return JobResult(source=self.source.name, status="success")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
+    manager.run_sync()
+    assert seen == {"job_meter": meter, "first": "1000", "later": "5000"}
+    assert manager.status.write_meter is None
+    assert manager.status.as_dict()["disk_written"] == ""
+
 # ---- ever_ran: distinguishing "never ran" from "failed" --------------------
 
 

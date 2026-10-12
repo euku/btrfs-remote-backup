@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from btrfs_remote_backup.gui.history import build_inventory, describe_counts, status_icon
 from btrfs_remote_backup.gui.presenter import build_view, status_buttons
 from btrfs_remote_backup.gui.progress import (
     SpeedSampler,
+    TransferMonitor,
+    chart_title,
     nice_ceiling,
+    progress_title,
     speed_axis,
+    stall_warning,
     time_axis,
 )
 from btrfs_remote_backup.gui.window_state import state_file
@@ -32,6 +38,58 @@ def test_stuck_counter_reads_as_zero_and_stalled():
     assert sampler.current == 0.0
     assert sampler.stalled_for(39.0) == 38.0
 
+
+
+def test_monitor_shows_the_last_second_not_an_average():
+    monitor = TransferMonitor()
+    base = {"state": "running", "source": "home", "stage": "transfer"}
+    monitor.update(0.0, {**base, "bytes_sent": "0", "disk_written": "0"})
+    # Page-cache burst, then the stream stalls while the disk keeps writing.
+    burst = monitor.update(1.0, {**base, "bytes_sent": "500", "disk_written": "10"})
+    assert (burst.speed, burst.disk_speed) == (500.0, 10.0)
+    stall = monitor.update(2.0, {**base, "bytes_sent": "500", "disk_written": "20"})
+    assert (stall.speed, stall.disk_speed) == (0.0, 10.0)
+    assert stall.has_disk
+    assert [bps for _ago, bps in monitor.chart_points(2.0, stall)] == [0.0, 10.0, 10.0]
+
+
+def test_monitor_without_disk_counter_uses_the_stream():
+    monitor = TransferMonitor()
+    monitor.update(0.0, {"bytes_sent": "0", "disk_written": ""})
+    figures = monitor.update(1.0, {"bytes_sent": "300", "disk_written": ""})
+    assert figures.disk_speed is None and not figures.has_disk
+    assert [bps for _ago, bps in monitor.chart_points(1.0, figures)] == [0.0, 300.0]
+
+
+def test_a_writing_disk_is_not_a_stalled_transfer():
+    monitor = TransferMonitor()
+    base = {"stage": "transfer", "bytes_sent": "100"}
+    for t in range(40):
+        figures = monitor.update(float(t), {**base, "disk_written": str(t * 1000)})
+    assert figures.stalled == 0.0
+    assert stall_warning(figures) is None
+
+
+def test_stall_warning_after_thirty_quiet_seconds():
+    monitor = TransferMonitor()
+    for t in range(32):
+        figures = monitor.update(float(t), {"stage": "transfer", "bytes_sent": "100"})
+    assert "No data has been transferred for 0:31" in stall_warning(figures)
+    assert stall_warning(replace(figures, paused=True)) is None
+    assert stall_warning(replace(figures, stage="finalize")) is None
+
+
+def test_progress_title():
+    monitor = TransferMonitor()
+    figures = monitor.update(0.0, {"source": "home", "message": "checking"})
+    assert progress_title(figures) == "Backing up home — checking"
+    assert progress_title(replace(figures, paused=True)) == "Backing up home — paused"
+    assert progress_title(replace(figures, source="", message="")) == "Backing up"
+
+
+def test_chart_title_names_what_is_plotted():
+    assert chart_title(False, 60) == "Speed (last 60 seconds):"
+    assert chart_title(True, 60) == "Written to disk (last 60 seconds):"
 
 def test_counter_restart_for_the_next_source_is_not_negative():
     sampler = SpeedSampler()

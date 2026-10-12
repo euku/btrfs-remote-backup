@@ -162,6 +162,19 @@ sudo btrfs-remote-backup language de      # interface language: auto, en or de
 Exit codes: `0` success, `1` a backup failed, `2` another run holds the lock,
 `3` configuration error.
 
+While `backup` waits for the daemon it shows the same progress as the status
+window, on stderr: a line per step, then the bytes sent, the speed and, for a
+local destination, the rate written to disk, each for the last second, plus
+the elapsed time:
+
+```text
+Backing up home — full send: btrfs send /mnt/btrfs_snapshots/home/… | btrfs receive …
+  Sent: 12.4 GB   Speed: 0 B/s   Written to disk: 10.6 MB/s   Elapsed: 21:07
+```
+
+On a terminal the figures are one line updated every second. Redirected to a
+file or pipe they are printed every 10 seconds instead. `--quiet` hides them.
+
 ### Restoring
 
 ```bash
@@ -212,10 +225,29 @@ The **Status & Overview** window:
 
 - While a backup runs, it shows the bytes sent, the speed and the elapsed
   time. A chart plots the speed over the last 60 seconds, with a time axis
-  and a speed axis, and it advances once per second.
+  and a speed axis, and it advances once per second. The figures are those
+  of the last second, not an average.
   - A transfer that is stuck shows a speed of 0.
   - After 30 seconds without any data, the window warns that the connection
     may be stalled.
+- For a **local destination** the window also shows **Written to disk**,
+  the rate at which data actually reaches the destination disk, and the
+  chart plots that rate. The transfer speed alone is misleading there:
+  `btrfs receive` first writes into the system's write cache, so the stream
+  races ahead until the cache is full and then stops (speed 0) while a slow
+  disk, typically on USB, catches up. The disk rate stays steady, and it
+  keeps showing the remaining write-back after the stream has ended, while
+  the snapshot is finalized. A disk that is still writing does not count as
+  stalled. During the transfer the tray tooltip shows the disk rate too.
+  - The daemon measures what its own processes write to the disk, from the
+    `io.stat` of its cgroup (the unit sets `IOAccounting=yes`). Btrfs
+    metadata written back by kernel threads is partly not attributed, so
+    the figure can be up to about 10 % below the device's total.
+  - Without cgroup I/O accounting (for example `--oneshot` outside the
+    service) it uses the device's write counter, which includes other
+    writers to the same disk.
+  - An SSH destination's disk is not visible to the client. There the window
+    shows the stream rate only.
 - **Cancel Backup** stops the run immediately. The running `btrfs send |
   receive` pipeline is terminated and the partial snapshot is rolled back.
   The run is recorded as `cancelled`, not as a failure.

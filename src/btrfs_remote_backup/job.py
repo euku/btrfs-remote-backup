@@ -11,6 +11,7 @@ can forward the same events over D-Bus without touching this module.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from .config import Config, Source
 from .core.btrfs import Btrfs
+from .core.diskio import WriteMeter
 from .core.parents import ParentMatch, explain_no_parent, resolve_parent
 from .core.remote import DestinationBackend
 from .core.retention import plan_local_retention, plan_retention
@@ -75,6 +77,9 @@ class BackupJob:
     on_progress: ProgressCallback | None = field(default=None, repr=False)
     #: Cancels or pauses the run from another thread (the daemon's D-Bus loop).
     control: TransferControl | None = field(default=None, repr=False)
+    #: Bytes reaching a local destination disk; adds the real write rate to
+    #: the progress message (see core/diskio.py).
+    write_meter: WriteMeter | None = field(default=None, repr=False)
 
     # ---- helpers ---------------------------------------------------------
 
@@ -215,13 +220,26 @@ class BackupJob:
         strategy = "incremental" if parent else "full"
         self._progress("transfer", f"{strategy} send: {render_pipeline(stages)}")
 
+        meter = self.write_meter
+        last_disk = (time.monotonic(), meter.written() if meter else 0)
+
         def tp_progress(bytes_sent: int, bps: float, elapsed: float) -> None:
+            nonlocal last_disk
             if not self.on_progress:
                 return
             state = "paused" if self.control is not None and self.control.paused else strategy
+            if meter is None:
+                rate = _format_speed(bps)
+            else:
+                # The stream rate jumps between page-cache bursts and 0 while
+                # a slow disk drains; the disk's own rate is what is happening.
+                now, disk = time.monotonic(), meter.written()
+                disk_bps = max(disk - last_disk[1], 0) / max(now - last_disk[0], 1e-6)
+                last_disk = (now, disk)
+                rate = f"writing {_format_speed(disk_bps)} to disk"
             msg = (
                 f"{state}: {_format_bytes(bytes_sent)} sent, "
-                f"{_format_speed(bps)}, {_format_duration(elapsed)} elapsed"
+                f"{rate}, {_format_duration(elapsed)} elapsed"
             )
             self.on_progress("transfer", msg, bytes_sent, bps, elapsed)
 

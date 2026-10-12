@@ -11,6 +11,9 @@ Type=simple
 ExecStart=/usr/bin/btrfs-remote-backup-daemon
 Restart=on-failure
 RestartSec=10
+# Per-cgroup I/O statistics: the status window shows what the daemon really
+# writes to a local destination disk (core/diskio.py).
+IOAccounting=yes
 
 # Hardening. btrfs send/receive and snapshot creation need CAP_SYS_ADMIN, and
 # reading every file to snapshot needs CAP_DAC_READ_SEARCH. A local btrfs

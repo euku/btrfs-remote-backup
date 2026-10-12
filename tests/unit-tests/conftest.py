@@ -111,6 +111,18 @@ def isolated_systemd(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_host_disk_meter(monkeypatch):
+    """Local destinations would measure the host's disk via /proc and /sys.
+
+    The result would depend on the machine the tests run on.  Tests of the
+    meter build fake trees and call ``core.diskio`` directly.
+    """
+    monkeypatch.setattr(
+        "btrfs_remote_backup.core.remote.open_write_meter", lambda _path: None
+    )
+
+
+@pytest.fixture(autouse=True)
 def english_locale(monkeypatch, tmp_path_factory):
     """Run every test in English, whatever the developer's locale is.
 

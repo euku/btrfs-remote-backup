@@ -15,7 +15,15 @@ from ..i18n import N_, _, localized
 from .client import DBusBackupClient
 from .history import format_run, status_icon
 from .presenter import build_view, status_buttons
-from .progress import CHART_SECONDS, STALL_SECONDS, SpeedSampler, speed_axis, time_axis
+from .progress import (
+    CHART_SECONDS,
+    TransferMonitor,
+    chart_title,
+    progress_title,
+    speed_axis,
+    stall_warning,
+    time_axis,
+)
 
 log = logging.getLogger(__name__)
 
@@ -239,7 +247,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         self._setup_wizard_auto_launched = False
 
         # Liveness polling state.
-        self._sampler = SpeedSampler()
+        self._monitor = TransferMonitor()
         self._polling = False
         self._reloading = False
         self._reachable: bool | None = None
@@ -299,18 +307,30 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_stall.setStyleSheet("color: #b00020;")
         self.lbl_stall.setVisible(False)
 
-        # Stats row: sent, speed, elapsed
+        # Stats row: sent, speed, disk write rate (local destinations), elapsed
         stats_layout = QHBoxLayout()
         self.lbl_sent = QLabel("—")
         self.lbl_speed = QLabel("—")
+        self.lbl_disk = QLabel("—")
         self.lbl_elapsed = QLabel("—")
-        for lbl in (self.lbl_sent, self.lbl_speed, self.lbl_elapsed):
+        for lbl in (self.lbl_sent, self.lbl_speed, self.lbl_disk, self.lbl_elapsed):
             lbl.setStyleSheet("font-weight: bold;")
         stats_layout.addWidget(QLabel(_("Sent:")))
         stats_layout.addWidget(self.lbl_sent)
         stats_layout.addSpacing(20)
         stats_layout.addWidget(QLabel(_("Speed:")))
         stats_layout.addWidget(self.lbl_speed)
+        stats_layout.addSpacing(20)
+        self.lbl_disk_caption = QLabel(_("Written to disk:"))
+        self.lbl_disk_caption.setToolTip(
+            _(
+                "What actually reaches the destination disk. The transfer speed "
+                "jumps between bursts and 0 while the system's write cache fills "
+                "and drains; this rate shows what the disk really writes."
+            )
+        )
+        stats_layout.addWidget(self.lbl_disk_caption)
+        stats_layout.addWidget(self.lbl_disk)
         stats_layout.addSpacing(20)
         stats_layout.addWidget(QLabel(_("Elapsed:")))
         stats_layout.addWidget(self.lbl_elapsed)
@@ -319,9 +339,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         # Speed chart
         self.speed_chart = SpeedChart()
         chart_box = QVBoxLayout()
-        chart_box.addWidget(
-            QLabel(_("Speed (last {seconds} seconds):").format(seconds=CHART_SECONDS))
-        )
+        self.lbl_chart = QLabel()
+        chart_box.addWidget(self.lbl_chart)
         chart_box.addWidget(self.speed_chart.qwidget())
 
         progress_layout.addWidget(self.progress_bar)
@@ -577,48 +596,31 @@ class StatusWindow:  # pragma: no cover - requires a display
         if status.get("state") == "running" and connection_error is None:
             self._render_progress(status)
         else:
-            self._sampler.reset()
+            self._monitor.reset()
             self.progress_box.setVisible(False)
 
     def _render_progress(self, status: dict[str, str]) -> None:
         """Show the running transfer; called once per poll (about 1 Hz)."""
         now = time.monotonic()
-        source = status.get("source", "")
-        message = status.get("message", "")
-        stage = status.get("stage", "")
-        paused = status.get("transfer_paused") == "true"
-        bytes_sent = int(float(status.get("bytes_sent") or 0))
-        elapsed = float(status.get("elapsed") or 0)
-
-        # Outside the transfer stage the counter is 0, so the speed is too.
-        speed = self._sampler.sample(now, bytes_sent)
+        figures = self._monitor.update(now, status)
 
         self.progress_box.setVisible(True)
-        self.progress_bar.setRange(0, 0 if not paused else 1)
-        title = _("Backing up {source}").format(source=source) if source else _("Backing up")
-        if paused:
-            title = f"{title} — " + _("paused")
-        elif message:
-            title = f"{title} — {message}"
-        self.lbl_progress.setText(title)
+        self.progress_bar.setRange(0, 0 if not figures.paused else 1)
+        self.lbl_progress.setText(progress_title(figures))
 
-        stalled = self._sampler.stalled_for(now)
-        if stage == "transfer" and not paused and stalled >= STALL_SECONDS:
-            self.lbl_stall.setText(
-                _(
-                    "No data has been transferred for {duration}. "
-                    "The connection or the destination may be stuck; you can "
-                    "cancel the backup and try again."
-                ).format(duration=_format_duration(stalled))
-            )
-            self.lbl_stall.setVisible(True)
-        else:
-            self.lbl_stall.setVisible(False)
+        warning = stall_warning(figures)
+        self.lbl_stall.setText(warning or "")
+        self.lbl_stall.setVisible(warning is not None)
 
-        self.lbl_sent.setText(_format_bytes(bytes_sent))
-        self.lbl_speed.setText(_format_speed(speed))
-        self.lbl_elapsed.setText(_format_duration(elapsed))
-        self.speed_chart.set_points(self._sampler.points(now))
+        # The rates of the last second, as the CLI prints them.
+        self.lbl_sent.setText(_format_bytes(figures.bytes_sent))
+        self.lbl_speed.setText(_format_speed(figures.speed))
+        self.lbl_disk.setText(_format_speed(figures.disk_speed or 0.0))
+        self.lbl_disk_caption.setVisible(figures.has_disk)
+        self.lbl_disk.setVisible(figures.has_disk)
+        self.lbl_elapsed.setText(_format_duration(figures.elapsed))
+        self.lbl_chart.setText(chart_title(figures.has_disk, CHART_SECONDS))
+        self.speed_chart.set_points(self._monitor.chart_points(now, figures))
     RECOVERY_COMMANDS = (
         "  sudo systemctl restart btrfs-remote-backup-daemon\n"
         "  sudo systemctl enable btrfs-remote-backup-daemon\n"

@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -928,9 +929,18 @@ def _daemon_unreachable(exc: BaseException) -> Translatable:
     )
 
 
-async def _daemon_backup(sources: list[str], full: bool) -> int:
-    """Submit a run to the resident daemon and wait for its terminal state."""
+#: Seconds between two progress updates while waiting for a daemon run.
+PROGRESS_INTERVAL = 1.0
+
+
+async def _daemon_backup(sources: list[str], full: bool, *, show_progress: bool = True) -> int:
+    """Submit a run to the resident daemon and wait for its terminal state.
+
+    While waiting it shows what the status window shows, updated once per
+    second on stderr (see cli/progress.py); ``--quiet`` turns that off.
+    """
     from ..gui.client import DBusBackupClient
+    from .progress import CliProgress
 
     client = DBusBackupClient()
     try:
@@ -941,26 +951,38 @@ async def _daemon_backup(sources: list[str], full: bool) -> int:
     if not started:
         log.error(N_("backup daemon is already running or paused"))
         return 2
-    while True:
-        try:
-            status = await client.get_status()
-        except Exception as exc:  # noqa: BLE001
-            raise BtrfsRemoteBackupError(
-                Translatable(
-                    "lost contact with the backup daemon while waiting for the run; "
-                    "it may still be running.\n{reason}",
-                    reason=_daemon_unreachable(exc),
-                )
-            ) from exc
-        if status.get("state") not in {"running"}:
-            state = status.get("state", "error")
-            if state in {"idle", "paused"}:
-                return 0
-            log.error(
-                N_("backup daemon finished in %s: %s"), state, status.get("last_error", "")
-            )
-            return 1
-        await asyncio.sleep(0.2)
+    progress = CliProgress(sys.stderr, live=sys.stderr.isatty()) if show_progress else None
+    last_update: float | None = None
+    try:
+        while True:
+            try:
+                status = await client.get_status()
+            except Exception as exc:  # noqa: BLE001
+                raise BtrfsRemoteBackupError(
+                    Translatable(
+                        "lost contact with the backup daemon while waiting for the run; "
+                        "it may still be running.\n{reason}",
+                        reason=_daemon_unreachable(exc),
+                    )
+                ) from exc
+            if status.get("state") not in {"running"}:
+                break
+            now = time.monotonic()
+            if progress is not None and (
+                last_update is None or now - last_update >= PROGRESS_INTERVAL
+            ):
+                # Like the status window: the rates of the last second.
+                progress.update(now, status)
+                last_update = now
+            await asyncio.sleep(0.2)
+    finally:
+        if progress is not None:
+            progress.finish()
+    state = status.get("state", "error")
+    if state in {"idle", "paused"}:
+        return 0
+    log.error(N_("backup daemon finished in %s: %s"), state, status.get("last_error", ""))
+    return 1
 
 
 def cmd_backup(args: argparse.Namespace, config: Config) -> int:
@@ -974,7 +996,9 @@ def cmd_backup(args: argparse.Namespace, config: Config) -> int:
                     "a real backup uses the resident daemon configuration; omit --config"
                 )
             )
-        return asyncio.run(_daemon_backup(args.sources, args.full))
+        return asyncio.run(
+            _daemon_backup(args.sources, args.full, show_progress=not args.quiet)
+        )
 
     require_root(True)
     _runner, btrfs, destination = _context(config, True)

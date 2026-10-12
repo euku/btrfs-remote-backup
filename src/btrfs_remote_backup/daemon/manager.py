@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ..config import Config
 from ..core.btrfs import Btrfs
+from ..core.diskio import WriteMeter
 from ..core.lock import RunLock
 from ..core.remote import make_destination
 from ..core.runner import Runner
@@ -83,6 +84,8 @@ class Status:
     destination_error: str = ""
     #: True while the running transfer is held by the user (PauseTransfer).
     transfer_paused: bool = False
+    #: Measures a local destination disk during a run; None otherwise.
+    write_meter: WriteMeter | None = field(default=None, repr=False, compare=False)
 
     def as_dict(self) -> dict[str, str]:
         # The transfer figures are included so a polling client can render
@@ -98,6 +101,12 @@ class Status:
             "speed_bps": f"{self.progress.speed_bps:.0f}",
             "elapsed": f"{self.progress.elapsed:.1f}",
             "transfer_paused": "true" if self.transfer_paused else "false",
+            # Read live rather than per progress event: the disk keeps
+            # writing the page cache back after the stream has ended, e.g.
+            # while finalize waits for it.  "" when not measurable.
+            "disk_written": (
+                str(self.write_meter.written()) if self.write_meter is not None else ""
+            ),
             "last_success": self.last_success.isoformat() if self.last_success else "",
             "last_error": self.last_error,
             "paused_until": self.paused_until.isoformat() if self.paused_until else "",
@@ -391,6 +400,7 @@ class JobManager:
         try:
             return self._run_inner(names, force_full)
         finally:
+            self.status.write_meter = None
             self._active.clear()
 
     def _run_inner(self, names: list[str], force_full: bool) -> list[JobResult]:
@@ -400,6 +410,7 @@ class JobManager:
         runner = Runner()
         btrfs = Btrfs(runner)
         destination = make_destination(self.config.destination, runner)
+        self.status.write_meter = destination.write_meter()
         timestamp = self.clock().replace(microsecond=0)
 
         try:
@@ -441,6 +452,7 @@ class JobManager:
                         force_full=force_full,
                         on_progress=on_progress,
                         control=self._control,
+                        write_meter=self.status.write_meter,
                     )
                     results.append(job.run())
         except LockError as exc:

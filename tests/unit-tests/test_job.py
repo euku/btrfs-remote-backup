@@ -6,6 +6,7 @@ retention integration without needing root or a btrfs filesystem.
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -343,6 +344,35 @@ def test_progress_callback_receives_stages(env):
     assert "finalize" in seen
     assert seen[-1] == "done"
 
+
+
+class StepMeter:
+    """A disk that has written 10 MiB more at every read."""
+
+    def __init__(self) -> None:
+        self.value = 0
+
+    def written(self) -> int:
+        self.value += 10 * 1024 * 1024
+        return self.value
+
+
+def test_transfer_message_shows_the_disk_write_rate(env, monkeypatch):
+    clock = itertools.count(100.0, 1.0)
+    monkeypatch.setattr("btrfs_remote_backup.job.time.monotonic", lambda: next(clock))
+    messages: list[str] = []
+    job = env.make_job(force_full=True, write_meter=StepMeter())
+    job.on_progress = lambda stage, message, *_a: messages.append(message)
+    job.run()
+    assert "full: 1.0 KB sent, writing 10.0 MB/s to disk, 0:01 elapsed" in messages
+
+
+def test_transfer_message_without_meter_shows_the_stream_rate(env):
+    messages: list[str] = []
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda stage, message, *_a: messages.append(message)
+    job.run()
+    assert "full: 1.0 KB sent, 1.0 KB/s, 0:01 elapsed" in messages
 
 def test_missing_source_fails_cleanly(env, tmp_path):
     config = make_config(

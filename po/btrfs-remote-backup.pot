@@ -77,6 +77,11 @@ msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
 #, python-format
+msgid "backup daemon finished in %s: %s"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
+#, python-format
 msgid "=== Starting backup run [%s] ==="
 msgstr ""
 
@@ -444,11 +449,6 @@ msgid "Wrote setup configuration to {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
-#, python-format
-msgid "backup daemon finished in %s: %s"
-msgstr ""
-
-#: src/btrfs_remote_backup/cli/main.py
 msgid "a real backup uses the resident daemon configuration; omit --config"
 msgstr ""
 
@@ -545,13 +545,6 @@ msgid "Destination: {destination}"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
-#, python-brace-format
-msgid ""
-"lost contact with the backup daemon while waiting for the run; it may still be running.\n"
-"{reason}"
-msgstr ""
-
-#: src/btrfs_remote_backup/cli/main.py
 #, python-format
 msgid "%s: OK (%s, parent %s)"
 msgstr ""
@@ -631,6 +624,13 @@ msgstr ""
 #: src/btrfs_remote_backup/cli/main.py
 #, python-brace-format
 msgid "Error: {message}"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
+#, python-brace-format
+msgid ""
+"lost contact with the backup daemon while waiting for the run; it may still be running.\n"
+"{reason}"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
@@ -717,6 +717,22 @@ msgstr ""
 #: src/btrfs_remote_backup/cli/main.py
 #, python-brace-format
 msgid "daemon: running but NOT reachable on D-Bus ({bus} has no owner)"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Sent:"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Speed:"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Elapsed:"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Written to disk:"
 msgstr ""
 
 #: src/btrfs_remote_backup/config.py
@@ -1497,7 +1513,7 @@ msgstr ""
 msgid "Backup paused"
 msgstr ""
 
-#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/progress.py
 msgid "Backing up"
 msgstr ""
 
@@ -1586,7 +1602,7 @@ msgstr ""
 msgid "Backup of {source} paused"
 msgstr ""
 
-#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/status.py
+#: src/btrfs_remote_backup/gui/presenter.py src/btrfs_remote_backup/gui/progress.py
 #, python-brace-format
 msgid "Backing up {source}"
 msgstr ""
@@ -1599,6 +1615,25 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/presenter.py
 #, python-brace-format
 msgid "Backup has never run: {error}"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
+msgid "paused"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
+#, python-brace-format
+msgid "No data has been transferred for {duration}. The connection or the destination may be stuck; you can cancel the backup and try again."
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
+#, python-brace-format
+msgid "Speed (last {seconds} seconds):"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
+#, python-brace-format
+msgid "Written to disk (last {seconds} seconds):"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/remote_setup.py
@@ -2314,6 +2349,10 @@ msgid "Transfer Progress"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py
+msgid "What actually reaches the destination disk. The transfer speed jumps between bursts and 0 while the system's write cache fills and drains; this rate shows what the disk really writes."
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/status.py
 msgid "Pause Backup"
 msgstr ""
 
@@ -2343,18 +2382,6 @@ msgid "(exit code {code})"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py
-msgid "Sent:"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/status.py
-msgid "Speed:"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/status.py
-msgid "Elapsed:"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/status.py
 msgid "When"
 msgstr ""
 
@@ -2364,10 +2391,6 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py
 msgid "Detail"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/status.py
-msgid "paused"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py
@@ -2406,16 +2429,6 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/status.py
 #, python-brace-format
 msgid "(could not run: {error})"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/status.py
-#, python-brace-format
-msgid "Speed (last {seconds} seconds):"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/status.py
-#, python-brace-format
-msgid "No data has been transferred for {duration}. The connection or the destination may be stuck; you can cancel the backup and try again."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py

@@ -23,6 +23,7 @@ from pathlib import Path
 from ..config import Destination, RetentionPolicy
 from ..errors import RemoteError
 from .btrfs import SubvolumeInfo, parse_subvolume_show
+from .diskio import WriteMeter, open_write_meter
 from .protocol import (
     ProtocolError,
     decode_text,
@@ -198,6 +199,13 @@ class DestinationBackend(ABC):
         del source_name, snapshot_name, source_uuid, compressed
         return None
 
+    def write_meter(self) -> WriteMeter | None:
+        """Measures what reaches the destination disk, where it is visible.
+
+        A remote disk is not; there the stream rate is all the client sees.
+        """
+        return None
+
     def send_argv(self, source_name: str, snapshot_name: str) -> list[str]:
         """Return a stream-producing argv for restore.
 
@@ -351,6 +359,12 @@ class LocalDestination(DestinationBackend):
 
     def probe_compression(self) -> bool:
         return shutil.which("zstd") is not None
+
+    def write_meter(self) -> WriteMeter | None:
+        if self.runner.dry_run:
+            return None
+        # Resolved, so a symlinked destination path finds the mount it is on.
+        return open_write_meter(self.config.path.resolve())
 
     def validate_setup(self) -> list[str]:
         path = self.config.path

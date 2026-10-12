@@ -2688,3 +2688,21 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/settings.py
 msgid "Discard"
 msgstr "Verwerfen"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Written to disk:"
+msgstr "Auf Platte geschrieben:"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid ""
+"What actually reaches the destination disk. The transfer speed jumps between "
+"bursts and 0 while the system's write cache fills and drains; this rate shows "
+"what the disk really writes."
+msgstr ""
+"Was tatsächlich auf der Zielplatte ankommt. Die Übertragungsgeschwindigkeit "
+"springt zwischen Schüben und 0, während sich der Schreibcache des Systems "
+"füllt und leert; diese Rate zeigt, was die Platte wirklich schreibt."
+
+#: src/btrfs_remote_backup/gui/progress.py
+msgid "Written to disk (last {seconds} seconds):"
+msgstr "Auf Platte geschrieben (letzte {seconds} Sekunden):"
