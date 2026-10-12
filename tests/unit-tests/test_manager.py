@@ -112,6 +112,23 @@ def test_failed_run_sets_error(manager, monkeypatch):
     assert "disk on fire" in manager.status.last_error
 
 
+def test_failed_command_summary_keeps_its_cause(manager, monkeypatch):
+    # Regression: the status showed only "command failed (1): mkdir -p ..." and
+    # dropped mkdir's "Read-only file system" from the next line.
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.manager.BackupJob.run",
+        lambda self: JobResult(
+            source=self.source.name,
+            status="failed",
+            message="command failed (1): mkdir -p /media/x\nmkdir: /media/x: Read-only file system",
+        ),
+    )
+    manager.run_sync()
+    assert manager.status.last_error == (
+        "home: command failed (1): mkdir -p /media/x: mkdir: /media/x: Read-only file system"
+    )
+
+
 def test_needs_full_send_is_attention_not_error(manager, monkeypatch):
     monkeypatch.setattr(
         "btrfs_remote_backup.daemon.manager.BackupJob.run",
@@ -279,7 +296,9 @@ def test_destination_check_reports_failure(manager):
     assert manager.status.as_dict()["destination_check"] == "failed"
 
 
-def test_destination_check_reports_reachable(manager):
+def test_destination_check_reports_reachable(manager, monkeypatch):
+    # The check runs inside the daemon unit, whose sandbox statvfs sees.
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
     manager.config.destination.path.mkdir(parents=True)
     manager._check_destination()
     assert manager.status.destination_check == "reachable"

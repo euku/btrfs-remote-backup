@@ -7,6 +7,21 @@ class BtrfsRemoteBackupError(Exception):
     """Base class for all errors raised by this package."""
 
 
+def summarize_error(message: str) -> str:
+    """One line for status summaries and notifications.
+
+    Usually the first line, which carries the cause.  A failed command's first
+    line is only the argv, though; its last stderr line says what went wrong
+    (e.g. "Read-only file system"), so it is appended.
+    """
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    if lines[0].startswith("command failed (") and len(lines) > 1:
+        return f"{lines[0]}: {lines[-1]}"
+    return lines[0]
+
+
 class ConfigError(BtrfsRemoteBackupError):
     """Configuration file is missing, malformed or semantically invalid."""
 

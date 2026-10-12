@@ -18,7 +18,11 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt
+# Tells the code it runs inside this sandbox (see core/remote.py).
+Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
+# Local destination disks live below /mnt, /media or /run/media; keep in sync
+# with DAEMON_WRITABLE_PATHS in core/remote.py.
+ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

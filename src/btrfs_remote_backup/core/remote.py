@@ -13,9 +13,12 @@ retention, restore, and daemon interfaces.
 from __future__ import annotations
 
 import logging
+import os
 import shlex
 import shutil
+import stat
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 
 from ..config import Destination, RetentionPolicy
@@ -45,6 +48,86 @@ EXPECTED_HELPER_VERSION = "1.2.0"
 MINIMUM_HELPER_VERSION = "1.0.0"
 LEGACY_HELPER_VERSION = "1.0.0"
 _UPDATE_HINT = "run the remote setup again to update the helper"
+
+# Must match ``ReadWritePaths`` of the daemon unit (data/systemd and install.sh).
+# ``ProtectSystem=strict`` makes everything else read-only for the daemon, even
+# though it runs as root, so a local destination elsewhere fails with EROFS.
+DAEMON_WRITABLE_PATHS = (
+    Path("/var/lib/btrfs-remote-backup"),
+    Path("/run"),
+    Path("/mnt"),
+    Path("/media"),
+)
+# Set by the daemon unit.  INVOCATION_ID would not do: desktop sessions run
+# terminals and apps as systemd user units, outside the daemon's sandbox.
+DAEMON_ENV = "BTRFS_REMOTE_BACKUP_DAEMON"
+_READ_ONLY_HINT = (
+    "mount the disk below /mnt or /media, or allow the path with "
+    "'systemctl edit btrfs-remote-backup-daemon' "
+    "([Service] ReadWritePaths={path}) and restart the daemon"
+)
+
+
+def _nearest_existing(path: Path) -> Path:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def local_write_problems(
+    path: Path,
+    *,
+    euid: int | None = None,
+    in_daemon: bool | None = None,
+    tree: Path | None = None,
+    statvfs: Callable[[Path], os.statvfs_result] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Explain why the daemon could not write below ``path``.
+
+    Returns ``(errors, warnings)``; each is a single line, cause first, then
+    the fix, because status summaries show only the first line.  Ownership
+    matters only for root: the daemon's capability set has no
+    ``CAP_DAC_OVERRIDE``, so root cannot write into another user's directory
+    (typically a disk moved over from another machine with different UIDs).
+    ``tree`` is the directory the hints tell the user to fix (default ``path``).
+    """
+    euid = os.geteuid() if euid is None else euid
+    if in_daemon is None:
+        in_daemon = os.environ.get(DAEMON_ENV) == "1"
+    errors: list[str] = []
+    warnings: list[str] = []
+    existing = _nearest_existing(path)
+    try:
+        read_only = bool((statvfs or os.statvfs)(existing).f_flag & os.ST_RDONLY)
+    except OSError:
+        read_only = False
+    if read_only:
+        where = "for the backup daemon" if in_daemon else "(read-only mount)"
+        errors.append(
+            f"destination {existing} is read-only {where}; "
+            + _READ_ONLY_HINT.format(path=tree or path)
+        )
+    elif not in_daemon and not any(
+        path.is_relative_to(allowed) for allowed in DAEMON_WRITABLE_PATHS
+    ):
+        # Outside the daemon (CLI check, setup) the sandbox is not visible.
+        warnings.append(
+            f"destination {path} is outside the daemon's writable paths "
+            f"({', '.join(str(p) for p in DAEMON_WRITABLE_PATHS)}); backups will fail "
+            "as read-only unless you " + _READ_ONLY_HINT.format(path=tree or path)
+        )
+    if euid == 0:
+        try:
+            st = existing.stat()
+        except OSError:
+            st = None
+        if st is not None and st.st_uid != 0 and not st.st_mode & stat.S_IWOTH:
+            errors.append(
+                f"destination {existing} is owned by uid {st.st_uid}, not root; "
+                "the backup daemon cannot write into it; "
+                f"run: sudo chown -R root:root {tree or path}"
+            )
+    return errors, warnings
 
 
 def parse_helper_version(value: str) -> tuple[int, ...] | None:
@@ -297,7 +380,25 @@ class LocalDestination(DestinationBackend):
                 "destination configuration is invalid:\n"
                 f"- Destination Path is not a directory: {path}"
             )
-        return []
+        # Only warnings: restore reads from a destination the daemon cannot
+        # write to.  A backup fails in ensure_dirs with the same explanation.
+        errors, warnings = local_write_problems(path)
+        return errors + warnings
+
+    def ensure_dirs(self, source_name: str) -> None:
+        target = self.transfer_dir(source_name)
+        result = self.exec(
+            ["mkdir", "-p", str(self.source_dir(source_name)), str(target)], check=False
+        )
+        if result.ok:
+            return
+        # mkdir's own message ("Read-only file system") is localized and buried
+        # below the command line; name the cause and the fix instead.
+        errors, _warnings = local_write_problems(target, tree=self.root)
+        detail = (result.stderr or "").strip()
+        if errors:
+            raise RemoteError(f"{errors[0]}\n{detail}".rstrip())
+        raise RemoteError(f"cannot create {target}: {detail or 'mkdir failed'}")
 
 
 class SshDestination(DestinationBackend):

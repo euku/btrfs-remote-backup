@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..config import DEFAULT_CONFIG_PATH, load_config
-from ..errors import BtrfsRemoteBackupError
+from ..errors import BtrfsRemoteBackupError, summarize_error
 from ..i18n import _, setup_i18n
 from ..journal import setup_logging as journal_setup_logging
 from .manager import JobManager
@@ -165,7 +165,7 @@ def run_oneshot(args: argparse.Namespace, manager: JobManager) -> int:
     if failures and should_notify(policy, is_error=True):
         notify(
             _("Backup failed"),
-            "; ".join(f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures),
+            "; ".join(f"{r.source}: {summarize_error(r.message or r.status)}" for r in failures),
             is_error=True,
         )
     elif not failures and results and should_notify(policy, is_error=False):

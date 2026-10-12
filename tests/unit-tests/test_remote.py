@@ -1,5 +1,6 @@
 """Tests for the canonical local and BRB/1 SSH destinations."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -12,9 +13,10 @@ from btrfs_remote_backup.core.remote import (
     LocalDestination,
     SshDestination,
     check_helper_version,
+    local_write_problems,
     make_destination,
 )
-from btrfs_remote_backup.errors import RemoteError
+from btrfs_remote_backup.errors import RemoteError, summarize_error
 
 LOCAL_CONFIG = Destination(type="local", path=Path("/mnt/backup"))
 
@@ -227,3 +229,103 @@ def test_local_receive_argv_is_plain_btrfs(runner):
         "receive",
         "/mnt/backup/incoming",
     ]
+
+
+class _Statvfs:
+    def __init__(self, read_only: bool) -> None:
+        self.f_flag = os.ST_RDONLY if read_only else 0
+
+
+def test_local_write_problems_reports_read_only_daemon_sandbox(tmp_path):
+    errors, warnings = local_write_problems(
+        tmp_path / "backup" / "home" / "transfer",
+        euid=0,
+        in_daemon=True,
+        tree=tmp_path / "backup",
+        statvfs=lambda path: _Statvfs(read_only=True),
+    )
+    assert warnings == []
+    assert errors[0].startswith(f"destination {tmp_path} is read-only for the backup daemon")
+    assert f"ReadWritePaths={tmp_path / 'backup'}" in errors[0]
+    assert "\n" not in errors[0]
+
+
+def test_local_write_problems_warns_outside_writable_paths_only_outside_daemon():
+    writable = _Statvfs(read_only=False)
+    _, warnings = local_write_problems(
+        Path("/srv/backup"), euid=1000, in_daemon=False, statvfs=lambda p: writable
+    )
+    assert "outside the daemon's writable paths" in warnings[0]
+    for path in ("/media/user/disk/backup", "/run/media/user/disk", "/mnt/backup"):
+        assert local_write_problems(
+            Path(path), euid=1000, in_daemon=False, statvfs=lambda p: writable
+        ) == ([], [])
+    # Inside the daemon the sandbox itself is visible through statvfs.
+    assert local_write_problems(
+        Path("/srv/backup"), euid=1000, in_daemon=True, statvfs=lambda p: writable
+    ) == ([], [])
+
+
+def test_local_write_problems_rejects_foreign_owner_for_root(tmp_path):
+    # A disk moved from another machine keeps that machine's UIDs; the daemon
+    # has no CAP_DAC_OVERRIDE, so root cannot write into such a directory.
+    backup = tmp_path / "backup"
+    backup.mkdir(mode=0o700)
+    if backup.stat().st_uid == 0:
+        pytest.skip("needs a non-root owned directory")
+    writable = _Statvfs(read_only=False)
+    errors, _ = local_write_problems(
+        backup, euid=0, in_daemon=True, statvfs=lambda p: writable
+    )
+    assert f"owned by uid {backup.stat().st_uid}, not root" in errors[0]
+    assert f"sudo chown -R root:root {backup}" in errors[0]
+    # Not root: ownership is not the daemon's problem.
+    assert local_write_problems(
+        backup, euid=backup.stat().st_uid, in_daemon=True, statvfs=lambda p: writable
+    ) == ([], [])
+
+
+def test_local_ensure_dirs_names_read_only_cause(tmp_path, runner, monkeypatch):
+    root = tmp_path / "backup"
+    root.mkdir()
+    runner.expect("mkdir", returncode=1, stderr="mkdir: cannot create: Read-only file system")
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
+    monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=True))
+    monkeypatch.setattr(remote_module.os, "geteuid", lambda: 1000)
+    dest = LocalDestination(Destination(type="local", path=root), runner)
+    with pytest.raises(RemoteError) as error:
+        dest.ensure_dirs("home")
+    first, _, detail = str(error.value).partition("\n")
+    assert first.startswith(f"destination {root} is read-only for the backup daemon")
+    assert f"ReadWritePaths={root};" not in first  # the hint names the tree, not a subdir
+    assert f"ReadWritePaths={root})" in first
+    assert "Read-only file system" in detail
+
+
+def test_local_ensure_dirs_reports_other_mkdir_failures(tmp_path, runner, monkeypatch):
+    root = tmp_path / "backup"
+    root.mkdir()
+    runner.expect("mkdir", returncode=1, stderr="mkdir: No space left on device")
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
+    monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=False))
+    monkeypatch.setattr(remote_module.os, "geteuid", lambda: 1000)
+    with pytest.raises(RemoteError, match="cannot create .*: mkdir: No space left on device"):
+        LocalDestination(Destination(type="local", path=root), runner).ensure_dirs("home")
+
+
+def test_local_check_reachable_warns_on_read_only_destination(tmp_path, runner, monkeypatch):
+    # A warning, not an error: restoring from a read-only destination works.
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
+    monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=True))
+    dest = LocalDestination(Destination(type="local", path=tmp_path), runner)
+    (warning,) = dest.check_reachable()
+    assert "is read-only for the backup daemon" in warning
+
+
+def test_summarize_error_keeps_command_stderr():
+    assert summarize_error("plain cause\ndetails") == "plain cause"
+    assert summarize_error("command failed (1): mkdir -p /a\nmkdir: /a: Permission denied\n") == (
+        "command failed (1): mkdir -p /a: mkdir: /a: Permission denied"
+    )
+    assert summarize_error("command failed (1): true") == "command failed (1): true"
+    assert summarize_error("") == ""

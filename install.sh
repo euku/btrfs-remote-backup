@@ -84,7 +84,8 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt
+Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
+ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

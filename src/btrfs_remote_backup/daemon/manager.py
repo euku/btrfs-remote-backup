@@ -24,7 +24,7 @@ from ..core.lock import RunLock
 from ..core.remote import make_destination
 from ..core.runner import Runner
 from ..core.transfer import TransferControl
-from ..errors import LockError
+from ..errors import LockError, summarize_error
 from ..job import BackupJob, JobResult
 from ..state import StateStore
 
@@ -471,7 +471,7 @@ class JobManager:
         if failures:
             attention = all(r.status == "needs-full-send" for r in failures)
             self.status.last_error = "; ".join(
-                f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures
+                f"{r.source}: {summarize_error(r.message or r.status)}" for r in failures
             )
             self._set_state(
                 DaemonState.NEEDS_ATTENTION if attention else DaemonState.ERROR

@@ -94,6 +94,26 @@ remote_path = "/mnt/backup-disk/btrfs-remote-backup"
 local_path  = "/mnt/usb-backup/btrfs-remote-backup"   # optional, used for type = "local"
 ```
 
+A local destination must be writable for the hardened daemon. Its unit
+(`ProtectSystem=strict`) can write only below `/mnt`, `/media` and `/run`
+(so `/run/media/<user>` works too). A disk mounted elsewhere is read-only for
+the daemon, even though it runs as root. Mount it below one of those paths, or
+allow it with `sudo systemctl edit btrfs-remote-backup-daemon`:
+
+```ini
+[Service]
+ReadWritePaths=/srv/backup-disk
+```
+
+The daemon also lacks `CAP_DAC_OVERRIDE`, so the backup directory must belong to
+root. A disk moved over from another machine, for example from an SSH backup
+host, keeps that machine's user IDs; fix them with
+`sudo chown -R root:root <local_path>` (`received_uuid`s stay intact, so
+incremental backups continue). `btrfs-remote-backup check`, the connection test
+in the setup wizard and settings, and the tray's destination status warn about
+both problems (restoring still works); a failing backup names the cause
+and the fix instead of a bare `mkdir` error.
+
 ### Language
 
 The CLI, the tray applet, all windows and notifications speak English or
