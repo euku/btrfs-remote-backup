@@ -26,6 +26,8 @@ def status(stage="transfer", sent=0, disk: int | None = None, **extra) -> dict[s
         "disk_written": "" if disk is None else str(disk),
         "elapsed": str(extra.pop("elapsed", 0)),
         "transfer_paused": extra.pop("transfer_paused", "false"),
+        "stream_bytes": str(extra.pop("stream", sent)),
+        "stream_total": extra.pop("stream_total", ""),
     }
 
 
@@ -144,3 +146,25 @@ async def test_quiet_backup_shows_no_progress(daemon, capsys):
     daemon.statuses = [status(sent=1), {"state": "error", "last_error": "boom"}]
     assert await cli._daemon_backup([], False, show_progress=False) == 1
     assert capsys.readouterr().err == ""
+
+
+def test_line_shows_share_and_remaining_time_with_an_estimate():
+    out = io.StringIO()
+    progress = CliProgress(out, live=True)
+    for t in range(0, 11):
+        progress.update(
+            float(t),
+            status(sent=t * 50 * MIB, stream=t * 100 * MIB, stream_total=str(2000 * MIB),
+                   elapsed=t),
+        )
+    progress.finish()
+    last = out.getvalue().rsplit("\r\x1b[K", 1)[-1]
+    assert "Progress: 50% of about 2.0 GB   Remaining: about 0:10   Speed:" in last
+
+
+def test_line_says_while_the_size_is_being_estimated():
+    out = io.StringIO()
+    progress = CliProgress(out, live=False)
+    progress.update(0.0, status(sent=0, stream_total="estimating"))
+    assert "Progress: estimating size…" in out.getvalue()
+    assert "Remaining:" not in out.getvalue()

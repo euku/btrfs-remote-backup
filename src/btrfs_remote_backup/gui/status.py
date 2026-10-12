@@ -19,7 +19,9 @@ from .progress import (
     CHART_SECONDS,
     TransferMonitor,
     chart_title,
+    progress_text,
     progress_title,
+    remaining_text,
     speed_axis,
     stall_warning,
     time_axis,
@@ -298,7 +300,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.progress_box = QGroupBox(_("Transfer Progress"))
         progress_layout = QVBoxLayout(self.progress_box)
         self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 0)  # indeterminate (btrfs has no total)
+        # Indeterminate until the daemon has estimated the stream size.
+        self.progress_bar.setRange(0, 0)
 
         self.lbl_progress = QLabel()
         self.lbl_progress.setWordWrap(True)
@@ -313,10 +316,30 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_speed = QLabel("—")
         self.lbl_disk = QLabel("—")
         self.lbl_elapsed = QLabel("—")
-        for lbl in (self.lbl_sent, self.lbl_speed, self.lbl_disk, self.lbl_elapsed):
+        self.lbl_share = QLabel("—")
+        self.lbl_remaining = QLabel("—")
+        for lbl in (
+            self.lbl_sent,
+            self.lbl_share,
+            self.lbl_speed,
+            self.lbl_disk,
+            self.lbl_elapsed,
+            self.lbl_remaining,
+        ):
             lbl.setStyleSheet("font-weight: bold;")
         stats_layout.addWidget(QLabel(_("Sent:")))
         stats_layout.addWidget(self.lbl_sent)
+        stats_layout.addSpacing(20)
+        self.lbl_share_caption = QLabel(_("Progress:"))
+        estimate_tip = _(
+            "Estimated from a dry run of the same send without file data. "
+            "The size is that of the uncompressed stream, so it can differ "
+            "from what is sent over the network."
+        )
+        for lbl in (self.lbl_share_caption, self.lbl_share):
+            lbl.setToolTip(estimate_tip)
+        stats_layout.addWidget(self.lbl_share_caption)
+        stats_layout.addWidget(self.lbl_share)
         stats_layout.addSpacing(20)
         stats_layout.addWidget(QLabel(_("Speed:")))
         stats_layout.addWidget(self.lbl_speed)
@@ -334,6 +357,10 @@ class StatusWindow:  # pragma: no cover - requires a display
         stats_layout.addSpacing(20)
         stats_layout.addWidget(QLabel(_("Elapsed:")))
         stats_layout.addWidget(self.lbl_elapsed)
+        stats_layout.addSpacing(20)
+        self.lbl_remaining_caption = QLabel(_("Remaining:"))
+        stats_layout.addWidget(self.lbl_remaining_caption)
+        stats_layout.addWidget(self.lbl_remaining)
         stats_layout.addStretch()
 
         # Speed chart
@@ -609,7 +636,11 @@ class StatusWindow:  # pragma: no cover - requires a display
         figures = self._monitor.update(now, status)
 
         self.progress_box.setVisible(True)
-        self.progress_bar.setRange(0, 0 if not figures.paused else 1)
+        if figures.percent is not None:
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(figures.percent)
+        else:
+            self.progress_bar.setRange(0, 0 if not figures.paused else 1)
         self.lbl_progress.setText(progress_title(figures))
 
         warning = stall_warning(figures)
@@ -623,6 +654,14 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_disk_caption.setVisible(figures.has_disk)
         self.lbl_disk.setVisible(figures.has_disk)
         self.lbl_elapsed.setText(_format_duration(figures.elapsed))
+        share = progress_text(figures)
+        self.lbl_share.setText(share or "—")
+        self.lbl_share_caption.setVisible(share is not None)
+        self.lbl_share.setVisible(share is not None)
+        remaining = remaining_text(figures)
+        self.lbl_remaining.setText(remaining or "—")
+        self.lbl_remaining_caption.setVisible(remaining is not None)
+        self.lbl_remaining.setVisible(remaining is not None)
         self.lbl_chart.setText(chart_title(figures.has_disk, CHART_SECONDS))
         self.speed_chart.set_points(self._monitor.chart_points(now, figures))
     RECOVERY_COMMANDS = (

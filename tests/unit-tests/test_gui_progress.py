@@ -4,14 +4,21 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from btrfs_remote_backup.gui.history import build_inventory, describe_counts, status_icon
 from btrfs_remote_backup.gui.presenter import build_view, status_buttons
 from btrfs_remote_backup.gui.progress import (
+    RateWindow,
     SpeedSampler,
     TransferMonitor,
     chart_title,
     nice_ceiling,
+    progress_text,
     progress_title,
+    remaining_seconds,
+    remaining_text,
+    share_done,
     speed_axis,
     stall_warning,
     time_axis,
@@ -190,3 +197,97 @@ def test_new_run_statuses_have_icons():
 def test_window_state_lives_in_the_user_config_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert state_file() == tmp_path / "btrfs-remote-backup" / "gui-state.ini"
+
+
+# ---- share done and remaining time ------------------------------------------
+
+GIB = 1024**3
+
+
+def estimate_status(stream: int, total: str, **extra: str) -> dict[str, str]:
+    return {
+        "state": "running",
+        "source": "home",
+        "stage": extra.pop("stage", "transfer"),
+        "bytes_sent": str(stream // 2),  # compressed on the wire
+        "stream_bytes": str(stream),
+        "stream_total": total,
+        "transfer_paused": extra.pop("transfer_paused", "false"),
+    }
+
+
+def test_rate_window_needs_a_few_seconds_then_averages():
+    window = RateWindow(window=60)
+    assert window.sample(0.0, 0) is None
+    assert window.sample(4.0, 400) is None
+    assert window.sample(10.0, 1000) == 100.0
+
+
+def test_rate_window_forgets_old_samples_and_restarts():
+    window = RateWindow(window=10)
+    for t in range(0, 30):
+        window.sample(float(t), t * (10 if t < 20 else 100))
+    # Only the last ten seconds count: 100 B/s, not the long-run average.
+    assert window.sample(30.0, 3000) == pytest.approx(100.0, rel=0.2)
+    assert window.sample(31.0, 0) is None  # the next source starts at 0
+
+
+def test_remaining_seconds_and_share():
+    assert remaining_seconds(250, 1000, 50.0) == 15.0
+    assert remaining_seconds(250, 1000, None) is None
+    assert remaining_seconds(250, 1000, 0.0) is None
+    # Past the estimate there is nothing sensible to say.
+    assert remaining_seconds(1200, 1000, 50.0) is None
+    assert share_done(250, 1000) == 25
+    assert share_done(1200, 1000) == 99
+
+
+def test_monitor_computes_share_and_remaining_from_the_stream():
+    monitor = TransferMonitor()
+    total = str(10 * GIB)
+    for t in range(0, 11):
+        figures = monitor.update(float(t), estimate_status(t * 100 * 1024**2, total))
+    # 1000 MiB of 10 GiB after 10 s at 100 MiB/s: about 92 s left.
+    assert figures.percent == 9
+    assert figures.remaining == pytest.approx((10 * GIB - 1000 * 1024**2) / (100 * 1024**2))
+    assert progress_text(figures) == "9% of about 10.0 GB"
+    assert remaining_text(figures) == "about 1:32"
+
+
+def test_monitor_shows_estimating_and_nothing_without_an_estimate():
+    monitor = TransferMonitor()
+    figures = monitor.update(0.0, estimate_status(0, "estimating"))
+    assert progress_text(figures) == "estimating size…"
+    assert remaining_text(figures) is None
+    assert figures.percent is None
+    figures = monitor.update(1.0, estimate_status(0, ""))
+    assert progress_text(figures) is None
+    assert remaining_text(figures) is None
+
+
+def test_pause_hides_the_remaining_time_and_restarts_the_average():
+    monitor = TransferMonitor()
+    for t in range(0, 11):
+        monitor.update(float(t), estimate_status(t * 1000, "100000"))
+    figures = monitor.update(11.0, estimate_status(10000, "100000", transfer_paused="true"))
+    assert remaining_text(figures) == "—"
+    figures = monitor.update(12.0, estimate_status(11000, "100000"))
+    assert figures.remaining is None  # a fresh window after the pause
+
+
+def test_no_share_outside_the_transfer():
+    monitor = TransferMonitor()
+    figures = monitor.update(0.0, estimate_status(0, "1000", stage="finalize"))
+    assert progress_text(figures) is None
+    assert remaining_text(figures) is None
+
+
+def test_share_and_remaining_in_german():
+    from btrfs_remote_backup.i18n import setup_i18n
+
+    setup_i18n("de")
+    monitor = TransferMonitor()
+    for t in range(0, 11):
+        figures = monitor.update(float(t), estimate_status(t * 100 * 1024**2, str(10 * GIB)))
+    assert progress_text(figures) == "9 % von ca. 10.0 GB"
+    assert remaining_text(figures) == "ca. 1:32"

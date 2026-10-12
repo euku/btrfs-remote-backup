@@ -2718,3 +2718,33 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/progress.py
 msgid "Written to disk (last {seconds} seconds):"
 msgstr "Auf Platte geschrieben (letzte {seconds} Sekunden):"
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Progress:"
+msgstr "Fortschritt:"
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Remaining:"
+msgstr "Verbleibend:"
+
+#: src/btrfs_remote_backup/gui/progress.py
+msgid "estimating size…"
+msgstr "Größe wird ermittelt…"
+
+#: src/btrfs_remote_backup/gui/progress.py
+msgid "{percent}% of about {total}"
+msgstr "{percent} % von ca. {total}"
+
+#: src/btrfs_remote_backup/gui/progress.py
+msgid "about {duration}"
+msgstr "ca. {duration}"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid ""
+"Estimated from a dry run of the same send without file data. The size is "
+"that of the uncompressed stream, so it can differ from what is sent over the "
+"network."
+msgstr ""
+"Geschätzt aus einem Probelauf desselben Sendevorgangs ohne Dateidaten. Die "
+"Größe ist die des unkomprimierten Datenstroms und kann daher von dem "
+"abweichen, was über das Netzwerk gesendet wird."

@@ -740,6 +740,14 @@ msgid "Elapsed:"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Progress:"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
+msgid "Remaining:"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/progress.py src/btrfs_remote_backup/gui/status.py
 msgid "Written to disk:"
 msgstr ""
 
@@ -1626,7 +1634,21 @@ msgid "Backup has never run: {error}"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/progress.py
+msgid "estimating size…"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
 msgid "paused"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
+#, python-brace-format
+msgid "{percent}% of about {total}"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/progress.py
+#, python-brace-format
+msgid "about {duration}"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/progress.py
@@ -2338,6 +2360,10 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py
 msgid "(no output)"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "Estimated from a dry run of the same send without file data. The size is that of the uncompressed stream, so it can differ from what is sent over the network."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/status.py

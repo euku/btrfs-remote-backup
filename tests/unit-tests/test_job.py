@@ -422,3 +422,50 @@ def test_missing_source_fails_cleanly(env, tmp_path):
     result = job.run()
     assert result.status == "failed"
     assert "does not exist" in (result.message or "")
+
+
+def test_transfer_reports_the_send_size_estimate(env, monkeypatch):
+    from btrfs_remote_backup.core.estimate import SendSizeEstimate
+
+    def start_now(self):
+        self.pending = False
+        self.total = 123456
+        return self
+
+    monkeypatch.setattr(SendSizeEstimate, "start", start_now)
+    add_local_snapshot(env, PARENT_TS, "uuid-parent")
+    env.destination.snapshots[PARENT_TS] = "uuid-parent"
+    events: list[tuple] = []
+    job = env.make_job()
+    job.on_progress = lambda *args: events.append(args)
+    assert job.run().ok
+    transfer = [e for e in events if e[0] == "transfer" and len(e) == 7]
+    assert transfer and transfer[0][6] == "123456"
+
+
+def test_estimate_uses_the_same_parent_as_the_send(env, monkeypatch):
+    from btrfs_remote_backup.core.estimate import SendSizeEstimate
+
+    argvs: list[list[str]] = []
+    monkeypatch.setattr(SendSizeEstimate, "start", lambda self: argvs.append(self.argv) or self)
+    add_local_snapshot(env, PARENT_TS, "uuid-parent")
+    env.destination.snapshots[PARENT_TS] = "uuid-parent"
+    job = env.make_job()
+    job.on_progress = lambda *_a: None
+    assert job.run().ok
+    send = env.pipelines[0][0]
+    assert argvs == [[*send[:2], "--no-data", *send[2:]]]
+
+
+def test_failing_estimate_does_not_fail_the_backup(env):
+    # FakeRunner.popen raises FileNotFoundError: btrfs is "not installed".
+    events: list[tuple] = []
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda *args: events.append(args)
+    assert job.run().ok
+    assert env.btrfs.runner.called_with("btrfs send --no-data")
+
+
+def test_no_estimate_without_a_progress_listener(env):
+    assert env.make_job(force_full=True).run().ok
+    assert not env.btrfs.runner.called_with("--no-data")

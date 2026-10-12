@@ -163,14 +163,36 @@ Exit codes: `0` success, `1` a backup failed, `2` another run holds the lock,
 `3` configuration error.
 
 While `backup` waits for the daemon it shows the same progress as the status
-window, on stderr: a line per step, then the bytes sent, the speed and, for a
-local destination, the rate written to disk, each for the last second, plus
-the elapsed time:
+window, on stderr: a line per step, then the bytes sent, the share done and
+the remaining time (see below), the speed and, for a local destination, the
+rate written to disk, each for the last second, plus the elapsed time:
 
 ```text
 Backing up home — full send: btrfs send /mnt/btrfs_snapshots/home/… | btrfs receive …
-  Sent: 12.4 GB   Speed: 0 B/s   Written to disk: 10.6 MB/s   Elapsed: 21:07
+  Sent: 12.4 GB   Progress: 41% of about 30.2 GB   Remaining: about 28:40   Speed: 0 B/s   Written to disk: 10.6 MB/s   Elapsed: 21:07
 ```
+
+**Share done and remaining time.** `btrfs send` does not know in advance how
+much it will send. When a transfer starts, the daemon therefore runs the same
+`btrfs send` (same snapshot, same incremental parent) a second time with
+`--no-data`, alongside the real one. That stream contains all metadata but
+replaces each file write with the length of the extent, so its size plus
+those lengths is the size of the real stream. This works for full and
+incremental sends alike and is not affected by other snapshots or nested
+subvolumes, unlike disk usage figures such as `btrfs filesystem du`, which
+cannot tell what an incremental send transfers. It reads metadata only and
+usually finishes long before the transfer; until then the progress reads
+"estimating size…".
+
+- The share is that of the uncompressed send stream, so with compression it
+  does not match the bytes sent over the network. It stops at 99% if the
+  estimate turns out short.
+- The remaining time uses the average rate of the last minute. It is an
+  estimate: many small files or a disk that slows down make it drift. It is
+  hidden while the transfer is paused.
+- If the estimate fails, the backup runs as before, just without a share or
+  remaining time. The daemon logs the estimate and the real stream size
+  (`journalctl -u btrfs-remote-backup-daemon`).
 
 On a terminal the figures are one line updated every second. Redirected to a
 file or pipe they are printed every 10 seconds instead. `--quiet` hides them.
@@ -223,8 +245,9 @@ is more than two days old.
 
 The **Status & Overview** window:
 
-- While a backup runs, it shows the bytes sent, the speed and the elapsed
-  time. A chart plots the speed over the last 60 seconds, with a time axis
+- While a backup runs, it shows the bytes sent, the share done and the
+  remaining time (estimated as described for the CLI above; the progress bar
+  fills once the size is known), the speed and the elapsed time. A chart plots the speed over the last 60 seconds, with a time axis
   and a speed axis, and it advances once per second. The figures are those
   of the last second, not an average.
   - A transfer that is stuck shows a speed of 0.

@@ -8,6 +8,7 @@ from btrfs_remote_backup.core import transfer
 from btrfs_remote_backup.core.runner import Runner
 from btrfs_remote_backup.core.transfer import (
     TransferControl,
+    TransferCounters,
     build_pipeline,
     render_pipeline,
     run_pipeline,
@@ -281,3 +282,53 @@ def test_stalled_receiver_still_reports_zero_speed(fast_ticks):
     # Once the pipe buffer is full nothing moves, but reports keep coming.
     assert len(samples) >= 5
     assert samples[-2] == 0
+
+
+# Stands in for zstd: passes on half of what it reads.
+HALVE = [
+    sys.executable,
+    "-c",
+    "import sys\nwhile chunk := sys.stdin.buffer.read(4096):\n"
+    "    sys.stdout.buffer.write(chunk[: len(chunk) // 2])",
+]
+
+
+def test_counters_tell_the_send_stream_from_the_wire(fast_ticks):
+    counters = TransferCounters()
+    result = run_pipeline(
+        [[sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 400000)"],
+         HALVE, DRAIN],
+        Runner(),
+        on_progress=lambda *_a: None,
+        counters=counters,
+    )
+    assert result.ok
+    assert counters.stream == 400000
+    assert counters.wire == 200000
+
+
+def test_without_stages_in_between_both_counters_agree(fast_ticks):
+    counters = TransferCounters()
+    result = run_pipeline(
+        [[sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 300000)"], DRAIN],
+        Runner(),
+        on_progress=lambda *_a: None,
+        counters=counters,
+    )
+    assert result.ok
+    assert counters.stream == counters.wire == 300000
+
+
+def test_cancel_also_ends_the_stream_counter(fast_ticks):
+    control = TransferControl()
+    counters = TransferCounters()
+    threading.Timer(0.5, control.cancel.set).start()
+    started = time.monotonic()
+    with pytest.raises(BackupCancelled):
+        run_pipeline([ENDLESS_SEND, HALVE, DRAIN], Runner(), control=control, counters=counters)
+    assert time.monotonic() - started < transfer.TERMINATE_GRACE_SECONDS + 2
+    assert counters.stream > 0
+    for thread in threading.enumerate():
+        if thread.name == "stream-counter":
+            thread.join(timeout=2)
+            assert not thread.is_alive()

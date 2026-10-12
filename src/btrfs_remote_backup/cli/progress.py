@@ -2,8 +2,9 @@
 
 ``btrfs-remote-backup backup`` shows the same figures as the status window,
 computed by the same :class:`~..gui.progress.TransferMonitor`: one title line
-per step, then sent bytes, the stream rate of the last second, the rate at
-which data reaches a local destination disk, and the elapsed time.
+per step, then sent bytes, the share done of the estimated stream size and
+the remaining time, the stream rate of the last second, the rate at which
+data reaches a local destination disk, and the elapsed time.
 
 On a terminal the figures are one line rewritten every second.  Redirected
 to a file or a pipe they are printed as plain lines every
@@ -17,7 +18,14 @@ import shutil
 from typing import TextIO
 
 from ..core.transfer import format_bytes, format_duration, format_speed
-from ..gui.progress import TransferFigures, TransferMonitor, progress_title, stall_warning
+from ..gui.progress import (
+    TransferFigures,
+    TransferMonitor,
+    progress_text,
+    progress_title,
+    remaining_text,
+    stall_warning,
+)
 from ..i18n import _
 
 #: Updates between two figure lines when the output is not a terminal.
@@ -26,11 +34,19 @@ _CLEAR_LINE = "\r\x1b[K"
 
 
 def format_figures(figures: TransferFigures) -> str:
-    """``Sent: … Speed: … Written to disk: … Elapsed: …`` as one line."""
-    parts = [
-        f"{_('Sent:')} {format_bytes(figures.bytes_sent)}",
-        f"{_('Speed:')} {format_speed(figures.speed)}",
-    ]
+    """``Sent: … Progress: … Remaining: … Speed: … Written to disk: … Elapsed: …``.
+
+    The share and the remaining time come early: a live line is cut at the
+    terminal width, and they are what a narrow terminal should still show.
+    """
+    parts = [f"{_('Sent:')} {format_bytes(figures.bytes_sent)}"]
+    share = progress_text(figures)
+    if share is not None:
+        parts.append(f"{_('Progress:')} {share}")
+    remaining = remaining_text(figures)
+    if remaining is not None:
+        parts.append(f"{_('Remaining:')} {remaining}")
+    parts.append(f"{_('Speed:')} {format_speed(figures.speed)}")
     if figures.disk_speed is not None:
         parts.append(f"{_('Written to disk:')} {format_speed(figures.disk_speed)}")
     parts.append(f"{_('Elapsed:')} {format_duration(figures.elapsed)}")

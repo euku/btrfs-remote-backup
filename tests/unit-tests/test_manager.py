@@ -181,6 +181,22 @@ def test_progress_is_published(manager, monkeypatch):
     assert ("transfer", "sending data") in seen
 
 
+def test_status_carries_the_send_size_estimate(manager, monkeypatch):
+    seen: list[dict[str, str]] = []
+    manager.add_listener(lambda status: seen.append(status.as_dict()))
+
+    def fake_run(self):
+        self.on_progress("transfer", "sending", 10, 1.0, 1.0, 40, "1000")
+        return JobResult(source=self.source.name, status="success")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
+    manager.run_sync()
+    sample = next(d for d in seen if d["stage"] == "transfer")
+    assert (sample["stream_bytes"], sample["stream_total"]) == ("40", "1000")
+    # Cleared with the rest of the progress once the run is over.
+    assert manager.status.as_dict()["stream_total"] == ""
+
+
 def test_cancel_stops_before_next_source(config, monkeypatch):
     config = Config(
         **{

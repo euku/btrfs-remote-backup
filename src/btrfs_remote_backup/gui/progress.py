@@ -13,6 +13,13 @@ Sampling on the client's own clock, rather than per ``ProgressChanged``
 signal, is what makes the figures advance regularly: signals arrive in bursts
 while data flows and not at all when the transfer is stuck.  A stuck transfer
 therefore shows as speed 0.
+
+The daemon estimates the size of the send stream (core/estimate.py) and
+reports ``stream_total`` with ``stream_bytes``, the bytes btrfs send has
+produced so far.  Both are uncompressed, unlike ``bytes_sent``, so they give
+the share done and, with the stream rate of the last minute, the remaining
+time.  An average over a minute rather than the last second keeps the
+remaining time from jumping with every page-cache burst.
 """
 
 from __future__ import annotations
@@ -21,13 +28,19 @@ import math
 from collections import deque
 from dataclasses import dataclass
 
-from ..core.transfer import format_duration
+from ..core.transfer import format_bytes, format_duration
 from ..i18n import _
 
 #: Width of the speed chart's time window.
 CHART_SECONDS = 60
 #: Seconds without new bytes before the window calls the transfer stalled.
 STALL_SECONDS = 30
+#: Window of the stream rate the remaining time is computed from.
+ETA_WINDOW_SECONDS = 60
+#: Seconds of samples needed before a remaining time is shown.
+ETA_MIN_SECONDS = 5
+#: Highest share shown while the transfer runs: the estimate can be short.
+MAX_RUNNING_PERCENT = 99
 
 
 @dataclass(frozen=True)
@@ -85,6 +98,48 @@ class SpeedSampler:
         return [(now - s.time, s.bps) for s in self.samples if now - s.time <= self.window]
 
 
+class RateWindow:
+    """Average rate of a growing byte counter over the last ``window`` seconds."""
+
+    def __init__(self, window: float = ETA_WINDOW_SECONDS) -> None:
+        self.window = window
+        self.samples: deque[tuple[float, int]] = deque()
+
+    def reset(self) -> None:
+        self.samples.clear()
+
+    def sample(self, now: float, total: int) -> float | None:
+        """Record ``total`` at ``now``; the rate, or None with too few samples."""
+        if self.samples and total < self.samples[-1][1]:
+            self.samples.clear()  # the counter restarted for the next source
+        self.samples.append((now, total))
+        while len(self.samples) > 2 and self.samples[1][0] <= now - self.window:
+            self.samples.popleft()
+        first_time, first_total = self.samples[0]
+        span = now - first_time
+        if span < ETA_MIN_SECONDS:
+            return None
+        return (total - first_total) / span
+
+
+def remaining_seconds(done: int, total: int, rate: float | None) -> float | None:
+    """Seconds until ``total`` at ``rate``; None when it cannot be told.
+
+    None when nothing moves, and when the stream already exceeds the estimate,
+    because then the estimate says nothing about how much is left.
+    """
+    if rate is None or rate <= 0 or done >= total:
+        return None
+    return (total - done) / rate
+
+
+def share_done(done: int, total: int) -> int:
+    """Whole percent done, capped below 100 while the transfer still runs."""
+    if total <= 0:
+        return 0
+    return max(0, min(done * 100 // total, MAX_RUNNING_PERCENT))
+
+
 @dataclass(frozen=True)
 class TransferFigures:
     """What a client shows about the running backup at one poll."""
@@ -101,11 +156,26 @@ class TransferFigures:
     disk_speed: float | None
     elapsed: float
     #: Seconds without progress; a disk that still writes counts as progress.
-    stalled: float
+    stalled: float = 0.0
+    #: Bytes btrfs send has produced (before compression).
+    stream_bytes: int = 0
+    #: Estimated size of the send stream; None when there is no estimate.
+    stream_total: int | None = None
+    #: True while the daemon is still estimating the size.
+    estimating: bool = False
+    #: Estimated seconds left; None when unknown.
+    remaining: float | None = None
 
     @property
     def has_disk(self) -> bool:
         return self.disk_speed is not None
+
+    @property
+    def percent(self) -> int | None:
+        """Share of the stream done, or None without an estimate."""
+        if self.stream_total is None:
+            return None
+        return share_done(self.stream_bytes, self.stream_total)
 
 
 class TransferMonitor:
@@ -114,10 +184,12 @@ class TransferMonitor:
     def __init__(self) -> None:
         self.stream = SpeedSampler()
         self.disk = SpeedSampler()
+        self.eta_rate = RateWindow()
 
     def reset(self) -> None:
         self.stream.reset()
         self.disk.reset()
+        self.eta_rate.reset()
 
     def update(self, now: float, status: dict[str, str]) -> TransferFigures:
         bytes_sent = int(float(status.get("bytes_sent") or 0))
@@ -133,16 +205,34 @@ class TransferMonitor:
             stalled = min(stalled, self.disk.stalled_for(now))
         else:
             self.disk.reset()
+
+        paused = status.get("transfer_paused") == "true"
+        stage = status.get("stage", "")
+        stream_bytes = int(float(status.get("stream_bytes") or 0))
+        total_field = status.get("stream_total", "")
+        stream_total = int(total_field) if total_field.isdigit() else None
+        remaining = None
+        if stage != "transfer" or paused:
+            # A pause would drag the average down for a minute after it.
+            self.eta_rate.reset()
+        else:
+            rate = self.eta_rate.sample(now, stream_bytes)
+            if stream_total is not None:
+                remaining = remaining_seconds(stream_bytes, stream_total, rate)
         return TransferFigures(
             source=status.get("source", ""),
-            stage=status.get("stage", ""),
+            stage=stage,
             message=status.get("message", ""),
-            paused=status.get("transfer_paused") == "true",
+            paused=paused,
             bytes_sent=bytes_sent,
             speed=speed,
             disk_speed=disk_speed,
             elapsed=float(status.get("elapsed") or 0),
             stalled=stalled,
+            stream_bytes=stream_bytes,
+            stream_total=stream_total,
+            estimating=total_field == "estimating",
+            remaining=remaining,
         )
 
     def chart_points(self, now: float, figures: TransferFigures) -> list[tuple[float, float]]:
@@ -161,6 +251,28 @@ def progress_title(figures: TransferFigures) -> str:
     if figures.message:
         return f"{title} — {figures.message}"
     return title
+
+
+def progress_text(figures: TransferFigures) -> str | None:
+    """"42% of about 12.3 GB", or None when there is nothing to show."""
+    if figures.stage != "transfer":
+        return None
+    if figures.estimating:
+        return _("estimating size…")
+    if figures.stream_total is None:
+        return None
+    return _("{percent}% of about {total}").format(
+        percent=figures.percent, total=format_bytes(figures.stream_total)
+    )
+
+
+def remaining_text(figures: TransferFigures) -> str | None:
+    """"about 12:34", "—" while unknown, None without an estimate."""
+    if figures.stage != "transfer" or figures.stream_total is None:
+        return None
+    if figures.paused or figures.remaining is None:
+        return "—"
+    return _("about {duration}").format(duration=format_duration(figures.remaining))
 
 
 def stall_warning(figures: TransferFigures) -> str | None:

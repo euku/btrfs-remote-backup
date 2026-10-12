@@ -55,6 +55,11 @@ class Progress:
     speed_bps: float = 0.0
     #: Elapsed seconds since the transfer started.
     elapsed: float = 0.0
+    #: Bytes ``btrfs send`` has produced; before compression, unlike
+    #: ``bytes_sent``, so it compares with ``stream_total``.
+    stream_bytes: int = 0
+    #: Estimated size of the send stream: "" (none), "estimating" or bytes.
+    stream_total: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -66,6 +71,8 @@ class Progress:
             "bytes_sent": str(self.bytes_sent),
             "speed_bps": f"{self.speed_bps:.0f}",
             "elapsed": f"{self.elapsed:.1f}",
+            "stream_bytes": str(self.stream_bytes),
+            "stream_total": self.stream_total,
         }
 
 
@@ -100,6 +107,8 @@ class Status:
             "bytes_sent": str(self.progress.bytes_sent),
             "speed_bps": f"{self.progress.speed_bps:.0f}",
             "elapsed": f"{self.progress.elapsed:.1f}",
+            "stream_bytes": str(self.progress.stream_bytes),
+            "stream_total": self.progress.stream_total,
             "transfer_paused": "true" if self.transfer_paused else "false",
             # Read live rather than per progress event: the disk keeps
             # writing the page cache back after the stream has ended, e.g.
@@ -430,6 +439,8 @@ class JobManager:
                         bytes_sent: int = 0,
                         speed_bps: float = 0.0,
                         elapsed: float = 0.0,
+                        stream_bytes: int = 0,
+                        stream_total: str = "",
                         name=source.name,
                     ) -> None:
                         self.status.progress = Progress(
@@ -439,6 +450,8 @@ class JobManager:
                             bytes_sent=bytes_sent,
                             speed_bps=speed_bps,
                             elapsed=elapsed,
+                            stream_bytes=stream_bytes,
+                            stream_total=stream_total,
                         )
                         self._publish()
 

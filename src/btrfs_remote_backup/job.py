@@ -20,12 +20,14 @@ from pathlib import Path
 from .config import Config, Source
 from .core.btrfs import Btrfs
 from .core.diskio import WriteMeter
+from .core.estimate import SendSizeEstimate
 from .core.parents import ParentMatch, explain_no_parent, resolve_parent
 from .core.remote import DestinationBackend
 from .core.retention import plan_local_retention, plan_retention
 from .core.snapshots import Snapshot, format_timestamp
 from .core.transfer import (
     TransferControl,
+    TransferCounters,
     build_pipeline,
     render_pipeline,
     run_pipeline,
@@ -44,8 +46,13 @@ from .state import StateStore
 
 log = logging.getLogger(__name__)
 
-# (stage, message, bytes_sent, speed_bps, elapsed)
-ProgressCallback = Callable[[str, str, int, float, float], None]
+# (stage, message, bytes_sent, speed_bps, elapsed[, stream_bytes, stream_total])
+# During the transfer the two extra arguments carry the bytes btrfs send has
+# produced and its estimated total: "" (no estimate), "estimating" or a number.
+ProgressCallback = Callable[..., None]
+
+#: ``stream_total`` while ``btrfs send --no-data`` is still running.
+ESTIMATING = "estimating"
 
 
 @dataclass
@@ -225,6 +232,20 @@ class BackupJob:
 
         meter = self.write_meter
         last_disk = (time.monotonic(), meter.written() if meter else 0)
+        counters = TransferCounters()
+        # Only worth computing when someone shows it; a dry run sends nothing.
+        estimate = (
+            SendSizeEstimate(send_argv, self.btrfs.runner).start()
+            if self.on_progress and not self.btrfs.runner.dry_run
+            else None
+        )
+
+        def stream_total() -> str:
+            if estimate is None:
+                return ""
+            if estimate.total is not None:
+                return str(estimate.total)
+            return ESTIMATING if estimate.pending else ""
 
         def tp_progress(bytes_sent: int, bps: float, elapsed: float) -> None:
             nonlocal last_disk
@@ -245,14 +266,28 @@ class BackupJob:
                 f"{state}: {_format_bytes(bytes_sent)} sent, "
                 f"{rate}, {_format_duration(elapsed)} elapsed"
             )
-            self.on_progress("transfer", msg, bytes_sent, bps, elapsed)
+            self.on_progress(
+                "transfer", msg, bytes_sent, bps, elapsed, counters.stream, stream_total()
+            )
 
-        result = run_pipeline(
-            stages,
-            self.btrfs.runner,
-            on_progress=tp_progress if self.on_progress else None,
-            control=self.control,
-        )
+        try:
+            result = run_pipeline(
+                stages,
+                self.btrfs.runner,
+                on_progress=tp_progress if self.on_progress else None,
+                control=self.control,
+                counters=counters,
+            )
+        finally:
+            if estimate is not None:
+                estimate.cancel()
+                if estimate.total is not None:
+                    log.info(
+                        "[%s] send stream: %d bytes, estimated %d",
+                        self.source.name,
+                        counters.stream,
+                        estimate.total,
+                    )
         if not result.ok:
             raise TransferError(result.describe())
         self._progress("transfer", "stream complete")

@@ -70,6 +70,7 @@ src/btrfs_remote_backup/
     snapshots.py          timestamp snapshot naming
     parents.py            incremental parent selection by UUID ↔ received_uuid
     transfer.py           send/receive pipeline, compression, bandwidth limit, per-stage errors
+    estimate.py           send stream size from `btrfs send --no-data`, for share done / remaining time
     diskio.py             bytes really written to a local destination disk (cgroup io.stat / sysfs)
     protocol.py           BRB/1 framing (client side)
     remote.py             Local and SSH destination backends; helper-version checks

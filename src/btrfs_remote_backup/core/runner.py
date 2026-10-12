@@ -78,6 +78,17 @@ class Runner:
             raise CommandError(list(argv), proc.returncode, proc.stderr)
         return result
 
+    def popen(self, argv: list[str]) -> subprocess.Popen[bytes]:
+        """Start a read-only command whose binary stdout the caller streams.
+
+        For output too large to capture, such as a ``btrfs send --no-data``
+        stream.  The caller reads ``stdout`` and ``stderr`` and waits.
+        """
+        log.debug("exec (streamed): %s", shlex.join(argv))
+        return subprocess.Popen(  # noqa: S603 - argv list, never shell=True
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+
     @property
     def dry_run_log(self) -> list[list[str]]:
         """Commands that were skipped because of dry-run mode."""

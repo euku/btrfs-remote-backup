@@ -6,6 +6,7 @@ backup flow can be exercised without root, btrfs or a network.
 
 from __future__ import annotations
 
+import io
 import shlex
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ class FakeRunner:
     responses: dict[str, CompletedCommand] = field(default_factory=dict)
     default: CompletedCommand | None = None
     calls: list[list[str]] = field(default_factory=list)
+    streams: dict[str, tuple[bytes, int]] = field(default_factory=dict)
 
     def expect(
         self,
@@ -53,11 +55,43 @@ class FakeRunner:
             )
         return CompletedCommand(list(argv), 0, "", "")
 
+    def expect_stream(self, pattern: str, stdout: bytes, returncode: int = 0) -> None:
+        """Register binary output for :meth:`popen` of a command containing ``pattern``."""
+        self.streams[pattern] = (stdout, returncode)
+
+    def popen(self, argv):
+        """Streamed commands without a scripted output are "not installed"."""
+        self.calls.append(list(argv))
+        rendered = shlex.join(argv)
+        for pattern, (stdout, returncode) in self.streams.items():
+            if pattern in rendered:
+                return FakeProcess(stdout, returncode)
+        raise FileNotFoundError(argv[0])
+
     def rendered_calls(self) -> list[str]:
         return [shlex.join(call) for call in self.calls]
 
     def called_with(self, fragment: str) -> bool:
         return any(fragment in call for call in self.rendered_calls())
+
+
+class FakeProcess:
+    """The parts of ``subprocess.Popen`` a streaming reader uses."""
+
+    def __init__(self, stdout: bytes, returncode: int, stderr: bytes = b"") -> None:
+        self.stdout = io.BufferedReader(io.BytesIO(stdout))
+        self.stderr = io.BytesIO(stderr if returncode == 0 else stderr or b"ERROR: failed")
+        self.returncode = returncode
+        self.terminated = False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
 
 
 @pytest.fixture

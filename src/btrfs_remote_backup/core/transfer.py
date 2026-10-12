@@ -32,6 +32,21 @@ ReceivePrefixFn: TypeAlias = Callable[[bool], str | None]
 # Progress callback: progress(bytes_sent, bytes_per_sec, elapsed_sec)
 ProgressFn = Callable[[int, float, float], None]
 
+
+@dataclass
+class TransferCounters:
+    """Byte counters of a running pipeline, read by another thread.
+
+    ``wire`` is what reaches the receiver stage (after compression, rate
+    limiting and the protocol header): the figure behind "sent" and "MB/s".
+    ``stream`` is what ``btrfs send`` has produced so far, in the same unit
+    as a send size estimate, so it is what the share done and the remaining
+    time are computed from.  Without stages in between both are equal.
+    """
+
+    wire: int = 0
+    stream: int = 0
+
 # Sampling window for the 60-second speed chart kept by callers.
 SPEED_HISTORY_SECONDS = 60
 SPEED_SAMPLE_INTERVAL = 1.0  # seconds between speed samples
@@ -198,6 +213,7 @@ def run_pipeline(
     *,
     on_progress: ProgressFn | None = None,
     control: TransferControl | None = None,
+    counters: TransferCounters | None = None,
 ) -> TransferResult:
     """Execute the pipeline, reporting each end's exit status separately.
 
@@ -209,7 +225,8 @@ def run_pipeline(
     network -- the figure the user cares about when watching "MB/s".
 
     ``control`` cancels (raises :class:`BackupCancelled` after terminating
-    every stage) or pauses the transfer from another thread.
+    every stage) or pauses the transfer from another thread.  ``counters``
+    exposes the wire and send-stream byte counts while the pipeline runs.
     """
     rendered = render_pipeline(stages)
     if runner.dry_run:
@@ -236,6 +253,7 @@ def run_pipeline(
         receiver_stage,
         on_progress or (lambda _n, _bps, _t: None),
         control or TransferControl(),
+        counters or TransferCounters(),
     )
 
 
@@ -337,8 +355,14 @@ def _run_pipeline_with_progress(
     receiver_stage: list[str],
     on_progress: ProgressFn,
     control: TransferControl,
+    counters: TransferCounters,
 ) -> TransferResult:
-    """Run the pipeline with a byte-counter thread between producers and receiver."""
+    """Run the pipeline with a byte-counter thread between producers and receiver.
+
+    With stages between ``btrfs send`` and the receiver (compression, rate
+    limit, protocol header) a second counting copier sits right behind the
+    sender, so the raw stream size is known as well as the wire size.
+    """
     # Create two pipes: producer -> counter, counter -> receiver.
     prod_read, prod_write = os.pipe()
     recv_read, recv_write = os.pipe()
@@ -346,7 +370,8 @@ def _run_pipeline_with_progress(
     processes: list[subprocess.Popen[bytes]] = []
     stderr_buffers: dict[int, bytes] = {}
     threads: list[threading.Thread] = []
-    counter = _ByteCounter(control, on_progress)
+    tap_stream = len(producer_stages) > 1
+    counter = _ByteCounter(control, on_progress, counters, count_stream=not tap_stream)
     cancelled = False
 
     try:
@@ -354,19 +379,34 @@ def _run_pipeline_with_progress(
         previous_stdout_fd = None
         for index, stage in enumerate(producer_stages):
             is_last_producer = index == len(producer_stages) - 1
-            stdout_fd = prod_write if is_last_producer else subprocess.PIPE
+            tap = tap_stream and index == 0
+            if tap:
+                tap_read, stdout_fd = os.pipe()
+            else:
+                stdout_fd = prod_write if is_last_producer else subprocess.PIPE
             pass_fds_list = [prod_write] if stdout_fd == prod_write else []
-            proc = subprocess.Popen(  # noqa: S603
-                stage,
-                stdin=previous_stdout_fd,
-                stdout=stdout_fd,
-                stderr=subprocess.PIPE,
-                pass_fds=pass_fds_list,
-            )
+            try:
+                proc = subprocess.Popen(  # noqa: S603
+                    stage,
+                    stdin=previous_stdout_fd,
+                    stdout=stdout_fd,
+                    stderr=subprocess.PIPE,
+                    pass_fds=pass_fds_list,
+                )
+            except OSError:
+                if tap:
+                    os.close(tap_read)
+                    os.close(stdout_fd)
+                raise
             if previous_stdout_fd is not None:
                 os.close(previous_stdout_fd)
                 previous_stdout_fd = None
-            if stdout_fd == subprocess.PIPE:
+            if tap:
+                # btrfs send -> stream counter -> next stage.
+                os.close(stdout_fd)
+                previous_stdout_fd, tap_write = os.pipe()
+                _start_stream_tap(tap_read, tap_write, counters)
+            elif stdout_fd == subprocess.PIPE:
                 previous_stdout_fd = proc.stdout.fileno() if proc.stdout else None
             else:
                 # Last producer owns prod_write; close our copy.
@@ -451,9 +491,18 @@ class _ByteCounter:
 
     CHUNK = 65536
 
-    def __init__(self, control: TransferControl, on_progress: ProgressFn) -> None:
+    def __init__(
+        self,
+        control: TransferControl,
+        on_progress: ProgressFn,
+        counters: TransferCounters | None = None,
+        *,
+        count_stream: bool = True,
+    ) -> None:
         self.control = control
         self.on_progress = on_progress
+        self.counters = counters or TransferCounters()
+        self.count_stream = count_stream
         self.total = 0
         self.done = threading.Event()
         self._stop = threading.Event()
@@ -488,6 +537,9 @@ class _ByteCounter:
                     written = os.write(write_fd, view)
                     view = view[written:]
                     self.total += written
+                    self.counters.wire = self.total
+                    if self.count_stream:
+                        self.counters.stream = self.total
         except OSError as exc:
             log.debug("byte-counter I/O ended: %s", exc)
         finally:
@@ -513,6 +565,34 @@ class _ByteCounter:
             if finished:
                 return
             last_bytes, last_time = total, now
+
+
+def _start_stream_tap(read_fd: int, write_fd: int, counters: TransferCounters) -> None:
+    """Copy ``btrfs send``'s output to the next stage, counting it.
+
+    No pausing or cancel checks here: pausing holds back the wire counter
+    downstream, whose back-pressure stalls this copy too, and cancelling
+    terminates the processes on both sides, which ends it with EOF or EPIPE.
+    """
+
+    def copy() -> None:
+        try:
+            while chunk := os.read(read_fd, _ByteCounter.CHUNK):
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(write_fd, view)
+                    view = view[written:]
+                    counters.stream += written
+        except OSError as exc:
+            log.debug("stream counter I/O ended: %s", exc)
+        finally:
+            for fd in (read_fd, write_fd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    threading.Thread(target=copy, daemon=True, name="stream-counter").start()
 
 
 # ---- formatting helpers for progress display -----------------------------
@@ -559,14 +639,3 @@ def format_run_figures(bytes_sent: int | None, duration: float | None) -> tuple[
     size = format_bytes(bytes_sent) if bytes_sent is not None else "—"
     took = format_duration(duration) if duration is not None else "—"
     return size, took
-
-
-def estimate_remaining(bytes_sent: int, bps: float, elapsed: float) -> str | None:
-    """Estimate remaining time; returns None when not enough data."""
-    if bps < 1 or elapsed < 1 or bytes_sent < 65536:
-        return None
-    # Without knowing the total size we cannot estimate absolute remaining
-    # time.  We can extrapolate, but there is no size estimate from btrfs
-    # send without running it first.  Callers with a known total can compute
-    # ETA themselves; we return the average speed so they can use it.
-    return None
