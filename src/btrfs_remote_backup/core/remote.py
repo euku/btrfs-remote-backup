@@ -169,7 +169,7 @@ class DestinationBackend(ABC):
         return self.root / source_name
 
     def transfer_dir(self, source_name: str) -> Path:
-        return self.source_dir(source_name) / "transfer"
+        return self.source_dir(source_name) / "incoming"
 
     @abstractmethod
     def exec(

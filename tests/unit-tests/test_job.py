@@ -231,7 +231,7 @@ def test_finalize_is_called_with_transfer_and_final_paths(env):
     result = env.make_job(force_full=True).run()
     assert result.ok
     temp, final = env.destination.finalized[0]
-    assert temp == env.config.destination.path / "home" / "transfer" / NEW_TS
+    assert temp == env.config.destination.path / "home" / "incoming" / NEW_TS
     assert final == env.config.destination.path / "home" / NEW_TS
 
 

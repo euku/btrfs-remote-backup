@@ -238,7 +238,7 @@ class _Statvfs:
 
 def test_local_write_problems_reports_read_only_daemon_sandbox(tmp_path):
     errors, warnings = local_write_problems(
-        tmp_path / "backup" / "home" / "transfer",
+        tmp_path / "backup" / "home" / "incoming",
         in_daemon=True,
         tree=tmp_path / "backup",
         statvfs=lambda path: _Statvfs(read_only=True),
