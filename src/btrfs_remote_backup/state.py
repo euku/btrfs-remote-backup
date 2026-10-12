@@ -66,8 +66,9 @@ class RunRecord:
 
     @property
     def duration(self) -> float | None:
-        """Seconds the run took, or None while it has not finished."""
-        if self.finished is None:
+        """Seconds the run took; None while it runs, and for an interrupted
+        run, whose ``finished`` is when the service came back."""
+        if self.finished is None or self.status == "interrupted":
             return None
         return max((self.finished - self.started).total_seconds(), 0.0)
 

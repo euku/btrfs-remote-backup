@@ -52,6 +52,8 @@ def status_icon(status: str) -> str:
 
 
 def _run_duration(run: dict[str, str]) -> float | None:
+    if run.get("status") == "interrupted":
+        return None  # "finished" is when the service came back
     try:
         started = datetime.fromisoformat(run["started"])
         finished = datetime.fromisoformat(run["finished"])

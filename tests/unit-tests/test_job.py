@@ -300,6 +300,23 @@ def test_failed_run_records_the_bytes_sent_before_the_failure(env):
     assert run.bytes_sent == 1024
 
 
+def test_run_history_records_the_real_start_of_each_source(env, monkeypatch):
+    # The shared run timestamp names the snapshot; the history must not use
+    # it, or every later source of a run would include the earlier ones.
+    later = NOW + timedelta(minutes=30)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+
+    monkeypatch.setattr("btrfs_remote_backup.job.datetime", Clock)
+    env.make_job(force_full=True).run()
+    run = env.state.recent_runs()[0]
+    assert run.started == later
+    assert run.snapshot == NEW_TS
+
+
 def test_run_without_byte_counter_records_unknown_size(env):
     env.make_job(force_full=True).run()
     assert env.state.recent_runs()[0].bytes_sent is None

@@ -93,6 +93,13 @@ def test_unfinished_run_has_no_size_or_duration(tmp_path):
         assert run.duration is None
 
 
+def test_interrupted_run_has_no_duration(tmp_path):
+    with StateStore(tmp_path / "state.db") as store:
+        store.start_run("home", NOW)
+        store.interrupt_stale_runs(NOW + timedelta(hours=5))
+        assert store.recent_runs()[0].duration is None
+
+
 def test_adds_bytes_column_to_an_existing_database(tmp_path):
     path = tmp_path / "state.db"
     conn = sqlite3.connect(path)

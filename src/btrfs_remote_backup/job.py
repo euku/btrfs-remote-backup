@@ -324,7 +324,9 @@ class BackupJob:
     # ---- driver ----------------------------------------------------------
 
     def run(self) -> JobResult:
-        run_id = self.state.start_run(self.source.name, self.timestamp)
+        # The timestamp names the snapshot and is shared by every source of a
+        # run; the history records when this source really started.
+        run_id = self.state.start_run(self.source.name, datetime.now())
         snapshot_path: Path | None = None
         strategy = "unknown"
         parent_name: str | None = None

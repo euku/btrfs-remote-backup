@@ -119,6 +119,15 @@ def test_format_run_unknown_size_and_running_duration():
     assert (size, took) == ("—", "—")
 
 
+def test_format_run_hides_duration_of_interrupted_run():
+    run = {
+        "started": "2026-09-05T12:00:00",
+        "finished": "2026-09-05T18:00:00",
+        "status": "interrupted",
+    }
+    assert format_run(run)[4] == "—"
+
+
 def test_format_run_prefers_error_message():
     _when, _source, _status, _size, _took, detail = format_run(
         {
