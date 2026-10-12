@@ -2660,3 +2660,31 @@ msgstr "Snapshot-Pfad liegt außerhalb des Ziels: {path}"
 #: src/btrfs_remote_backup/restore/service.py
 msgid "{path} does not exist in snapshot {name}"
 msgstr "{path} existiert nicht im Snapshot {name}"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Unsaved Changes"
+msgstr "Ungespeicherte Änderungen"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"The settings have been changed but not saved. Do you want to save them "
+"before closing?"
+msgstr ""
+"Die Einstellungen wurden geändert, aber nicht gespeichert. Möchten Sie sie "
+"vor dem Schließen speichern?"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Save"
+msgstr "Speichern"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid ""
+"The settings have been changed but cannot be saved because the configuration "
+"could not be loaded. Discard the changes?"
+msgstr ""
+"Die Einstellungen wurden geändert, können aber nicht gespeichert werden, weil "
+"die Konfiguration nicht geladen werden konnte. Änderungen verwerfen?"
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Discard"
+msgstr "Verwerfen"

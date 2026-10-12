@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from btrfs_remote_backup.core.setup import parse_config_dict, render_config_toml
-from btrfs_remote_backup.gui.settings import path_problem
+from btrfs_remote_backup.gui.settings import has_unsaved_changes, path_problem
 
 
 def test_build_config_dict_schema():
@@ -116,3 +116,15 @@ def test_path_problem_expands_tilde(tmp_path, monkeypatch):
     assert path_problem("~/.ssh/id_backup", "file") is None
     problem = path_problem("~/.ssh/missing", "file")
     assert problem is not None and "does not exist" in problem
+
+
+def test_has_unsaved_changes():
+    form = {"version": 2, "schedule": {"mode": "hourly"}, "sources": []}
+    # Still loading: nothing to lose, closing must not ask.
+    assert not has_unsaved_changes(None, form)
+    assert not has_unsaved_changes(form, dict(form))
+    assert has_unsaved_changes(form, {"version": 2, "schedule": {"mode": "daily"}, "sources": []})
+    assert has_unsaved_changes(
+        form,
+        {"version": 2, "schedule": {"mode": "hourly"}, "sources": [{"name": "root"}]},
+    )

@@ -221,6 +221,8 @@ counterpart of `btrfs-remote-backup list`.
   saving would overwrite your configuration with default values.
 - Switching the destination type switches the path field between
   `remote_path` and `local_path`.
+- Closing the window with unsaved changes asks whether to save them,
+  discard them, or keep editing.
 
 The GUI remembers the size and position of every window and the column widths
 of every table in `~/.config/btrfs-remote-backup/gui-state.ini`, and restores

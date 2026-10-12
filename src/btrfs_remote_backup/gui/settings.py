@@ -208,6 +208,17 @@ def describe_config(config: dict[str, str]) -> list[tuple[str, str]]:
     ]
 
 
+def has_unsaved_changes(
+    baseline: dict[str, Any] | None, current: dict[str, Any]
+) -> bool:
+    """True when the form differs from what was last loaded or saved.
+
+    ``baseline`` is ``None`` while the configuration is still loading; there
+    is nothing the user could have changed yet.
+    """
+    return baseline is not None and baseline != current
+
+
 class SettingsWindow:  # pragma: no cover - requires a display
     def __init__(
         self,
@@ -555,6 +566,9 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self._loading = False
         self._dest_paths = DestinationPaths()
         self._loaded_config: Config | None = None
+        # The form as last loaded or saved; closing with a different form
+        # asks whether to save first.
+        self._baseline: dict[str, Any] | None = None
 
         from .window_state import remember_window
 
@@ -563,6 +577,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
             "settings",
             headers={"sources": self.sources_table.horizontalHeader()},
         )
+        self._install_close_guard()
         asyncio.get_event_loop().create_task(self.reload())
 
     def show(self) -> None:
@@ -571,6 +586,65 @@ class SettingsWindow:  # pragma: no cover - requires a display
     def raise_(self) -> None:
         self.widget.raise_()
         self.widget.activateWindow()
+
+    # ---- unsaved changes ---------------------------------------------------
+
+    def _install_close_guard(self) -> None:
+        """Ask before a close (Close button or title bar) drops unsaved edits."""
+        from PyQt6.QtCore import QEvent, QObject
+
+        window = self
+
+        class _CloseGuard(QObject):
+            def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+                if event.type() == QEvent.Type.Close and not window._confirm_close():
+                    event.ignore()
+                    return True
+                return False
+
+        # Installed after remember_window's filter, so it runs first and a
+        # cancelled close does not save the window geometry either.
+        self.widget.installEventFilter(_CloseGuard(self.widget))
+
+    def _confirm_close(self) -> bool:
+        """Offer to save unsaved changes; False keeps the window open."""
+        from PyQt6.QtWidgets import QMessageBox
+
+        if self._loading or not has_unsaved_changes(self._baseline, self.build_config_dict()):
+            return True
+
+        box = QMessageBox(self.widget)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(_("Unsaved Changes"))
+        can_save = self.btn_save.isEnabled()
+        if can_save:
+            box.setText(
+                _("The settings have been changed but not saved. "
+                  "Do you want to save them before closing?")
+            )
+            save_btn = box.addButton(_("Save"), QMessageBox.ButtonRole.AcceptRole)
+        else:
+            # Saving is blocked because the configuration could not be loaded.
+            box.setText(
+                _("The settings have been changed but cannot be saved because "
+                  "the configuration could not be loaded. Discard the changes?")
+            )
+            save_btn = None
+        discard_btn = box.addButton(_("Discard"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel_btn = box.addButton(_("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(save_btn or cancel_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if save_btn is not None and clicked is save_btn:
+            # _on_save reports a failure itself; stay open so nothing is lost.
+            return self._on_save()
+        if clicked is discard_btn:
+            # The tray reuses this window: show the saved values next time.
+            self._populate(self._loaded_config)
+            return True
+        return False
 
     def _on_dest_type_changed(self, dest_type: str) -> None:
         if not self._loading and dest_type != self._dest_paths.type:
@@ -925,6 +999,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         self._validate_field(self.edit_snapshot_base, "dir", must_exist=True)
         self._validate_field(self.edit_state_path, "file", must_exist=False)
         self._validate_field(self.edit_lock_path, "file", must_exist=False)
+        self._baseline = self.build_config_dict()
 
     def build_config_dict(self) -> dict[str, Any]:
         from PyQt6.QtWidgets import QCheckBox
@@ -1047,7 +1122,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
                 f"{localized(exc)}\n\n" + _("Equivalent shell command:") + f"\n{command}",
             )
 
-    def _on_save(self) -> None:
+    def _on_save(self) -> bool:
         from PyQt6.QtWidgets import QMessageBox
 
         previous_language = self._loaded_config.language if self._loaded_config else None
@@ -1059,7 +1134,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
                 _("Invalid Configuration"),
                 _("Cannot save configuration:\n{error}").format(error=localized(exc)),
             )
-            return
+            return False
         language = self._loaded_config.language if self._loaded_config else "auto"
         if language != previous_language:
             self._apply_language(language)
@@ -1070,6 +1145,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
                 "after they are opened again."
             )
         QMessageBox.information(self.widget, _("Settings Saved"), message)
+        return True
 
     def _apply_language(self, language: str) -> None:
         """Switch this process (and, through the callback, the tray) to ``language``."""
@@ -1096,6 +1172,7 @@ class SettingsWindow:  # pragma: no cover - requires a display
         with audited("save-settings", path=self.config_path, changed=changed or ["(none)"]):
             write_file_privileged(str(self.config_path), toml_str)
         self._loaded_config = new_config
+        self._baseline = config_dict
 
         if self.client and self.client.connected:
             mode = config_dict["schedule"]["mode"]

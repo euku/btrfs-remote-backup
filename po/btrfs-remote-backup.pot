@@ -2079,6 +2079,18 @@ msgid "Close"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/settings.py
+msgid "Unsaved Changes"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Discard"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/settings.py src/btrfs_remote_backup/gui/tray.py src/btrfs_remote_backup/gui/wizard.py
+msgid "Cancel"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/settings.py
 msgid "Select Snapshot Base Directory"
 msgstr ""
 
@@ -2134,6 +2146,18 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/settings.py
 msgid "Warnings"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "The settings have been changed but not saved. Do you want to save them before closing?"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "Save"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/settings.py
+msgid "The settings have been changed but cannot be saved because the configuration could not be loaded. Discard the changes?"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/settings.py
@@ -2443,10 +2467,6 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/tray.py
 msgid "Start Full Backup"
-msgstr ""
-
-#: src/btrfs_remote_backup/gui/tray.py src/btrfs_remote_backup/gui/wizard.py
-msgid "Cancel"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/tray.py
