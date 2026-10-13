@@ -7,20 +7,55 @@ import re
 import struct
 from pathlib import Path
 
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+_ESCAPE = re.compile(r"\\(.)")
+_QUOTED = re.compile(r'^"((?:[^"\\]|\\.)*)"$')
+
+
+def _unescape(text: str) -> str:
+    # unicode_escape would garble non-ASCII UTF-8, so only C escapes are decoded.
+    return _ESCAPE.sub(lambda m: _ESCAPES.get(m.group(1), m.group(0)), text)
+
+
+def parse_po(content: str) -> dict[str, str]:
+    """Return ``{msgid: msgstr}``, joining multi-line strings.
+
+    The header (empty msgid) is kept: it declares the charset, without which
+    gettext decodes the catalogue as ASCII and fails on the first non-ASCII
+    translation.  Untranslated entries are dropped.
+    """
+    entries: dict[str, str] = {}
+    msgid: list[str] | None = None
+    msgstr: list[str] | None = None
+    current: list[str] | None = None
+
+    def flush() -> None:
+        if msgid is not None and msgstr is not None:
+            key, value = "".join(msgid), "".join(msgstr)
+            if value:
+                entries[key] = value
+
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("msgid "):
+            flush()
+            msgid, msgstr = [], None
+            current, line = msgid, line[len("msgid ") :].strip()
+        elif line.startswith("msgstr "):
+            msgstr = []
+            current, line = msgstr, line[len("msgstr ") :].strip()
+        match = _QUOTED.match(line)
+        if match is None or current is None:
+            raise ValueError(f"unsupported PO line: {raw!r}")
+        current.append(_unescape(match.group(1)))
+    flush()
+    return entries
+
 
 def compile_po_to_mo(po_path: Path, mo_path: Path) -> None:
-    content = po_path.read_text(encoding="utf-8")
-    entries: dict[str, str] = {}
-
-    pattern = re.compile(
-        r'msgid\s+"((?:[^"\\]|\\.)*)"\s*\nmsgstr\s+"((?:[^"\\]|\\.)*)"',
-        re.MULTILINE,
-    )
-    for match in pattern.finditer(content):
-        msgid = match.group(1).encode("utf-8").decode("unicode_escape")
-        msgstr = match.group(2).encode("utf-8").decode("unicode_escape")
-        if msgid or msgstr:
-            entries[msgid] = msgstr
+    entries = parse_po(po_path.read_text(encoding="utf-8"))
 
     keys = sorted(entries.keys())
     ids = []
@@ -75,7 +110,7 @@ def compile_po_to_mo(po_path: Path, mo_path: Path) -> None:
 
 def main() -> None:
     po_dir = Path(__file__).parent
-    for po_file in po_dir.glob("*.po"):
+    for po_file in sorted(po_dir.glob("*.po")):
         lang = po_file.stem
         mo_file = po_dir / lang / "LC_MESSAGES" / "btrfs-remote-backup.mo"
         compile_po_to_mo(po_file, mo_file)

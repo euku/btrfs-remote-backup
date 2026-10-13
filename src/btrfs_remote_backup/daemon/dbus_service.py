@@ -9,6 +9,7 @@ makes the daemon testable.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from dbus_fast import PropertyAccess
@@ -17,13 +18,20 @@ from dbus_fast.service import ServiceInterface, dbus_property, method, signal
 from ..restore import RestoreService
 from .api import BackupApi
 from .authz import PolkitAuthorizer
-from .manager import JobManager, Status
+from .manager import JobManager, Progress, Status
 
 log = logging.getLogger(__name__)
 
 BUS_NAME = "org.btrfs.RemoteBackup1"
 OBJECT_PATH = "/org/btrfs/RemoteBackup1"
 INTERFACE = "org.btrfs.RemoteBackup1"
+
+
+def _on_loop_thread(loop: asyncio.AbstractEventLoop) -> bool:
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 class RemoteBackupInterface(ServiceInterface):
@@ -38,14 +46,36 @@ class RemoteBackupInterface(ServiceInterface):
         super().__init__(INTERFACE)
         self.api = BackupApi(manager, authorizer, restore)
         self.manager = manager
+        # The manager publishes from its worker threads, but dbus-fast is not
+        # thread-safe: emitting from a worker corrupts the bus connection and
+        # the daemon silently drops off the bus.  Hop onto the loop instead.
+        try:
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:  # constructed outside a loop (tests)
+            self._loop = None
         manager.add_listener(self._on_status)
 
     # ---- signals ---------------------------------------------------------
 
     def _on_status(self, status: Status) -> None:
-        self.emit_properties_changed({"Status": status.state.value})
-        self.StatusChanged(status.state.value)
+        # Capture the values now; the worker keeps mutating ``status``.
+        state = status.state.value
         progress = status.progress
+        loop = self._loop
+        if loop is None or _on_loop_thread(loop):
+            self._emit_status(state, progress)
+        elif not loop.is_closed():
+            loop.call_soon_threadsafe(self._emit_status, state, progress)
+
+    def _emit_status(self, state: str, progress: Progress) -> None:
+        try:
+            self.emit_properties_changed({"Status": state})
+            self.StatusChanged(state)
+            self._emit_progress(progress)
+        except Exception:  # noqa: BLE001 - a lost signal must not kill the loop
+            log.exception("could not emit status signals")
+
+    def _emit_progress(self, progress: Progress) -> None:
         if progress.stage:
             self.ProgressChanged(
                 progress.source,
@@ -109,8 +139,20 @@ class RemoteBackupInterface(ServiceInterface):
         return await self.api.start_backup(list(sources), full)
 
     @method()
+    async def StartScheduledBackup(self, ignore_conditions: b = False) -> b:  # noqa: F821, N802
+        return await self.api.start_scheduled_backup(ignore_conditions)
+
+    @method()
     async def CancelBackup(self) -> b:  # noqa: F821, N802
         return await self.api.cancel_backup()
+
+    @method()
+    async def PauseTransfer(self) -> b:  # noqa: F821, N802
+        return await self.api.pause_transfer()
+
+    @method()
+    async def ResumeTransfer(self) -> b:  # noqa: F821, N802
+        return await self.api.resume_transfer()
 
     @method()
     async def Pause(self, minutes: i) -> b:  # noqa: F821, N802
@@ -123,6 +165,10 @@ class RemoteBackupInterface(ServiceInterface):
     @method()
     def ListSnapshots(self, source: s) -> "aa{ss}":  # noqa: F821, N802
         return self.api.list_snapshots(source)
+
+    @method()
+    async def ListAllSnapshots(self) -> "aa{ss}":  # noqa: F821, N802
+        return await self.api.list_all_snapshots()
 
     @method()
     def ListRuns(self, limit: i) -> "aa{ss}":  # noqa: F821, N802
@@ -145,6 +191,31 @@ class RemoteBackupInterface(ServiceInterface):
     @method()
     def GetConfig(self) -> "a{ss}":  # noqa: F821, N802
         return self.api.get_config()
+
+    @method()
+    async def GetConfigFile(self) -> s:  # noqa: F821, N802
+        return await self.api.get_config_file()
+
+    @method()
+    async def SetRetention(  # noqa: N802
+        self,
+        keep_all_hours: i,
+        keep_hourly: i,
+        keep_daily: i,
+        keep_weekly: i,
+        keep_monthly: i,
+        keep_yearly: i,
+        keep_local_snapshots: i,
+    ) -> b:  # noqa: F821
+        return await self.api.set_retention(
+            keep_all_hours,
+            keep_hourly,
+            keep_daily,
+            keep_weekly,
+            keep_monthly,
+            keep_yearly,
+            keep_local_snapshots,
+        )
 
     @method()
     async def SetSchedule(self, mode: s, custom: s) -> b:  # noqa: F821, N802

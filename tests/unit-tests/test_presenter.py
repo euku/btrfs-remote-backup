@@ -18,6 +18,7 @@ from btrfs_remote_backup.gui.presenter import (
     build_menu,
     build_view,
     destination_info,
+    full_send_sources,
     humanize_age,
     humanize_bytes,
     humanize_duration,
@@ -126,6 +127,17 @@ def test_needs_full_send_flags_full_send_prompt():
     )
     assert view.needs_full_send
     assert "full send" in view.title.lower()
+
+
+def test_full_send_sources_lists_only_the_affected_sources():
+    last_error = (
+        "root: a full send is required for 'root' because the destination holds "
+        "no snapshots for this source yet.; home: ssh: connection refused; "
+        "data: a full send is required for 'data' because x.; "
+        "root: a full send is required for 'root' because y."
+    )
+    assert full_send_sources(last_error) == ["root", "data"]
+    assert full_send_sources("home: ssh: connection refused") == []
 
 
 def test_menu_labelled_for_full_send():

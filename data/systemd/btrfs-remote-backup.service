@@ -1,12 +1,15 @@
 [Unit]
-Description=Btrfs Remote Backup scheduled run
+Description=Btrfs Remote Backup scheduled trigger
 Documentation=https://github.com/euku/btrfs-remote-backup
-After=network-online.target
+Requires=btrfs-remote-backup-daemon.service
+After=btrfs-remote-backup-daemon.service network-online.target
 Wants=network-online.target
 
 [Service]
+# Output not sent natively (e.g. a crash traceback) keeps the same tag.
+SyslogIdentifier=btrfs-remote-backup-trigger
 Type=oneshot
-ExecStart=/usr/bin/btrfs-remote-backup-daemon --oneshot
+ExecStart=/usr/bin/btrfs-remote-backup-daemon --trigger
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=infinity
+TimeoutStartSec=2min

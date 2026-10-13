@@ -1,46 +1,167 @@
-"""Access to the backup destination.
+"""Local and canonical SSH destination backends.
 
-Two backends implement the same small interface:
+The old implementation supported several mutually ambiguous SSH layouts and
+sent shell commands such as ``sudo btrfs receive ...`` to the destination.  A
+canonical SSH destination now opens a forced receiver with no remote command
+and speaks :mod:`btrfs_remote_backup.core.protocol` on standard input/output.
+The receiver owns the remote root path and all privileged Btrfs operations.
 
-* :class:`SshDestination` -- a remote Btrfs filesystem reached over SSH;
-* :class:`LocalDestination` -- a locally attached Btrfs filesystem, which the
-  original script supported only via a commented-out ``eval``.
-
-Remote commands are always built as argument lists and joined with
-``shlex.join`` exactly once, at the SSH boundary.  Nothing is ever interpolated
-into a command string by hand.
+The local backend remains available and uses the same higher-level job,
+retention, restore, and daemon interfaces.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import shlex
+import shutil
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 
-from ..config import Destination
-from ..errors import CommandError, RemoteError
+from ..config import Destination, RetentionPolicy
+from ..errors import RemoteError
 from .btrfs import SubvolumeInfo, parse_subvolume_show
+from .diskio import WriteMeter, open_write_meter
+from .protocol import (
+    ProtocolError,
+    decode_text,
+    frame,
+    parse_message,
+    request_argv,
+    validate_token,
+)
 from .runner import CompletedCommand, Runner
 from .snapshots import Snapshot, is_snapshot_name, parse_timestamp
 
 log = logging.getLogger(__name__)
 
+RECEIVER_PROTOCOL = "BRB/1"
+
+# Version of ``remote/btrfs-remote-backup-helper`` this release is built for.
+# A helper older than this works but lacks improvements: the user is warned.
+EXPECTED_HELPER_VERSION = "1.2.1"
+# Oldest helper that is still safe to use.  Raise this when a change to the
+# helper or the protocol is critical or breaking; backups then stop until the
+# remote setup is run again.  A helper that reports no version is 1.0.0.
+# Helpers before 1.2.1 could not parse the tab-indented `btrfs subvolume show`
+# output: they listed no snapshots and failed every receive after the transfer.
+MINIMUM_HELPER_VERSION = "1.2.1"
+LEGACY_HELPER_VERSION = "1.0.0"
+_UPDATE_HINT = "run the remote setup again to update the helper"
+
+# Must match ``ReadWritePaths`` of the daemon unit (data/systemd and install.sh).
+# ``ProtectSystem=strict`` makes everything else read-only for the daemon, even
+# though it runs as root, so a local destination elsewhere fails with EROFS.
+DAEMON_WRITABLE_PATHS = (
+    Path("/var/lib/btrfs-remote-backup"),
+    Path("/run"),
+    Path("/mnt"),
+    Path("/media"),
+)
+# Set by the daemon unit.  INVOCATION_ID would not do: desktop sessions run
+# terminals and apps as systemd user units, outside the daemon's sandbox.
+DAEMON_ENV = "BTRFS_REMOTE_BACKUP_DAEMON"
+_READ_ONLY_HINT = (
+    "mount the disk below /mnt or /media, or allow the path with "
+    "'systemctl edit btrfs-remote-backup-daemon' "
+    "([Service] ReadWritePaths={path}) and restart the daemon"
+)
+
+
+def _nearest_existing(path: Path) -> Path:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def local_write_problems(
+    path: Path,
+    *,
+    in_daemon: bool | None = None,
+    tree: Path | None = None,
+    statvfs: Callable[[Path], os.statvfs_result] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Explain why the daemon could not write below ``path``.
+
+    Returns ``(errors, warnings)``; each is a single line, cause first, then
+    the fix, because status summaries show only the first line.  Ownership is
+    no problem: the daemon keeps ``CAP_DAC_OVERRIDE`` because btrfs receive
+    must write into the user-owned directories it recreates.
+    ``tree`` is the directory the hints tell the user to fix (default ``path``).
+    """
+    if in_daemon is None:
+        in_daemon = os.environ.get(DAEMON_ENV) == "1"
+    errors: list[str] = []
+    warnings: list[str] = []
+    existing = _nearest_existing(path)
+    try:
+        read_only = bool((statvfs or os.statvfs)(existing).f_flag & os.ST_RDONLY)
+    except OSError:
+        read_only = False
+    if read_only:
+        where = "for the backup daemon" if in_daemon else "(read-only mount)"
+        errors.append(
+            f"destination {existing} is read-only {where}; "
+            + _READ_ONLY_HINT.format(path=tree or path)
+        )
+    elif not in_daemon and not any(
+        path.is_relative_to(allowed) for allowed in DAEMON_WRITABLE_PATHS
+    ):
+        # Outside the daemon (CLI check, setup) the sandbox is not visible.
+        warnings.append(
+            f"destination {path} is outside the daemon's writable paths "
+            f"({', '.join(str(p) for p in DAEMON_WRITABLE_PATHS)}); backups will fail "
+            "as read-only unless you " + _READ_ONLY_HINT.format(path=tree or path)
+        )
+    return errors, warnings
+
+
+def parse_helper_version(value: str) -> tuple[int, ...] | None:
+    parts = value.split(".")
+    if not 1 <= len(parts) <= 3 or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts) + (0,) * (3 - len(parts))
+
+
+def check_helper_version(reported: str | None) -> list[str]:
+    """Compare the remote helper version; return warnings or raise if breaking."""
+    version = reported or LEGACY_HELPER_VERSION
+    parsed = parse_helper_version(version)
+    if parsed is None:
+        raise RemoteError(f"remote helper reports an invalid version {version!r}; {_UPDATE_HINT}")
+    minimum = parse_helper_version(MINIMUM_HELPER_VERSION)
+    expected = parse_helper_version(EXPECTED_HELPER_VERSION)
+    assert minimum is not None and expected is not None
+    if parsed < minimum:
+        raise RemoteError(
+            f"remote helper version {version} is too old (required: "
+            f"{MINIMUM_HELPER_VERSION} or newer); {_UPDATE_HINT}"
+        )
+    if parsed[0] > expected[0]:
+        raise RemoteError(
+            f"remote helper version {version} is newer than this application "
+            f"supports ({EXPECTED_HELPER_VERSION}); update btrfs-remote-backup"
+        )
+    if parsed < expected:
+        return [
+            f"remote helper version {version} is outdated (current: "
+            f"{EXPECTED_HELPER_VERSION}); {_UPDATE_HINT}"
+        ]
+    return []
+
 
 class DestinationBackend(ABC):
-    """Operations the backup job needs from a destination."""
+    """Operations shared by local and remote destinations."""
 
     def __init__(self, config: Destination, runner: Runner) -> None:
         self.config = config
         self.runner = runner
-        #: Cached probe for whether the receiver can transparently decompress
-        #: zstd (True = local with zstd, or SSH helper with receive-zstd verb).
-        #: Set during check_reachable(); None = not probed yet.
         self._can_decompress: bool | None = None
 
     @property
     def can_compress(self) -> bool:
-        """True if the receiver is capable of zstd decompression."""
         return bool(self._can_decompress)
 
     @property
@@ -51,123 +172,69 @@ class DestinationBackend(ABC):
         return self.root / source_name
 
     def transfer_dir(self, source_name: str) -> Path:
-        return self.source_dir(source_name) / "transfer"
+        return self.source_dir(source_name) / "incoming"
 
     @abstractmethod
     def exec(
         self, argv: list[str], *, check: bool = True, mutating: bool = True
     ) -> CompletedCommand:
-        """Run a privileged command on the destination host."""
+        """Run a backend operation.
+
+        The SSH implementation intentionally rejects arbitrary argv values;
+        this method remains part of the backend interface for the local backend
+        and for diagnostics.
+        """
 
     @abstractmethod
     def receive_argv(self, target: Path, *, compressed: bool = False) -> list[str]:
-        """Argv for the receiving end of the send pipeline.
+        """Return the final receive stage argv."""
 
-        When ``compressed=True`` the receiver must transparently decompress a
-        zstd stream arriving on stdin.
+    def receive_preamble(
+        self,
+        source_name: str,
+        snapshot_name: str,
+        source_uuid: str | None,
+        *,
+        compressed: bool = False,
+    ) -> str | None:
+        """Optional protocol header to prepend to a receive stream."""
+        del source_name, snapshot_name, source_uuid, compressed
+        return None
+
+    def write_meter(self) -> WriteMeter | None:
+        """Measures what reaches the destination disk, where it is visible.
+
+        A remote disk is not; there the stream rate is all the client sees.
         """
+        return None
 
-    # ---- shared, backend-independent operations -------------------------
+    def send_argv(self, source_name: str, snapshot_name: str) -> list[str]:
+        """Return a stream-producing argv for restore.
+
+        Local destinations use the normal Btrfs command.  SSH destinations
+        override this with a framed read-only request.
+        """
+        return ["btrfs", "send", str(self.source_dir(source_name) / snapshot_name)]
 
     def validate_setup(self) -> list[str]:
-        """Validate the locally checkable destination parameters.
-
-        Returns non-fatal warnings; raises :class:`RemoteError` describing
-        *all* problems when the configuration cannot possibly work.  Backends
-        override this -- the base class has nothing local to check.
-        """
         return []
 
     def test_command_line(self) -> str:
-        """The shell command equivalent to the connection check.
-
-        Shown to the user so the connection can be verified externally.
-        """
         return "true"
 
-    def probe_compression(self) -> bool:
-        """Return True if this receiver can accept a zstd-compressed stream.
-
-        Called once during reachability checks.  Override in backends that
-        need to ask the remote side.
-        """
-        return True
-
     def check_reachable(self) -> list[str]:
-        """Validate setup and reachability; returns non-fatal warnings."""
         warnings = self.validate_setup()
-        for warning in warnings:
-            log.warning("destination: %s", warning)
-        if self.config.helper:
-            self._helper_mode = self._probe_helper_mode()
-            log.info("destination helper mode: %s", self._helper_mode)
         result = self.exec(["true"], check=False, mutating=False)
         if not result.ok:
-            hint = ""
-            stderr = (result.stderr or "").strip()
-            stderr_lower = stderr.lower()
-            if self.config.helper and "sudo" in stderr_lower and (
-                "password" in stderr_lower
-                or "not allowed" in stderr_lower
-                or "no tty" in stderr_lower
-            ):
-                hint = (
-                    "\nHint: sudo rejected the helper invocation. Ensure the line\n"
-                    f"  {self.config.user} ALL=(root) NOPASSWD: {self.config.helper}\n"
-                    f"exists in /etc/sudoers.d/btrfs-remote-backup on the destination, "
-                    "and that the helper file is owned by root and mode 0755."
-                )
-            elif self.config.helper and (
-                "command not found" in stderr_lower
-                or "no such file" in stderr_lower
-                or "permission denied" in stderr_lower
-                or "404" in stderr
-                or "not found" in stderr_lower
-            ):
-                hint = (
-                    f"\nHint: the helper file at {self.config.helper} on the destination "
-                    "appears to be missing, unreadable, or corrupted (e.g. an HTTP "
-                    "error page saved in place of the script). Copy the latest "
-                    "remote/btrfs-remote-backup-helper from the source tree there, "
-                    "then re-run remote/setup-remote.sh on the destination or "
-                    "equivalent."
-                )
             raise RemoteError(
-                f"destination not reachable: {self.describe()}\n{stderr}{hint}"
+                f"destination not reachable: {self.describe()}\n"
+                f"{(result.stderr or '').strip()}"
             )
-        # Probe compression support so later build_pipeline() calls know
-        # whether zstd is safe.
         self._can_decompress = self.probe_compression()
-        if not self._can_decompress and self.config.compression != "none":
-            if self.config.helper:
-                warn = (
-                    "remote helper does not support zstd-compressed receives "
-                    "(verb 'receive-zstd' not found); transfers will run "
-                    "uncompressed. Upgrade btrfs-remote-backup-helper on the "
-                    "destination to enable compression again."
-                )
-            else:
-                warn = (
-                    "zstd is not available on the destination; transfers will "
-                    "run uncompressed. Install zstd there to enable compression."
-                )
-            log.warning(warn)
-            warnings.append(warn)
-        if not self.config.helper and self.config.is_remote:
-            # Without a helper we run 'btrfs receive' under sudo -n directly.
-            # Verify sudo works so the user doesn't get a confusing failure
-            # mid-transfer.
-            probe = shlex.join(["sudo", "-n", "true"])
-            r = self.runner.run(
-                [*self.ssh_base(), probe], check=False, mutating=False
-            )
-            if not r.ok:
-                raise RemoteError(
-                    f"sudo on {self.describe()} requires a password; configure "
-                    "NOPASSWD for btrfs commands, or use a restricted helper "
-                    "(see remote/setup-remote.sh)."
-                )
         return warnings
+
+    def probe_compression(self) -> bool:
+        return True
 
     def describe(self) -> str:
         if self.config.is_remote:
@@ -177,12 +244,7 @@ class DestinationBackend(ABC):
 
     def ensure_dirs(self, source_name: str) -> None:
         self.exec(
-            [
-                "mkdir",
-                "-p",
-                str(self.source_dir(source_name)),
-                str(self.transfer_dir(source_name)),
-            ]
+            ["mkdir", "-p", str(self.source_dir(source_name)), str(self.transfer_dir(source_name))]
         )
 
     def list_snapshot_names(self, source_name: str) -> list[str]:
@@ -196,7 +258,6 @@ class DestinationBackend(ABC):
         return [name for name in result.lines() if is_snapshot_name(name)]
 
     def list_snapshots(self, source_name: str) -> list[Snapshot]:
-        """Inventory the destination, resolving each snapshot's received UUID."""
         snapshots: list[Snapshot] = []
         for name in self.list_snapshot_names(source_name):
             created = parse_timestamp(name)
@@ -223,55 +284,34 @@ class DestinationBackend(ABC):
             return None
         try:
             return parse_subvolume_show(result.stdout, path)
-        except Exception:  # noqa: BLE001 - unparsable output is simply unusable
-            log.debug("could not parse remote subvolume show for %s", path)
+        except Exception:  # noqa: BLE001 - malformed remote metadata is unusable
+            log.debug("could not parse subvolume show for %s", path)
             return None
 
     def received_uuid(self, path: Path) -> str | None:
-        """Identity used for parent matching (see ``SubvolumeInfo.identity_uuid``)."""
         info = self._show(path)
         return info.identity_uuid() if info else None
 
     def strict_received_uuid(self, path: Path) -> str | None:
-        """The literal ``Received UUID`` field, or ``None`` if unset.
-
-        Used as a post-condition after finalizing: a destination snapshot that
-        lost its received_uuid cannot serve as an incremental parent, and the
-        next run would silently fall back to a full send.
-        """
         info = self._show(path)
         return info.received_uuid if info else None
 
     def clean_transfer_dir(self, source_name: str) -> None:
-        """Remove leftovers from an interrupted previous run."""
+        """Remove stale receive transactions."""
         temp = self.transfer_dir(source_name)
         listing = self.exec(["ls", "-1", str(temp)], check=False, mutating=False)
         if not listing.ok:
             return
         for entry in listing.lines():
-            stale = temp / entry
-            log.warning("removing stale transfer leftover %s", stale)
-            deleted = self.exec(
-                ["btrfs", "subvolume", "delete", str(stale)], check=False
-            )
-            if not deleted.ok:
-                self.exec(["rm", "-rf", str(stale)], check=False)
+            self.exec(["btrfs", "subvolume", "delete", str(temp / entry)], check=False)
 
     def finalize(self, temp_path: Path, final_path: Path) -> None:
-        """Move a received subvolume into its final place.
-
-        A received read-only subvolume cannot simply be renamed without losing
-        ``received_uuid``, which would break the next incremental send.  Taking
-        a fresh read-only snapshot of it and deleting the original preserves the
-        UUID -- this is the same workaround the shell script used, kept here
-        with an added post-condition check.
-        """
+        """Publish a received subvolume while preserving ``received_uuid``."""
         self.exec(
             ["btrfs", "subvolume", "snapshot", "-r", str(temp_path), str(final_path)]
         )
         self.exec(["btrfs", "subvolume", "delete", str(temp_path)])
         if self.runner.dry_run:
-            # Nothing was actually transferred, so there is no subvolume to verify.
             return
         if self.strict_received_uuid(final_path) is None:
             raise RemoteError(
@@ -281,6 +321,28 @@ class DestinationBackend(ABC):
 
     def delete_snapshot(self, path: Path) -> None:
         self.exec(["btrfs", "subvolume", "delete", str(path)])
+
+    def prune_source(
+        self,
+        source_name: str,
+        policy: RetentionPolicy,
+        now,
+        *,
+        protected: set[str] | None = None,
+    ) -> tuple[str, ...]:
+        """Apply retention; SSH overrides this with a policy-only request."""
+        from .retention import plan_retention
+
+        plan = plan_retention(
+            self.list_snapshots(source_name), policy, now, protected=protected or set()
+        )
+        for snapshot in plan.delete:
+            self.delete_snapshot(snapshot.path)
+        return tuple(snapshot.name for snapshot in plan.delete)
+
+    def set_retention(self, policy: RetentionPolicy) -> None:
+        """Persist a validated policy on the destination."""
+        del policy
 
 
 class LocalDestination(DestinationBackend):
@@ -298,9 +360,13 @@ class LocalDestination(DestinationBackend):
         return ["sh", "-c", f"zstd -d -c | {shlex.join(plain)}"]
 
     def probe_compression(self) -> bool:
-        import shutil
-
         return shutil.which("zstd") is not None
+
+    def write_meter(self) -> WriteMeter | None:
+        if self.runner.dry_run:
+            return None
+        # Resolved, so a symlinked destination path finds the mount it is on.
+        return open_write_meter(self.config.path.resolve())
 
     def validate_setup(self) -> list[str]:
         path = self.config.path
@@ -315,262 +381,347 @@ class LocalDestination(DestinationBackend):
                 "destination configuration is invalid:\n"
                 f"- Destination Path is not a directory: {path}"
             )
-        return []
+        # Only warnings: restore reads from a destination the daemon cannot
+        # write to.  A backup fails in ensure_dirs with the same explanation.
+        errors, warnings = local_write_problems(path)
+        return errors + warnings
+
+    def ensure_dirs(self, source_name: str) -> None:
+        target = self.transfer_dir(source_name)
+        result = self.exec(
+            ["mkdir", "-p", str(self.source_dir(source_name)), str(target)], check=False
+        )
+        if result.ok:
+            return
+        # mkdir's own message ("Read-only file system") is localized and buried
+        # below the command line; name the cause and the fix instead.
+        errors, _warnings = local_write_problems(target, tree=self.root)
+        detail = (result.stderr or "").strip()
+        if errors:
+            raise RemoteError(f"{errors[0]}\n{detail}".rstrip())
+        raise RemoteError(f"cannot create {target}: {detail or 'mkdir failed'}")
 
 
 class SshDestination(DestinationBackend):
-    """A remote Btrfs destination reached over SSH."""
-
-    #: How to invoke the helper on the remote side, discovered during
-    #: check_reachable().  "sudo-helper" = `sudo -n <helper> <verb> …`,
-    #: "bare-helper" = bare `<verb> …` (key locked with command= that
-    #: already runs the helper as root), None = not probed yet.
-    _helper_mode: str | None
+    """A destination reached through the canonical forced receiver."""
 
     def __init__(self, config: Destination, runner: Runner) -> None:
         super().__init__(config, runner)
-        self._helper_mode = None
+        self.protocol_version: str | None = None
+        self.receiver_capabilities: set[str] = set()
+        self.helper_version: str | None = None
+        self._inventory_cache: dict[str, list[Snapshot]] = {}
 
     def ssh_base(self) -> list[str]:
         cfg = self.config
         argv = [
             "ssh",
+            "-T",
             "-p",
             str(cfg.port),
             "-o",
             "BatchMode=yes",
             "-o",
+            "RequestTTY=no",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
             "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "StrictHostKeyChecking=yes",
         ]
+        if cfg.known_hosts:
+            argv += ["-o", f"UserKnownHostsFile={cfg.known_hosts}"]
         if cfg.key:
             argv += ["-i", str(cfg.key)]
         target = f"{cfg.user}@{cfg.host}" if cfg.user else str(cfg.host)
         argv.append(target)
         return argv
 
-    def _wrap(self, argv: list[str]) -> list[str]:
-        """Wrap a remote argv for execution on the destination host.
-
-        Three deployment modes are supported, detected during
-        :meth:`check_reachable`:
-
-        *Helper via sudo* (default / setup-remote.sh with an unlocked key):
-        The SSH user gets a normal shell and must run privileged btrfs
-        commands through ``sudo -n``.  When ``config.helper`` is set we invoke
-        the helper script itself through sudo (``sudo -n <helper> <verb> …``),
-        because setup-remote.sh installs a sudoers rule granting exactly
-        that.  The helper then dispatches btrfs as root.
-
-        *Key-locked helper via command=* (``authorized_keys`` locked to the
-        helper, and the ``command=`` line runs ``sudo <helper>``): sshd has
-        already launched the (root-privileged) helper, so we must send only
-        the bare verb -- sending ``sudo`` or the helper path would make the
-        helper reject "sudo" as an unknown verb.
-
-        *No helper*: fall back to ``sudo -n btrfs …`` directly.
-
-        If the probe hasn't run yet we default to the sudo-helper form,
-        which matches setup-remote.sh's configuration.
-        """
-        if not self.config.helper:
-            if argv and argv[0] in ("btrfs", "mkdir", "rm"):
-                return ["sudo", "-n", *argv]
-            return argv
-        mode = self._helper_mode or "sudo-helper"
-        if mode == "bare-helper":
-            # Locked-key mode: command="BTRFS_REMOTE_BACKUP_ROOT=<path> sudo -n
-            # <helper>" in authorized_keys launches the helper as root; we send
-            # bare verbs only.
-            return argv
-        # sudo-helper (unlocked key, NOPASSWD sudoers rule): invoke the helper
-        # through sudo -n directly.
-        helper_path = self.config.helper
-        return ["sudo", "-n", helper_path, *argv]
-
-    def _build_remote_cmd(self, argv: list[str]) -> str:
-        """Build the single shell-quoted remote command for SSH."""
-        return shlex.join(self._wrap(argv))
-
-    def _remote_receive_cmd(self, target: Path, *, compressed: bool) -> str:
-        """Build the receive command for SSH.
-
-        Helper mode: use the ``receive-zstd`` verb when compressing; the
-        helper itself does ``zstd -d -c | btrfs receive``.  No shell
-        metacharacters cross the wire, keeping the restricted-command parser
-        happy.
-
-        No-helper (sudo) mode: build a shell pipeline that runs zstd as the
-        unprivileged SSH user and pipes into ``sudo -n btrfs receive``.
-        """
-        if self.config.helper:
-            if compressed:
-                return self._build_remote_cmd(["receive-zstd", str(target)])
-            return self._build_remote_cmd(["btrfs", "receive", str(target)])
-        # No helper: build a pipe.
-        recv = " ".join(
-            shlex.quote(a) for a in self._wrap(["btrfs", "receive", str(target)])
-        )
-        if compressed:
-            return f"zstd -d -c | {recv}"
-        return recv
-
-    def probe_compression(self) -> bool:
-        """Return True if the remote side supports zstd-compressed receives.
-
-        Dispatches based on the helper mode detected during check_reachable.
-        """
-        if self.config.helper:
-            # In sudo-helper mode we send "sudo -n <helper> receive-zstd"; the
-            # helper then parses that verb.  In bare-helper mode we send the
-            # bare verb.  Both cases are handled by building the command
-            # through _wrap: probe with an empty-path receive-zstd so the
-            # new helper says "needs exactly one path" and the old one says
-            # "unsupported verb".
-            probe_cmd = self._build_remote_cmd(["receive-zstd"])
-        else:
-            # No helper: zstd runs as the SSH user at the head of a shell
-            # pipeline (zstd -d -c | sudo -n btrfs receive), so we just need
-            # zstd to be on the user's PATH.
-            probe_cmd = "command -v zstd >/dev/null"
-        result = self.runner.run(
-            [*self.ssh_base(), probe_cmd], check=False, mutating=False
-        )
-        stderr = result.stderr or ""
-        return (
-            "unsupported verb" not in stderr
-            and "not found" not in stderr
-            and "empty command" not in stderr
-            and "sudo:" not in stderr.lower()
-        )
-
-    def _probe_helper_mode(self) -> str:
-        """Detect whether the helper should be invoked through sudo or bare.
-
-        * "sudo-helper": running `sudo -n <helper> true` works — the normal
-          setup (unlocked key, sudoers rule installed by setup-remote.sh).
-        * "bare-helper": running `true` works and returns the helper's
-          pong — the key is locked with command="<helper>" (or
-          command="sudo <helper>") so sshd launches the helper for us.
-        """
-        helper = self.config.helper
-        # Try sudo-helper first.
-        sudo_cmd = shlex.join(["sudo", "-n", helper, "true"])
-        r_sudo = self.runner.run(
-            [*self.ssh_base(), sudo_cmd], check=False, mutating=False
-        )
-        if r_sudo.ok:
-            log.debug("destination: helper is invocable via sudo -n %s", helper)
-            return "sudo-helper"
-        sudo_err = (r_sudo.stderr or "").strip()
-        # Detect a corrupted/non-executable helper up front (e.g. a 404 HTML
-        # page saved in place of the script, or chmod missing) — both probes
-        # will fail with the same symptom, and defaulting to a mode won't help.
-        if (
-            "command not found" in sudo_err.lower()
-            or "no such file" in sudo_err.lower()
-            or "permission denied" in sudo_err.lower()
-            or "not found" in sudo_err.lower()
-            or "404" in sudo_err
-        ):
-            log.warning(
-                "destination: helper at %s appears broken: %s", helper, sudo_err
+    def _run_request(
+        self,
+        header: str,
+        *,
+        check: bool = True,
+        input_text: str | None = None,
+    ) -> list:
+        """Send one non-stream request to the forced receiver."""
+        try:
+            # A request has no remote command.  ``input_text`` is used for the
+            # receive header only in tests/diagnostics; normal RECEIVE streams
+            # use the pipeline prefix stage instead.
+            payload = header + "\n" if input_text is None else input_text
+            result = self.runner.run(
+                self.ssh_base(),
+                check=False,
+                input_text=payload,
+                mutating=False,
             )
-            return "sudo-helper"
-        # Try bare-helper (locked-key mode).
-        bare_cmd = shlex.join(["true"])
-        r_bare = self.runner.run(
-            [*self.ssh_base(), bare_cmd], check=False, mutating=False
-        )
-        if r_bare.ok:
-            log.debug(
-                "destination: helper appears to be launched by sshd (locked key); "
-                "sending bare verbs"
-            )
-            return "bare-helper"
-        bare_err = (r_bare.stderr or "").strip()
-        # Neither worked.  We default to sudo-helper so the user sees a useful
-        # error message pointing at sudo; check_reachable() will raise because
-        # the final reachability check will fail.
-        log.warning(
-            "destination: could not invoke helper via sudo nor detect locked-key "
-            "mode; defaulting to sudo-helper.  sudo stderr: %s  bare stderr: %s",
-            sudo_err, bare_err,
-        )
-        return "sudo-helper"
-
-    def exec(
-        self, argv: list[str], *, check: bool = True, mutating: bool = True
-    ) -> CompletedCommand:
-        remote = shlex.join(self._wrap(argv))
-        log.debug("remote exec via %s: %s", self._helper_mode or "direct", remote)
-        result = self.runner.run(
-            [*self.ssh_base(), remote], check=False, mutating=mutating
-        )
-        if check and not result.ok:
-            stderr = (result.stderr or "").strip()
-            hint = ""
-            if self.config.helper and "path outside backup root" in stderr:
-                hint = (
-                    "\nHint: the remote helper rejected a path as outside its "
-                    f"BACKUP_ROOT. The client expects backup root "
-                    f"{self.config.path}; the helper's BACKUP_ROOT appears to "
-                    "point elsewhere. Re-run remote/setup-remote.sh on the "
-                    "destination (it rewrites BACKUP_ROOT in the helper file), "
-                    "or manually ensure "
-                    f"  BTRFS_REMOTE_BACKUP_ROOT={self.config.path}\n"
-                    "is exported before the helper runs."
+        except Exception as exc:  # noqa: BLE001
+            if check:
+                raise RemoteError(f"destination request failed: {self.describe()}: {exc}") from exc
+            return []
+        if not result.ok:
+            if check:
+                raise RemoteError(
+                    f"destination request failed: {self.describe()}\n"
+                    f"{(result.stderr or '').strip()}"
                 )
-            full_argv = [*self.ssh_base(), remote]
-            raise CommandError(
-                full_argv, result.returncode, stderr + hint
+            return []
+        messages = []
+        for line in result.stdout.splitlines():
+            try:
+                messages.append(parse_message(line))
+            except ProtocolError as exc:
+                if line.strip():
+                    raise RemoteError(f"invalid receiver response: {exc}") from exc
+        for message in messages:
+            if message.kind == "ERROR":
+                if not message.fields:
+                    detail = "receiver error"
+                else:
+                    try:
+                        detail = decode_text(message.fields[-1])
+                    except ProtocolError:
+                        detail = message.fields[-1]
+                if check:
+                    raise RemoteError(detail)
+                return []
+        return messages
+
+    @staticmethod
+    def _ok(messages: list, operation: str) -> list:
+        if not messages or messages[0].kind not in {"OK", operation}:
+            raise RemoteError(f"receiver did not acknowledge {operation}")
+        return messages
+
+    def _inventory(self, source_name: str) -> list[Snapshot]:
+        source_name = validate_token(source_name, "source name")
+        messages = self._run_request(frame("INVENTORY", source_name))
+        snapshots: list[Snapshot] = []
+        for message in messages:
+            if message.kind != "SNAPSHOT":
+                continue
+            # SNAPSHOT name uuid received_uuid created(optional)
+            if len(message.fields) < 3:
+                raise RemoteError("receiver returned an incomplete snapshot record")
+            name, uuid, received = message.fields[:3]
+            created = parse_timestamp(name)
+            if created is None:
+                continue
+            identity = received if received not in {"", "-"} else uuid
+            snapshots.append(
+                Snapshot(
+                    source=source_name,
+                    name=name,
+                    created=created,
+                    path=self.source_dir(source_name) / name,
+                    uuid=identity,
+                    location="remote",
+                )
             )
-        return result
+        self._inventory_cache[source_name] = snapshots
+        return snapshots
 
-    def receive_argv(self, target: Path, *, compressed: bool = False) -> list[str]:
-        return [*self.ssh_base(), self._remote_receive_cmd(target, compressed=compressed)]
+    def _path_identity(self, path: Path) -> tuple[str, str]:
+        try:
+            relative = path.relative_to(self.root)
+        except ValueError as exc:
+            raise RemoteError(f"remote path is outside configured destination: {path}") from exc
+        parts = relative.parts
+        if len(parts) != 2:
+            raise RemoteError(f"remote path is not a final snapshot: {path}")
+        source, name = parts
+        validate_token(source, "source name")
+        validate_token(name, "snapshot name")
+        return source, name
 
-    def test_command_line(self) -> str:
-        return shlex.join([*self.ssh_base(), self._build_remote_cmd(["true"])])
+    def _stat(self, source_name: str, name: str) -> SubvolumeInfo | None:
+        messages = self._run_request(
+            frame(
+                "STAT",
+                validate_token(source_name, "source name"),
+                validate_token(name, "snapshot name"),
+            ),
+            check=False,
+        )
+        for message in messages:
+            if message.kind == "STAT" and len(message.fields) >= 2:
+                uuid, received = message.fields[:2]
+                return SubvolumeInfo(
+                    path=self.source_dir(source_name) / name,
+                    uuid=uuid,
+                    received_uuid=None if received in {"", "-"} else received,
+                    read_only=True,
+                )
+        return None
+
+    # ---- canonical backend operations ----------------------------------
 
     def validate_setup(self) -> list[str]:
-        """Validate every locally checkable parameter of the destination.
-
-        Raises :class:`RemoteError` listing all problems at once, so the user
-        fixes them in one pass instead of discovering them one by one.  The
-        remote path and helper location cannot be checked from here -- that
-        is what the reachability check is for.
-        """
         cfg = self.config
         problems: list[str] = []
-        warnings: list[str] = []
-
         if not cfg.host:
             problems.append("Remote Host is not set")
         if not 0 < cfg.port < 65536:
             problems.append(f"SSH Port is invalid: {cfg.port}")
-        if not cfg.user and not cfg.key:
-            problems.append(
-                "SSH User and SSH Key Path are both empty -- the connection "
-                "would silently fall back to the local username and default "
-                "identities, which cannot be the intended backup account"
-            )
-        if cfg.key is not None:
-            key = cfg.key.expanduser()
-            if not key.exists():
-                problems.append(f"SSH Key Path does not exist: {key}")
-            elif not key.is_file():
-                problems.append(f"SSH Key Path is not a file: {key}")
-        if cfg.helper and not Path(cfg.helper).is_absolute():
-            problems.append(
-                f"Remote Helper Path must be an absolute path: {cfg.helper}"
-            )
-
+        if not cfg.user:
+            problems.append("SSH User is not set")
+        if cfg.key is None:
+            problems.append("SSH Key Path is not set")
+        elif not cfg.key.expanduser().is_file():
+            problems.append(f"SSH Key Path does not exist: {cfg.key.expanduser()}")
+        if cfg.known_hosts is not None and not cfg.known_hosts.parent.exists():
+            problems.append(f"SSH known-hosts parent does not exist: {cfg.known_hosts.parent}")
         if problems:
             raise RemoteError(
                 "destination configuration is invalid:\n"
                 + "\n".join(f"- {problem}" for problem in problems)
             )
-        return warnings
+        return []
+
+    def check_reachable(self) -> list[str]:
+        warnings = self.validate_setup()
+        messages = self._run_request(frame("HELLO"))
+        hello = next((message for message in messages if message.kind == "HELLO"), None)
+        if hello is None:
+            raise RemoteError("receiver did not return a HELLO response")
+        reported_version = hello.fields[0] if hello.fields else "1"
+        self.protocol_version = RECEIVER_PROTOCOL
+        if reported_version not in {"1", RECEIVER_PROTOCOL}:
+            raise RemoteError(
+                f"receiver protocol {self.protocol_version!r} is incompatible; "
+                "run setup again"
+            )
+        if len(hello.fields) > 1:
+            self.receiver_capabilities = set(hello.fields[1].split(",")) - {"", "-"}
+        self._can_decompress = "zstd" in self.receiver_capabilities
+        self.helper_version = hello.fields[2] if len(hello.fields) > 2 else None
+        return warnings + check_helper_version(self.helper_version)
+
+    def test_command_line(self) -> str:
+        # There is intentionally no remote command.  The receiver is selected
+        # by the forced key and consumes a HELLO frame on stdin.
+        return shlex.join(self.ssh_base())
+
+    def exec(
+        self, argv: list[str], *, check: bool = True, mutating: bool = True
+    ) -> CompletedCommand:
+        """Reject arbitrary remote commands.
+
+        Keeping an explicit method makes accidental reintroduction of
+        ``ssh ... 'sudo btrfs ...'`` fail loudly in tests and in production.
+        Callers must use a named protocol operation below.
+        """
+        del mutating
+        message = "raw remote commands are disabled; use the receiver protocol"
+        if check:
+            raise RemoteError(f"{message}: {shlex.join(argv)}")
+        return CompletedCommand(list(argv), 1, "", message)
+
+    def receive_argv(self, target: Path, *, compressed: bool = False) -> list[str]:
+        del target, compressed
+        return self.ssh_base()
+
+    def receive_preamble(
+        self,
+        source_name: str,
+        snapshot_name: str,
+        source_uuid: str | None,
+        *,
+        compressed: bool = False,
+    ) -> str:
+        return frame(
+            "RECEIVE",
+            validate_token(source_name, "source name"),
+            validate_token(snapshot_name, "snapshot name"),
+            validate_token(source_uuid or "unknown", "source UUID"),
+            "zstd" if compressed else "none",
+        )
+
+    def send_argv(self, source_name: str, snapshot_name: str) -> list[str]:
+        header = frame(
+            "SEND",
+            validate_token(source_name, "source name"),
+            validate_token(snapshot_name, "snapshot name"),
+        )
+        return request_argv(header, self.ssh_base())
+
+    def ensure_dirs(self, source_name: str) -> None:
+        request = frame("PREPARE", validate_token(source_name, "source name"))
+        self._ok(self._run_request(request), "PREPARE")
+
+    def clean_transfer_dir(self, source_name: str) -> None:
+        request = frame("RECOVER", validate_token(source_name, "source name"))
+        self._ok(self._run_request(request), "RECOVER")
+
+    def list_snapshot_names(self, source_name: str) -> list[str]:
+        return [snapshot.name for snapshot in self._inventory(source_name)]
+
+    def list_snapshots(self, source_name: str) -> list[Snapshot]:
+        inventory = self._inventory(source_name)
+        return sorted(inventory, key=lambda snapshot: snapshot.created, reverse=True)
+
+    def received_uuid(self, path: Path) -> str | None:
+        source, name = self._path_identity(path)
+        info = self._stat(source, name)
+        return info.identity_uuid() if info else None
+
+    def strict_received_uuid(self, path: Path) -> str | None:
+        source, name = self._path_identity(path)
+        info = self._stat(source, name)
+        return info.received_uuid if info else None
+
+    def finalize(self, temp_path: Path, final_path: Path) -> None:
+        """The receiver finalizes RECEIVE before returning its response."""
+        del temp_path
+        if self.runner.dry_run:
+            return
+        source, name = self._path_identity(final_path)
+        info = self._stat(source, name)
+        if info is None or info.received_uuid is None:
+            raise RemoteError(
+                f"receiver did not publish {final_path} with received_uuid"
+            )
+
+    def set_retention(self, policy: RetentionPolicy) -> None:
+        values = [
+            str(policy.keep_all_hours),
+            str(policy.keep_hourly),
+            str(policy.keep_daily),
+            str(policy.keep_weekly),
+            str(policy.keep_monthly),
+            str(policy.keep_yearly),
+        ]
+        self._ok(self._run_request(frame("SET_RETENTION", *values)), "SET_RETENTION")
+
+    def prune_source(
+        self,
+        source_name: str,
+        policy: RetentionPolicy,
+        now,
+        *,
+        protected: set[str] | None = None,
+    ) -> tuple[str, ...]:
+        del now, protected
+        self.set_retention(policy)
+        before = {snapshot.name for snapshot in self._inventory(source_name)}
+        request = frame("PRUNE", validate_token(source_name, "source name"))
+        self._ok(self._run_request(request), "PRUNE")
+        after = {snapshot.name for snapshot in self._inventory(source_name)}
+        return tuple(sorted(before - after))
+
+    def delete_snapshot(self, path: Path) -> None:
+        raise RemoteError(
+            "individual remote deletion is disabled; apply the retention policy through prune"
+        )
+
+    def probe_compression(self) -> bool:
+        # HELLO is the only capability probe.  ``check_reachable`` parses it;
+        # this fallback is kept for callers that explicitly ask before check.
+        return "zstd" in self.receiver_capabilities
 
 
 def make_destination(config: Destination, runner: Runner) -> DestinationBackend:

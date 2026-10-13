@@ -6,6 +6,7 @@ retention integration without needing root or a btrfs filesystem.
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -83,14 +84,15 @@ class FakeDestination(LocalDestination):
         self.deleted: list[Path] = []
         self.finalized: list[tuple[Path, Path]] = []
         self.fail_transfer = False
+        self.cancel_transfer = False
 
     def exec(self, argv, *, check=True, mutating=True):
         from btrfs_remote_backup.core.runner import CompletedCommand
 
         return CompletedCommand(list(argv), 0, "", "")
 
-    def check_reachable(self) -> None:
-        return None
+    def check_reachable(self) -> list[str]:
+        return []
 
     def ensure_dirs(self, source_name: str) -> None:
         return None
@@ -135,6 +137,11 @@ def env(tmp_path, runner, monkeypatch):
         if on_progress is not None:
             # Simulate one progress sample so the callback is exercised.
             on_progress(1024, 1024.0, 1.0)
+        if destination.cancel_transfer:
+            from btrfs_remote_backup.errors import BackupCancelled
+
+            # What run_pipeline does after terminating every stage.
+            raise BackupCancelled("transfer cancelled by the user")
         if destination.fail_transfer:
             return TransferResult(1, 0, "send exploded", "")
         return TransferResult(0, 0, "", "")
@@ -225,7 +232,7 @@ def test_finalize_is_called_with_transfer_and_final_paths(env):
     result = env.make_job(force_full=True).run()
     assert result.ok
     temp, final = env.destination.finalized[0]
-    assert temp == env.config.destination.path / "home" / "transfer" / NEW_TS
+    assert temp == env.config.destination.path / "home" / "incoming" / NEW_TS
     assert final == env.config.destination.path / "home" / NEW_TS
 
 
@@ -236,6 +243,28 @@ def test_failed_transfer_rolls_back_local_snapshot(env):
     assert "send exploded" in (result.message or "")
     assert not (env.snapshot_dir / NEW_TS).exists()
     assert env.destination.finalized == []
+
+
+def test_cancelled_transfer_rolls_back_and_is_recorded_as_cancelled(env):
+    env.destination.cancel_transfer = True
+    result = env.make_job(force_full=True).run()
+    assert result.status == "cancelled"
+    assert not result.ok
+    # Rollback: the local snapshot of the attempt is gone, nothing published.
+    assert not (env.snapshot_dir / NEW_TS).exists()
+    assert env.destination.finalized == []
+    assert env.state.recent_runs()[0].status == "cancelled"
+
+
+def test_cancel_before_start_creates_no_snapshot(env):
+    from btrfs_remote_backup.core.transfer import TransferControl
+
+    control = TransferControl()
+    control.cancel.set()
+    result = env.make_job(force_full=True, control=control).run()
+    assert result.status == "cancelled"
+    assert env.btrfs.snapshotted == []
+    assert env.pipelines == []
 
 
 def test_failed_run_is_recorded_in_history(env):
@@ -252,6 +281,45 @@ def test_successful_run_is_recorded(env):
     assert run.status == "success"
     assert run.snapshot == NEW_TS
     assert run.strategy == "full"
+
+
+def test_run_history_records_the_bytes_sent(env):
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda *_a: None
+    job.run()
+    assert env.state.recent_runs()[0].bytes_sent == 1024
+
+
+def test_failed_run_records_the_bytes_sent_before_the_failure(env):
+    env.destination.fail_transfer = True
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda *_a: None
+    job.run()
+    run = env.state.recent_runs()[0]
+    assert run.status == "failed"
+    assert run.bytes_sent == 1024
+
+
+def test_run_history_records_the_real_start_of_each_source(env, monkeypatch):
+    # The shared run timestamp names the snapshot; the history must not use
+    # it, or every later source of a run would include the earlier ones.
+    later = NOW + timedelta(minutes=30)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+
+    monkeypatch.setattr("btrfs_remote_backup.job.datetime", Clock)
+    env.make_job(force_full=True).run()
+    run = env.state.recent_runs()[0]
+    assert run.started == later
+    assert run.snapshot == NEW_TS
+
+
+def test_run_without_byte_counter_records_unknown_size(env):
+    env.make_job(force_full=True).run()
+    assert env.state.recent_runs()[0].bytes_sent is None
 
 
 def test_local_parents_are_pruned_to_configured_count(env):
@@ -316,6 +384,35 @@ def test_progress_callback_receives_stages(env):
     assert seen[-1] == "done"
 
 
+
+class StepMeter:
+    """A disk that has written 10 MiB more at every read."""
+
+    def __init__(self) -> None:
+        self.value = 0
+
+    def written(self) -> int:
+        self.value += 10 * 1024 * 1024
+        return self.value
+
+
+def test_transfer_message_shows_the_disk_write_rate(env, monkeypatch):
+    clock = itertools.count(100.0, 1.0)
+    monkeypatch.setattr("btrfs_remote_backup.job.time.monotonic", lambda: next(clock))
+    messages: list[str] = []
+    job = env.make_job(force_full=True, write_meter=StepMeter())
+    job.on_progress = lambda stage, message, *_a: messages.append(message)
+    job.run()
+    assert "full: 1.0 KB sent, writing 10.0 MB/s to disk, 0:01 elapsed" in messages
+
+
+def test_transfer_message_without_meter_shows_the_stream_rate(env):
+    messages: list[str] = []
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda stage, message, *_a: messages.append(message)
+    job.run()
+    assert "full: 1.0 KB sent, 1.0 KB/s, 0:01 elapsed" in messages
+
 def test_missing_source_fails_cleanly(env, tmp_path):
     config = make_config(
         tmp_path, sources=(Source(subvolume=tmp_path / "nope", name="home"),)
@@ -325,3 +422,50 @@ def test_missing_source_fails_cleanly(env, tmp_path):
     result = job.run()
     assert result.status == "failed"
     assert "does not exist" in (result.message or "")
+
+
+def test_transfer_reports_the_send_size_estimate(env, monkeypatch):
+    from btrfs_remote_backup.core.estimate import SendSizeEstimate
+
+    def start_now(self):
+        self.pending = False
+        self.total = 123456
+        return self
+
+    monkeypatch.setattr(SendSizeEstimate, "start", start_now)
+    add_local_snapshot(env, PARENT_TS, "uuid-parent")
+    env.destination.snapshots[PARENT_TS] = "uuid-parent"
+    events: list[tuple] = []
+    job = env.make_job()
+    job.on_progress = lambda *args: events.append(args)
+    assert job.run().ok
+    transfer = [e for e in events if e[0] == "transfer" and len(e) == 7]
+    assert transfer and transfer[0][6] == "123456"
+
+
+def test_estimate_uses_the_same_parent_as_the_send(env, monkeypatch):
+    from btrfs_remote_backup.core.estimate import SendSizeEstimate
+
+    argvs: list[list[str]] = []
+    monkeypatch.setattr(SendSizeEstimate, "start", lambda self: argvs.append(self.argv) or self)
+    add_local_snapshot(env, PARENT_TS, "uuid-parent")
+    env.destination.snapshots[PARENT_TS] = "uuid-parent"
+    job = env.make_job()
+    job.on_progress = lambda *_a: None
+    assert job.run().ok
+    send = env.pipelines[0][0]
+    assert argvs == [[*send[:2], "--no-data", *send[2:]]]
+
+
+def test_failing_estimate_does_not_fail_the_backup(env):
+    # FakeRunner.popen raises FileNotFoundError: btrfs is "not installed".
+    events: list[tuple] = []
+    job = env.make_job(force_full=True)
+    job.on_progress = lambda *args: events.append(args)
+    assert job.run().ok
+    assert env.btrfs.runner.called_with("btrfs send --no-data")
+
+
+def test_no_estimate_without_a_progress_listener(env):
+    assert env.make_job(force_full=True).run().ok
+    assert not env.btrfs.runner.called_with("--no-data")

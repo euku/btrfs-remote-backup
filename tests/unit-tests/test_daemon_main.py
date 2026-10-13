@@ -15,7 +15,7 @@ from btrfs_remote_backup.job import JobResult
 NOW = datetime(2026, 9, 5, 12, 0, 0)
 
 CONFIG_TEMPLATE = """\
-version = 1
+version = 2
 [paths]
 snapshot_base = "{base}/snaps"
 state = "{base}/state.db"
@@ -25,7 +25,7 @@ subvolume = "{base}/live/home"
 name = "home"
 [destination]
 type = "local"
-path = "{base}/dest"
+local_path = "{base}/dest"
 [behaviour]
 notify = "{notify}"
 """

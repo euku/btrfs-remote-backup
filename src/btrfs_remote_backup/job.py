@@ -1,8 +1,8 @@
 """Backup job orchestration.
 
-One :class:`BackupJob` run corresponds to one source subvolume and follows the
-stages laid out in ``DESIGN.md`` section 6: preflight, snapshot, resolve parent,
-transfer, finalize, retention, report.
+One :class:`BackupJob` run corresponds to one source subvolume and follows these
+stages: preflight, snapshot, resolve parent, transfer, finalize, retention,
+report.
 
 Progress is reported through a callback rather than printed, so the M1 daemon
 can forward the same events over D-Bus without touching this module.
@@ -11,6 +11,7 @@ can forward the same events over D-Bus without touching this module.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,11 +19,15 @@ from pathlib import Path
 
 from .config import Config, Source
 from .core.btrfs import Btrfs
+from .core.diskio import WriteMeter
+from .core.estimate import SendSizeEstimate
 from .core.parents import ParentMatch, explain_no_parent, resolve_parent
 from .core.remote import DestinationBackend
 from .core.retention import plan_local_retention, plan_retention
 from .core.snapshots import Snapshot, format_timestamp
 from .core.transfer import (
+    TransferControl,
+    TransferCounters,
     build_pipeline,
     render_pipeline,
     run_pipeline,
@@ -36,13 +41,18 @@ from .core.transfer import (
 from .core.transfer import (
     format_speed as _format_speed,
 )
-from .errors import BtrfsError, FullSendRequired, TransferError
+from .errors import BackupCancelled, BtrfsError, FullSendRequired, TransferError
 from .state import StateStore
 
 log = logging.getLogger(__name__)
 
-# (stage, message, bytes_sent, speed_bps, elapsed)
-ProgressCallback = Callable[[str, str, int, float, float], None]
+# (stage, message, bytes_sent, speed_bps, elapsed[, stream_bytes, stream_total])
+# During the transfer the two extra arguments carry the bytes btrfs send has
+# produced and its estimated total: "" (no estimate), "estimating" or a number.
+ProgressCallback = Callable[..., None]
+
+#: ``stream_total`` while ``btrfs send --no-data`` is still running.
+ESTIMATING = "estimating"
 
 
 @dataclass
@@ -72,6 +82,14 @@ class BackupJob:
     dry_run: bool = False
     force_full: bool = False
     on_progress: ProgressCallback | None = field(default=None, repr=False)
+    #: Cancels or pauses the run from another thread (the daemon's D-Bus loop).
+    control: TransferControl | None = field(default=None, repr=False)
+    #: Bytes reaching a local destination disk; adds the real write rate to
+    #: the progress message (see core/diskio.py).
+    write_meter: WriteMeter | None = field(default=None, repr=False)
+    #: Size of the send stream so far, for the run history (also of failed or
+    #: cancelled runs); None when no byte-counting transfer ran.
+    bytes_sent: int | None = field(default=None, init=False, repr=False)
 
     # ---- helpers ---------------------------------------------------------
 
@@ -87,6 +105,11 @@ class BackupJob:
         log.info("[%s] %s: %s", self.source.name, stage, message)
         if self.on_progress:
             self.on_progress(stage, message, bytes_sent, speed_bps, elapsed)
+
+    def _check_cancelled(self) -> None:
+        """Stop between stages when the user cancelled the run."""
+        if self.control is not None and self.control.cancelled:
+            raise BackupCancelled("backup cancelled by the user")
 
     @property
     def local_snapshot_dir(self) -> Path:
@@ -106,7 +129,9 @@ class BackupJob:
             raise BtrfsError(
                 f"{self.source.subvolume} is not a btrfs subvolume"
             )
-        self.destination.check_reachable()
+        for warning in self.destination.check_reachable():
+            log.warning("[%s] %s", self.source.name, warning)
+            self._progress("preflight", f"warning: {warning}")
         self.destination.ensure_dirs(self.source.name)
         self.destination.clean_transfer_dir(self.source.name)
 
@@ -168,7 +193,13 @@ class BackupJob:
             f"transfer the whole subvolume, or set allow_full_send = \"always\"."
         )
 
-    def transfer(self, snapshot_path: Path, parent: ParentMatch | None) -> None:
+    def transfer(
+        self,
+        snapshot_path: Path,
+        parent: ParentMatch | None,
+        *,
+        snapshot_uuid: str | None = None,
+    ) -> None:
         temp_dir = self.destination.transfer_dir(self.source.name)
         parent_path = parent.local.path if parent else None
         send_argv = self.btrfs.send_argv(snapshot_path, parent_path)
@@ -180,6 +211,16 @@ class BackupJob:
             bandwidth_limit_kbps=self.config.destination.bandwidth_limit_kbps,
             remote=self.config.destination.is_remote,
             receiver_supports_zstd=receiver_supports_zstd,
+            receive_prefix=(
+                lambda compressed: self.destination.receive_preamble(
+                    self.source.name,
+                    self.snapshot_name,
+                    snapshot_uuid,
+                    compressed=compressed,
+                )
+                if self.config.destination.is_remote
+                else None
+            ),
         )
         if not receiver_supports_zstd and self.config.destination.compression != "none":
             self._progress(
@@ -189,35 +230,66 @@ class BackupJob:
         strategy = "incremental" if parent else "full"
         self._progress("transfer", f"{strategy} send: {render_pipeline(stages)}")
 
-        last_msg = {"value": ""}
+        meter = self.write_meter
+        last_disk = (time.monotonic(), meter.written() if meter else 0)
+        counters = TransferCounters()
+        # Only worth computing when someone shows it; a dry run sends nothing.
+        estimate = (
+            SendSizeEstimate(send_argv, self.btrfs.runner).start()
+            if self.on_progress and not self.btrfs.runner.dry_run
+            else None
+        )
+
+        def stream_total() -> str:
+            if estimate is None:
+                return ""
+            if estimate.total is not None:
+                return str(estimate.total)
+            return ESTIMATING if estimate.pending else ""
 
         def tp_progress(bytes_sent: int, bps: float, elapsed: float) -> None:
+            nonlocal last_disk
+            self.bytes_sent = bytes_sent
             if not self.on_progress:
                 return
+            state = "paused" if self.control is not None and self.control.paused else strategy
+            if meter is None:
+                rate = _format_speed(bps)
+            else:
+                # The stream rate jumps between page-cache bursts and 0 while
+                # a slow disk drains; the disk's own rate is what is happening.
+                now, disk = time.monotonic(), meter.written()
+                disk_bps = max(disk - last_disk[1], 0) / max(now - last_disk[0], 1e-6)
+                last_disk = (now, disk)
+                rate = f"writing {_format_speed(disk_bps)} to disk"
             msg = (
-                f"{strategy}: {_format_bytes(bytes_sent)} sent, "
-                f"{_format_speed(bps)}, {_format_duration(elapsed)} elapsed"
+                f"{state}: {_format_bytes(bytes_sent)} sent, "
+                f"{rate}, {_format_duration(elapsed)} elapsed"
             )
-            if msg == last_msg["value"]:
-                return
-            last_msg["value"] = msg
-            self.on_progress("transfer", msg, bytes_sent, bps, elapsed)
+            self.on_progress(
+                "transfer", msg, bytes_sent, bps, elapsed, counters.stream, stream_total()
+            )
 
-        result = run_pipeline(
-            stages, self.btrfs.runner, on_progress=tp_progress if self.on_progress else None
-        )
+        try:
+            result = run_pipeline(
+                stages,
+                self.btrfs.runner,
+                on_progress=tp_progress if self.on_progress else None,
+                control=self.control,
+                counters=counters,
+            )
+        finally:
+            if estimate is not None:
+                estimate.cancel()
+                if estimate.total is not None:
+                    log.info(
+                        "[%s] send stream: %d bytes, estimated %d",
+                        self.source.name,
+                        counters.stream,
+                        estimate.total,
+                    )
         if not result.ok:
-            details = []
-            if result.send_returncode != 0:
-                details.append(
-                    f"btrfs send exited {result.send_returncode}: {result.send_stderr}"
-                )
-            if result.receive_returncode != 0:
-                details.append(
-                    f"btrfs receive exited {result.receive_returncode}: "
-                    f"{result.receive_stderr}"
-                )
-            raise TransferError("; ".join(details))
+            raise TransferError(result.describe())
         self._progress("transfer", "stream complete")
 
     def finalize(self) -> None:
@@ -238,9 +310,17 @@ class BackupJob:
             self._progress(
                 "retention", f"pruning remote {snapshot.name} ({plan.reasons[snapshot.name]})"
             )
-            self.destination.delete_snapshot(snapshot.path)
-            self.state.forget_snapshot(self.source.name, snapshot.name, snapshot.location)
-        return tuple(s.name for s in plan.delete)
+        if plan.delete:
+            deleted = self.destination.prune_source(
+                self.source.name,
+                self.config.retention,
+                self.timestamp,
+                protected=protected,
+            )
+            for name in deleted:
+                self.state.forget_snapshot(self.source.name, name, plan.delete[0].location)
+            return deleted
+        return ()
 
     def prune_local(self, protected: set[str]) -> tuple[str, ...]:
         snapshots = self.local_snapshots()
@@ -258,11 +338,18 @@ class BackupJob:
     def rollback(self, snapshot_path: Path | None) -> None:
         """Undo a partial run so the next one starts from a clean state."""
         temp = self.destination.transfer_dir(self.source.name) / self.snapshot_name
-        result = self.destination.exec(
-            ["btrfs", "subvolume", "delete", str(temp)], check=False
-        )
-        if result.ok and not self.dry_run:
-            log.info("rolled back remote transfer leftover %s", temp)
+        if self.config.destination.is_remote:
+            try:
+                self.destination.clean_transfer_dir(self.source.name)
+                log.info("rolled back remote transfer leftovers for %s", self.source.name)
+            except Exception:  # noqa: BLE001 - preserve the original failure
+                log.debug("could not recover remote transfer %s", temp, exc_info=True)
+        else:
+            result = self.destination.exec(
+                ["btrfs", "subvolume", "delete", str(temp)], check=False
+            )
+            if result.ok and not self.dry_run:
+                log.info("rolled back remote transfer leftover %s", temp)
         if snapshot_path is not None and snapshot_path.exists():
             try:
                 self.btrfs.delete(snapshot_path)
@@ -272,12 +359,15 @@ class BackupJob:
     # ---- driver ----------------------------------------------------------
 
     def run(self) -> JobResult:
-        run_id = self.state.start_run(self.source.name, self.timestamp)
+        # The timestamp names the snapshot and is shared by every source of a
+        # run; the history records when this source really started.
+        run_id = self.state.start_run(self.source.name, datetime.now())
         snapshot_path: Path | None = None
         strategy = "unknown"
         parent_name: str | None = None
 
         try:
+            self._check_cancelled()
             self.preflight()
 
             remote_snapshots = self.destination.list_snapshots(self.source.name)
@@ -287,6 +377,7 @@ class BackupJob:
                 remote_snapshots,
             )
 
+            self._check_cancelled()
             snapshot_path = self.create_snapshot()
             local_snapshots = self.local_snapshots()
             self.state.sync_snapshots(self.source.name, "local", local_snapshots)
@@ -296,8 +387,16 @@ class BackupJob:
             parent = self.choose_parent(candidates, remote_snapshots)
             strategy = "incremental" if parent else "full"
             parent_name = parent.local.name if parent else None
+            new_local = next(
+                (snapshot for snapshot in local_snapshots if snapshot.name == self.snapshot_name),
+                None,
+            )
+            snapshot_uuid = new_local.uuid if new_local else None
 
-            self.transfer(snapshot_path, parent)
+            self._check_cancelled()
+            self.transfer(snapshot_path, parent, snapshot_uuid=snapshot_uuid)
+            # No cancel point from here on: finalization must complete so the
+            # received copy keeps its received_uuid (see finalize()).
             self.finalize()
 
             new_snapshot = Snapshot(
@@ -317,6 +416,7 @@ class BackupJob:
                 run_id,
                 status="success",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 parent_name=parent_name,
                 snapshot=self.snapshot_name,
@@ -332,12 +432,33 @@ class BackupJob:
                 pruned_local=pruned_local,
             )
 
+        except BackupCancelled as exc:
+            self.rollback(snapshot_path)
+            self.state.finish_run(
+                run_id,
+                status="cancelled",
+                finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
+                strategy=strategy,
+                parent_name=parent_name,
+                message=str(exc),
+            )
+            log.info("backup of %s cancelled", self.source.name)
+            return JobResult(
+                source=self.source.name,
+                status="cancelled",
+                strategy=strategy,
+                parent_name=parent_name,
+                message=str(exc),
+            )
+
         except FullSendRequired as exc:
             self.rollback(snapshot_path)
             self.state.finish_run(
                 run_id,
                 status="needs-full-send",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 message=str(exc),
             )
@@ -354,6 +475,7 @@ class BackupJob:
                 run_id,
                 status="failed",
                 finished=datetime.now(),
+                bytes_sent=self.bytes_sent,
                 strategy=strategy,
                 parent_name=parent_name,
                 message=str(exc),

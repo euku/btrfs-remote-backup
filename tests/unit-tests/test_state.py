@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -74,11 +75,55 @@ def test_run_lifecycle(tmp_path):
             strategy="incremental",
             parent_name="2026-09-05_10-00-00",
             snapshot=format_timestamp(NOW),
+            bytes_sent=123456,
         )
         run = store.recent_runs()[0]
         assert run.status == "success"
         assert run.strategy == "incremental"
         assert run.finished is not None
+        assert run.bytes_sent == 123456
+        assert run.duration == 180.0
+
+
+def test_unfinished_run_has_no_size_or_duration(tmp_path):
+    with StateStore(tmp_path / "state.db") as store:
+        store.start_run("home", NOW)
+        run = store.recent_runs()[0]
+        assert run.bytes_sent is None
+        assert run.duration is None
+
+
+def test_interrupted_run_has_no_duration(tmp_path):
+    with StateStore(tmp_path / "state.db") as store:
+        store.start_run("home", NOW)
+        store.interrupt_stale_runs(NOW + timedelta(hours=5))
+        assert store.recent_runs()[0].duration is None
+
+
+def test_adds_bytes_column_to_an_existing_database(tmp_path):
+    path = tmp_path / "state.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,
+            started TEXT NOT NULL, finished TEXT, status TEXT NOT NULL,
+            strategy TEXT, parent_name TEXT, snapshot TEXT, message TEXT
+        );
+        INSERT INTO runs (source, started, finished, status)
+        VALUES ('home', '2026-09-05T12:00:00', '2026-09-05T12:01:00', 'success');
+        """
+    )
+    conn.commit()
+    conn.close()
+    with StateStore(path) as store:
+        (old,) = store.recent_runs()
+        assert old.bytes_sent is None
+        assert old.duration == 60.0
+        later = NOW + timedelta(hours=1)
+        run_id = store.start_run("home", later)
+        store.finish_run(run_id, status="success", finished=later, bytes_sent=7)
+        assert store.recent_runs()[0].bytes_sent == 7
 
 
 def test_recent_runs_ordering_and_filter(tmp_path):

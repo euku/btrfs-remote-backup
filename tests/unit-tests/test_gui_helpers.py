@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -92,23 +93,43 @@ def test_status_icons_are_theme_names():
 
 
 def test_format_run_columns():
-    when, source, status, detail = format_run(
+    when, source, status, size, took, detail = format_run(
         {
             "started": "2026-09-05T12:00:00",
+            "finished": "2026-09-05T13:02:03",
             "source": "home",
             "status": "success",
             "strategy": "incremental",
             "snapshot": "2026-09-05_12-00-00",
+            "bytes_sent": str(3 * 1024 * 1024),
         }
     )
     assert when == "2026-09-05 12:00:00"
     assert source == "home"
     assert status == "success"
+    assert size == "3.0 MB"
+    assert took == "1:02:03"
     assert "incremental" in detail
 
 
+def test_format_run_unknown_size_and_running_duration():
+    _when, _source, _status, size, took, _detail = format_run(
+        {"started": "2026-09-05T12:00:00", "finished": "", "bytes_sent": "", "status": "running"}
+    )
+    assert (size, took) == ("—", "—")
+
+
+def test_format_run_hides_duration_of_interrupted_run():
+    run = {
+        "started": "2026-09-05T12:00:00",
+        "finished": "2026-09-05T18:00:00",
+        "status": "interrupted",
+    }
+    assert format_run(run)[4] == "—"
+
+
 def test_format_run_prefers_error_message():
-    _when, _source, _status, detail = format_run(
+    _when, _source, _status, _size, _took, detail = format_run(
         {
             "started": "2026-09-05T12:00:00",
             "source": "home",
@@ -120,7 +141,7 @@ def test_format_run_prefers_error_message():
 
 
 def test_format_run_tolerates_missing_fields():
-    assert format_run({}) == ("", "", "", "")
+    assert format_run({}) == ("", "", "", "—", "—", "")
 
 
 # ---- settings -----------------------------------------------------------
@@ -152,3 +173,476 @@ def test_describe_config_rows():
 def test_describe_config_shows_dash_for_local():
     rows = dict(describe_config({"destination": "local:/mnt/backup", "host": ""}))
     assert rows["Host"] == "—"
+
+
+# ---- wifi SSID listing (settings window) --------------------------------
+
+
+def _run_result(stdout="", returncode=0):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+
+def test_list_wifi_ssids_scans_and_finds_networks_on_the_first_try():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    list_calls = {"n": 0}
+    commands = []
+    sleeps = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        commands.append(list(cmd))
+        if "rescan" in cmd:
+            return _run_result()
+        list_calls["n"] += 1
+        if list_calls["n"] > 1:  # only the post-rescan poll sees networks
+            return _run_result("CafeWifi\nHomeNet\nHomeNet\n")
+        return _run_result("")
+
+    ssids = list_wifi_ssids(run=fake_run, sleep=sleeps.append)
+
+    assert ssids == ["CafeWifi", "HomeNet"]
+    assert any("rescan" in cmd for cmd in commands), "a cold cache must trigger a scan"
+    assert sleeps, "the cached list must be polled after the scan"
+
+
+def test_list_wifi_ssids_uses_cached_results_without_rescan():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    commands = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        commands.append(list(cmd))
+        return _run_result("HomeNet\n")
+
+    ssids = list_wifi_ssids(run=fake_run, sleep=lambda _s: None)
+
+    assert ssids == ["HomeNet"]
+    assert not any("rescan" in cmd for cmd in commands)
+
+
+def test_list_wifi_ssids_degrades_to_empty_list_on_errors():
+    from btrfs_remote_backup.gui.settings import list_wifi_ssids
+
+    def fake_run(cmd, **kwargs):
+        del cmd, kwargs
+        raise FileNotFoundError("nmcli")
+
+    assert list_wifi_ssids(run=fake_run, sleep=lambda _s: None) == []
+
+
+# ---- remote setup helpers -----------------------------------------------
+
+
+def test_shows_remote_setup_needed_detects_a_missing_remote_setup():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    reported = (
+        "config version 2: OK\n"
+        "  source root -> / [enabled]\n"
+        "  source home -> /home [enabled]\n"
+        "destination ssh://btrfs-backup@backup.example.net:22022/mnt/backup-disk/"
+        "btrfs-remote-backup: FAILED\n"
+        "  destination configuration is invalid:\n"
+        "- SSH Key Path does not exist: /var/lib/btrfs-remote-backup/ssh/id_ed25519\n"
+        "- SSH known-hosts parent does not exist: /var/lib/btrfs-remote-backup/ssh\n"
+        "daemon: NOT RUNNING\n"
+        "  systemd: LoadState=loaded ActiveState=inactive SubState=dead\n"
+    )
+    assert shows_remote_setup_needed(reported) is True
+
+
+def test_shows_remote_setup_needed_on_connection_failure_and_bad_config():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    connection_failed = (
+        "config version 2: OK\n"
+        "destination ssh://backup.example.net:22/mnt/backup: FAILED\n"
+        "  ssh: Could not resolve hostname backup.example.net\n"
+    )
+    assert shows_remote_setup_needed(connection_failed) is True
+    assert shows_remote_setup_needed(
+        "[ERROR] configuration error: configuration file not found: /etc/x/config.toml"
+    ) is True
+    assert shows_remote_setup_needed(
+        "[ERROR] operation failed: [Errno 13] Permission denied: "
+        "'/etc/btrfs-remote-backup/config.toml'"
+    ) is True
+
+
+def test_shows_remote_setup_needed_ignores_a_healthy_setup():
+    from btrfs_remote_backup.gui.remote_setup import shows_remote_setup_needed
+
+    healthy = (
+        "config version 2: OK\n"
+        "  source root -> / [enabled]\n"
+        "destination ssh://btrfs-backup@backup.example.net:22/mnt/backup: reachable\n"
+        "daemon: running\n"
+    )
+    assert shows_remote_setup_needed(healthy) is False
+    assert shows_remote_setup_needed("") is False
+    assert shows_remote_setup_needed("Permission denied: /run/lock") is False
+
+
+def test_save_setup_result_updates_readable_config(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "version = 2\n"
+        "[[source]]\n"
+        f'subvolume = "{tmp_path / "home"}"\n'
+        'name = "home"\n'
+        "enabled = true\n"
+        "[destination]\n"
+        'type = "local"\n'
+        f'local_path = "{tmp_path / "old-dest"}"\n'
+        "[retention.remote]\n"
+        "keep_daily = 7\n"
+        "[retention.local]\n"
+        "keep_snapshots = 3\n"
+    )
+    written = {}
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
+        lambda path_str, content: written.update({path_str: content}),
+    )
+
+    from btrfs_remote_backup.config import load_config
+
+    remote_setup.save_setup_result(
+        {"type": "ssh", "host": "backup.example", "port": 2222, "path": "/srv/backup"},
+        {"keep_all_hours": 1, "keep_hourly": 2, "keep_daily": 3,
+         "keep_weekly": 4, "keep_monthly": 5, "keep_yearly": 6},
+        config_path=config_path,
+        base=load_config(config_path),
+    )
+
+    content = written[str(config_path)]
+    assert 'type = "ssh"' in content
+    assert 'remote_path = "/srv/backup"' in content
+    assert f'local_path = "{tmp_path / "old-dest"}"' in content, "local path is kept"
+    assert 'host = "backup.example"' in content
+    assert "port = 2222" in content
+    assert 'name = "home"' in content, "existing sources must be kept"
+    assert "keep_daily = 3" in content, "working retention must be applied"
+
+
+def test_save_setup_result_writes_fresh_config_without_a_base(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    config_path = tmp_path / "config.toml"
+    written = {}
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.write_file_privileged",
+        lambda path_str, content: written.update({path_str: content}),
+    )
+
+    remote_setup.save_setup_result(
+        {"type": "ssh", "host": "backup.example", "user": "btrfs-backup"},
+        {},
+        config_path=config_path,
+    )
+
+    content = written[str(config_path)]
+    assert 'host = "backup.example"' in content
+    assert "version = 2" in content
+    assert "[[source]]" in content
+
+
+# ---- runtime SSH key handling ---------------------------------------------
+
+
+def test_generate_runtime_key_reuses_existing_key_pair(tmp_path, monkeypatch):
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o600)
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o644)
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.remote_setup.subprocess.run",
+        lambda *args, **kwargs: pytest.fail("existing keys must not be regenerated"),
+    )
+    assert remote_setup.generate_runtime_key(key) == key
+
+
+def test_generate_runtime_key_surfaces_elevated_diagnostics(tmp_path, monkeypatch):
+    from btrfs_remote_backup.errors import BtrfsRemoteBackupError
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "ssh" / "id_ed25519"
+    key.parent.mkdir()
+    monkeypatch.setattr(
+        remote_setup,
+        "generate_ssh_key",
+        lambda _path: (_ for _ in ()).throw(
+            BtrfsRemoteBackupError("failed to generate SSH key: denied")
+        ),
+    )
+    monkeypatch.setattr(
+        remote_setup.shutil, "which", lambda name: f"/usr/bin/{name}"
+    )
+
+    def fake_run(cmd, **kwargs):
+        import subprocess as sp
+
+        return sp.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="Saving key /var/lib/btrfs-remote-backup/ssh/id_ed25519 failed",
+        )
+
+    monkeypatch.setattr(remote_setup.subprocess, "run", fake_run)
+    with pytest.raises(BtrfsRemoteBackupError) as excinfo:
+        remote_setup.generate_runtime_key(key)
+    message = str(excinfo.value)
+    assert "exit 1" in message
+    assert "Saving key" in message
+
+
+def test_generate_runtime_key_secures_existing_key_via_helper(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from btrfs_remote_backup.gui import remote_setup
+
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    key.chmod(0o644)  # wrong mode, and chmod is denied in this test
+    pub = tmp_path / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 AAAA\n")
+    pub.chmod(0o600)  # wrong mode as well
+
+    def deny(self, mode):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", deny)
+    secured = []
+    monkeypatch.setattr(
+        "btrfs_remote_backup.gui.auth_helper.chmod_file_privileged",
+        lambda path_str, mode: secured.append((path_str, mode)),
+    )
+    assert remote_setup.generate_runtime_key(key) == key
+    assert (str(key), 0o600) in secured
+    assert (str(pub), 0o644) in secured
+
+
+class _SetupClient:
+    """Fake daemon client recording pause/resume around the remote setup."""
+
+    def __init__(self, status: dict[str, str] | None, *, deny_pause: bool = False) -> None:
+        self.status = status
+        self.deny_pause = deny_pause
+        self.connected = status is not None
+        self.calls: list[str] = []
+
+    async def connect(self) -> None:
+        if self.status is None:
+            raise RuntimeError("The name org.btrfs.RemoteBackup1 was not provided")
+        self.connected = True
+
+    async def get_status(self) -> dict[str, str]:
+        return dict(self.status or {})
+
+    async def pause(self, minutes: int) -> bool:
+        if self.deny_pause:
+            raise PermissionError("not authorized")
+        self.calls.append(f"pause {minutes}")
+        return True
+
+    async def resume(self) -> bool:
+        self.calls.append("resume")
+        return True
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "calls"),
+    [
+        ({"state": "idle"}, (False, True), ["pause 120"]),
+        ({"state": "running"}, (True, False), []),
+        ({"state": "paused"}, (False, False), []),
+        ({"state": "error", "paused_until": "2026-10-10T22:00:00"}, (False, False), []),
+        (None, (False, False), []),  # daemon unreachable: nothing can be running
+    ],
+)
+def test_hold_backups_for_setup(status, expected, calls):
+    import asyncio
+
+    from btrfs_remote_backup.gui.remote_setup import hold_backups_for_setup
+
+    client = _SetupClient(status)
+    assert asyncio.run(hold_backups_for_setup(client)) == expected
+    assert client.calls == calls
+
+
+def test_hold_backups_for_setup_opens_wizard_when_pause_is_refused():
+    import asyncio
+
+    from btrfs_remote_backup.gui.remote_setup import hold_backups_for_setup
+
+    client = _SetupClient({"state": "idle"}, deny_pause=True)
+    assert asyncio.run(hold_backups_for_setup(client)) == (False, False)
+
+
+@pytest.mark.parametrize("succeeded", [True, False])
+def test_guarded_remote_setup_pauses_restarts_and_resumes(monkeypatch, succeeded):
+    """Paused while the wizard is open; restarted (while paused) on success;
+    resumed afterwards in either case."""
+    import asyncio
+
+    from btrfs_remote_backup.gui import auth_helper
+    from btrfs_remote_backup.gui.remote_setup import run_guarded_remote_setup
+
+    client = _SetupClient({"state": "idle"})
+
+    async def restart(c):
+        c.calls.append("restart")
+        return True
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_and_connect", restart)
+
+    def wizard() -> bool:
+        client.calls.append("wizard")
+        return succeeded
+
+    assert asyncio.run(run_guarded_remote_setup(client, None, wizard)) is succeeded
+    expected = ["pause 120", "wizard"] + (["restart"] if succeeded else []) + ["resume"]
+    assert client.calls == expected
+
+
+def test_guarded_remote_setup_resumes_when_the_wizard_crashes():
+    import asyncio
+
+    from btrfs_remote_backup.gui.remote_setup import run_guarded_remote_setup
+
+    client = _SetupClient({"state": "idle"})
+
+    def wizard() -> bool:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(run_guarded_remote_setup(client, None, wizard))
+    assert client.calls == ["pause 120", "resume"]
+
+
+def test_guarded_remote_setup_refuses_while_a_backup_runs(monkeypatch):
+    import asyncio
+
+    QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+    from btrfs_remote_backup.gui.remote_setup import (
+        BACKUP_RUNNING_MESSAGE,
+        run_guarded_remote_setup,
+    )
+
+    shown: list[str] = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", staticmethod(lambda _p, _t, text: shown.append(text))
+    )
+    client = _SetupClient({"state": "running"})
+
+    def wizard() -> bool:
+        raise AssertionError("the wizard must not open during a backup")
+
+    assert asyncio.run(run_guarded_remote_setup(client, None, wizard)) is False
+    assert shown == [BACKUP_RUNNING_MESSAGE]
+    assert client.calls == []
+
+
+# ---- reading the root-owned configuration ---------------------------------
+
+
+class _ConfigClient:
+    def __init__(self, text: str | None = None, error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
+        self.connected = True
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def get_config_file(self) -> str:
+        if self.error is not None:
+            raise self.error
+        return self.text or ""
+
+
+VALID_TOML = (
+    'version = 2\n[[source]]\nsubvolume = "/home"\nname = "home"\n'
+    '[destination]\ntype = "local"\nlocal_path = "/mnt/b"\n'
+)
+
+
+def _unreadable(tmp_path, monkeypatch):
+    """A config path that raises PermissionError like a root-owned 0640 file."""
+    from btrfs_remote_backup.gui import config_source
+
+    path = tmp_path / "config.toml"
+    path.write_text("version = 2\n")
+    monkeypatch.setattr(config_source, "DEFAULT_CONFIG_PATH", path)
+    original = Path.read_text
+
+    def deny(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    return path
+
+
+def test_unreadable_config_is_read_through_the_daemon(tmp_path, monkeypatch):
+    import asyncio
+
+    from btrfs_remote_backup.gui.config_source import load_current_config
+
+    path = _unreadable(tmp_path, monkeypatch)
+    config = asyncio.run(load_current_config(_ConfigClient(VALID_TOML), path))
+    assert config.destination.path == Path("/mnt/b")
+
+
+def test_unreadable_config_without_daemon_is_an_error_not_defaults(tmp_path, monkeypatch):
+    import asyncio
+
+    from btrfs_remote_backup.gui.config_source import (
+        ConfigUnavailable,
+        load_config_for_update,
+        load_current_config,
+    )
+
+    path = _unreadable(tmp_path, monkeypatch)
+    client = _ConfigClient(error=RuntimeError("not connected to the backup service"))
+    with pytest.raises(ConfigUnavailable, match="Permission denied"):
+        asyncio.run(load_current_config(client, path))
+    config, problem = asyncio.run(load_config_for_update(client, path))
+    assert config is None
+    assert "not connected" in problem
+
+
+def test_missing_config_is_reported_as_missing(tmp_path):
+    import asyncio
+
+    from btrfs_remote_backup.gui.config_source import load_config_for_update
+
+    assert asyncio.run(load_config_for_update(None, tmp_path / "absent.toml")) == (None, "")
+
+
+def test_settings_destination_paths_swap_with_the_type():
+    from btrfs_remote_backup.config import parse_config
+    from btrfs_remote_backup.gui.settings import DestinationPaths
+
+    config = parse_config(
+        {"version": 2, "source": [{"subvolume": "/home"}],
+         "destination": {"type": "ssh", "host": "h", "remote_path": "/srv/b",
+                         "local_path": "/mnt/usb"}}
+    )
+    paths = DestinationPaths.from_destination(config.destination)
+    assert paths.switch("local", "/srv/edited") == "/mnt/usb"
+    assert paths.as_dict("/mnt/usb2") == {"path": "/mnt/usb2", "other_path": "/srv/edited"}
+    assert paths.switch("ssh", "/mnt/usb2") == "/srv/edited"
+    assert DestinationPaths("local").switch("ssh", "/mnt/x") == ""

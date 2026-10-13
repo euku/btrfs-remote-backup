@@ -4,8 +4,10 @@ Runs an asyncio loop owning the system-bus service.  Backup work happens in a
 worker thread (see :class:`JobManager`), so Cancel and status queries stay
 responsive during a multi-hour transfer.
 
-``--oneshot`` runs a single backup and exits; that is what the systemd *timer*
-triggers, while the long-lived service exists for the tray applet.
+The long-lived service owns every backup job.  ``--trigger`` is what the
+systemd *timer* runs: it asks that service over D-Bus to start the scheduled
+backup, so timer, tray and CLI share one lock and one state.  ``--oneshot``
+runs a single backup in-process and exits.
 """
 
 from __future__ import annotations
@@ -18,8 +20,10 @@ import sys
 from pathlib import Path
 
 from .. import __version__
-from ..config import load_config
-from ..errors import BtrfsRemoteBackupError
+from ..config import DEFAULT_CONFIG_PATH, load_config
+from ..errors import BtrfsRemoteBackupError, summarize_error
+from ..i18n import _, setup_i18n
+from ..journal import setup_logging as journal_setup_logging
 from .manager import JobManager
 from .notify import notify, should_notify
 from .scheduler import should_run_now
@@ -27,13 +31,12 @@ from .scheduler import should_run_now
 log = logging.getLogger("btrfs-remote-backup-daemon")
 
 
-def setup_logging(verbose: bool) -> None:
-    """Log to stderr; systemd captures it into the journal."""
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-    )
+def setup_logging(verbose: bool, identifier: str = "btrfs-remote-backup-daemon") -> None:
+    """Log to the journal: natively when systemd started us (stderr is then
+    the journal anyway), otherwise to stderr *and* the journal, so a manual
+    ``--oneshot`` run is recorded too."""
+    level = logging.DEBUG if verbose else logging.INFO
+    journal_setup_logging(identifier, console_level=level, journal_level=level)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,7 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--oneshot",
         action="store_true",
-        help="run one backup and exit (used by the systemd timer)",
+        help="run one backup directly (legacy/manual diagnostic mode)",
+    )
+    parser.add_argument(
+        "--trigger",
+        action="store_true",
+        help="ask the running daemon to run its scheduled job and exit",
     )
     parser.add_argument(
         "--ignore-conditions",
@@ -98,13 +106,43 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
                 continue
 
     ticker = asyncio.create_task(expire_pauses())
-    await stop.wait()
+    stopped = asyncio.create_task(stop.wait())
+    disconnected = asyncio.create_task(bus.wait_for_disconnect())
+    await asyncio.wait({stopped, disconnected}, return_when=asyncio.FIRST_COMPLETED)
     ticker.cancel()
+    if not stop.is_set():
+        # Without the bus nobody can reach the daemon, yet systemd would still
+        # report it as running.  Exit with an error so Restart=on-failure
+        # brings it back instead of leaving an unreachable process behind.
+        stopped.cancel()
+        reason = disconnected.exception() if not disconnected.cancelled() else None
+        detail = f" ({str(reason) or type(reason).__name__})" if reason else ""
+        log.error("lost the D-Bus connection%s; exiting", detail)
+        return 1
+    disconnected.cancel()
     log.info("shutting down")
     try:
         bus.disconnect()
     except Exception as exc:  # noqa: BLE001
         log.debug("bus disconnect error during shutdown ignored: %s", exc)
+    return 0
+
+
+async def trigger_daemon(args: argparse.Namespace) -> int:
+    """Send the timer event to the long-lived system daemon."""
+    from dbus_fast import BusType
+    from dbus_fast.aio import MessageBus
+
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        introspection = await bus.introspect("org.btrfs.RemoteBackup1", "/org/btrfs/RemoteBackup1")
+        proxy = bus.get_proxy_object(
+            "org.btrfs.RemoteBackup1", "/org/btrfs/RemoteBackup1", introspection
+        )
+        interface = proxy.get_interface("org.btrfs.RemoteBackup1")
+        await interface.call_start_scheduled_backup(args.ignore_conditions)
+    finally:
+        bus.disconnect()
     return 0
 
 
@@ -122,25 +160,38 @@ def run_oneshot(args: argparse.Namespace, manager: JobManager) -> int:
     results = manager.run_sync()
     failures = [r for r in results if not r.ok]
     policy = config.behaviour.notify
+    # Notifications follow the configured language; the journal stays English.
+    setup_i18n(config.language)
     if failures and should_notify(policy, is_error=True):
         notify(
-            "Backup failed",
-            "; ".join(f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures),
+            _("Backup failed"),
+            "; ".join(f"{r.source}: {summarize_error(r.message or r.status)}" for r in failures),
             is_error=True,
         )
     elif not failures and results and should_notify(policy, is_error=False):
-        notify("Backup complete", f"{len(results)} source(s) backed up")
+        notify(
+            _("Backup complete"),
+            _("{count} source(s) backed up").format(count=len(results)),
+        )
     return 1 if failures else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    setup_logging(args.verbose)
+    # The timer's short-lived trigger gets its own identifier so it is not
+    # mistaken for the resident service in ``journalctl -t``.
+    setup_logging(
+        args.verbose,
+        "btrfs-remote-backup-trigger" if args.trigger else "btrfs-remote-backup-daemon",
+    )
     try:
+        if args.trigger:
+            return asyncio.run(trigger_daemon(args))
         config = load_config(args.config)
-        manager = JobManager(config)
+        manager = JobManager(config, config_path=args.config or DEFAULT_CONFIG_PATH)
         if args.oneshot:
             return run_oneshot(args, manager)
+        manager.interrupt_stale_runs()
         # Publish destination health so the tray/status window can show setup
         # problems even before the first backup run.
         manager.start_destination_check()

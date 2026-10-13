@@ -5,18 +5,24 @@ DesktopEntry=org.btrfs.RemoteBackup
 
 [Event/backupFinished]
 Name=Backup complete
+Name[de]=Sicherung abgeschlossen
 Comment=A scheduled backup finished successfully
+Comment[de]=Eine geplante Sicherung wurde erfolgreich beendet
 Action=Popup
 IconName=dialog-ok
 
 [Event/backupFailed]
 Name=Backup failed
+Name[de]=Sicherung fehlgeschlagen
 Comment=A backup could not be completed
+Comment[de]=Eine Sicherung konnte nicht abgeschlossen werden
 Action=Popup|Sound
 IconName=dialog-error
 
 [Event/needsAttention]
 Name=Backup needs attention
+Name[de]=Sicherung erfordert Aufmerksamkeit
 Comment=A backup needs a decision, such as approving a full transfer
+Comment[de]=Eine Sicherung benötigt eine Entscheidung, etwa die Freigabe einer vollständigen Übertragung
 Action=Popup
 IconName=dialog-warning

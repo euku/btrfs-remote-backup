@@ -125,12 +125,3 @@ class Btrfs:
             argv += ["-p", str(parent)]
         argv.append(str(snapshot))
         return argv
-
-    def estimate_send_size(self, snapshot: Path, parent: Path | None = None) -> int:
-        """Best-effort byte estimate for a send stream (0 when unavailable)."""
-        argv = ["btrfs", "send", "--no-data"]
-        if parent is not None:
-            argv += ["-p", str(parent)]
-        argv += ["-f", "/dev/null", str(snapshot)]
-        result = self.runner.run(argv, check=False, mutating=False)
-        return 0 if not result.ok else 0

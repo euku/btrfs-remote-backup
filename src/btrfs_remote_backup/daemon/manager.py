@@ -13,16 +13,19 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 
 from ..config import Config
 from ..core.btrfs import Btrfs
+from ..core.diskio import WriteMeter
 from ..core.lock import RunLock
 from ..core.remote import make_destination
 from ..core.runner import Runner
-from ..errors import LockError
+from ..core.transfer import TransferControl
+from ..errors import LockError, summarize_error
 from ..job import BackupJob, JobResult
 from ..state import StateStore
 
@@ -52,6 +55,11 @@ class Progress:
     speed_bps: float = 0.0
     #: Elapsed seconds since the transfer started.
     elapsed: float = 0.0
+    #: Bytes ``btrfs send`` has produced; before compression, unlike
+    #: ``bytes_sent``, so it compares with ``stream_total``.
+    stream_bytes: int = 0
+    #: Estimated size of the send stream: "" (none), "estimating" or bytes.
+    stream_total: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -63,6 +71,8 @@ class Progress:
             "bytes_sent": str(self.bytes_sent),
             "speed_bps": f"{self.speed_bps:.0f}",
             "elapsed": f"{self.elapsed:.1f}",
+            "stream_bytes": str(self.stream_bytes),
+            "stream_total": self.stream_total,
         }
 
 
@@ -79,8 +89,14 @@ class Status:
     #: "" (not checked yet), "pending", "reachable" or "failed"
     destination_check: str = ""
     destination_error: str = ""
+    #: True while the running transfer is held by the user (PauseTransfer).
+    transfer_paused: bool = False
+    #: Measures a local destination disk during a run; None otherwise.
+    write_meter: WriteMeter | None = field(default=None, repr=False, compare=False)
 
     def as_dict(self) -> dict[str, str]:
+        # The transfer figures are included so a polling client can render
+        # progress without depending on ProgressChanged signals.
         return {
             "state": self.state.value,
             "source": self.progress.source,
@@ -88,6 +104,18 @@ class Status:
             "message": self.progress.message,
             "current": str(self.progress.current),
             "total": str(self.progress.total),
+            "bytes_sent": str(self.progress.bytes_sent),
+            "speed_bps": f"{self.progress.speed_bps:.0f}",
+            "elapsed": f"{self.progress.elapsed:.1f}",
+            "stream_bytes": str(self.progress.stream_bytes),
+            "stream_total": self.progress.stream_total,
+            "transfer_paused": "true" if self.transfer_paused else "false",
+            # Read live rather than per progress event: the disk keeps
+            # writing the page cache back after the stream has ended, e.g.
+            # while finalize waits for it.  "" when not measurable.
+            "disk_written": (
+                str(self.write_meter.written()) if self.write_meter is not None else ""
+            ),
             "last_success": self.last_success.isoformat() if self.last_success else "",
             "last_error": self.last_error,
             "paused_until": self.paused_until.isoformat() if self.paused_until else "",
@@ -108,16 +136,20 @@ class JobManager:
         config: Config,
         *,
         clock: Callable[[], datetime] = datetime.now,
+        config_path: Path | None = None,
     ) -> None:
         self.config = config
+        self.config_path = config_path
         self.clock = clock
         self.status = Status()
         self._listeners: list[Listener] = []
         self._thread: threading.Thread | None = None
         self._active = threading.Event()
-        self._cancel = threading.Event()
+        self._control = TransferControl()
         self._lock = threading.Lock()
         self._destination_check_enabled = False
+        self._check_generation = 0
+        self._config_stamp = self._stat_config()
         self._load_last_success()
 
     # ---- observation -----------------------------------------------------
@@ -146,6 +178,24 @@ class JobManager:
         except Exception:  # noqa: BLE001 - a fresh install has no database yet
             log.debug("no previous run history available")
 
+    def interrupt_stale_runs(self) -> None:
+        """Record runs a crashed daemon left behind as ``interrupted``.
+
+        Without this they stay ``running`` in the history forever.  The run
+        lock proves no other process (e.g. ``--oneshot``) is mid-run.
+        """
+        try:
+            with RunLock(self.config.lock_path), StateStore(self.config.state_path) as state:
+                count = state.interrupt_stale_runs(self.clock())
+        except LockError:
+            log.info("a backup run is in progress elsewhere; not touching its history")
+            return
+        except Exception:  # noqa: BLE001 - a fresh install has no database yet
+            log.debug("could not check for interrupted runs", exc_info=True)
+            return
+        if count:
+            log.warning("marked %d run(s) interrupted by a previous daemon stop", count)
+
     # ---- destination health check -----------------------------------------
 
     def start_destination_check(self) -> None:
@@ -156,21 +206,101 @@ class JobManager:
         permissions, unreachable host) even when no backup has run yet.
         """
         self._destination_check_enabled = True
+        self._check_generation += 1
         self.status.destination_check = "pending"
         threading.Thread(
-            target=self._check_destination, name="destination-check", daemon=True
+            target=self._check_destination,
+            args=(self._check_generation,),
+            name="destination-check",
+            daemon=True,
         ).start()
 
-    def _check_destination(self) -> None:
+    def _check_destination(self, generation: int | None = None) -> None:
         try:
             destination = make_destination(self.config.destination, Runner())
-            destination.check_reachable()
-            self.status.destination_check = "reachable"
-            self.status.destination_error = ""
+            warnings = destination.check_reachable()
+            result, error = "reachable", "\n".join(warnings)
         except Exception as exc:  # noqa: BLE001 - any failure is worth showing
-            self.status.destination_check = "failed"
-            self.status.destination_error = str(exc)
+            result, error = "failed", str(exc)
+        # An SSH check can hang until its connect timeout; by then a newer
+        # check (e.g. for a just-configured destination) may have reported.
+        if generation is not None and generation != self._check_generation:
+            log.debug("discarding an outdated destination check result")
+            return
+        self.status.destination_check = result
+        self.status.destination_error = error
         self._publish()
+
+    # ---- configuration -----------------------------------------------------
+
+    def _stat_config(self) -> tuple[int, int, int] | None:
+        if self.config_path is None:
+            return None
+        try:
+            st = self.config_path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def _reload_locked(self) -> Config | None:
+        """Adopt the file on disk if it changed; returns the replaced config.
+
+        The CLI setup, the wizards and the settings window write the file
+        directly.  Without this the daemon would keep backing up to (and
+        health-checking) the destination it was started with.  Caller holds
+        ``self._lock``; never called during a run, so a job keeps one config.
+        """
+        if self.config_path is None or self.is_running:
+            return None
+        stamp = self._stat_config()
+        if stamp is None or stamp == self._config_stamp:
+            return None
+        # Remember the stamp even when loading fails, so a broken file is
+        # reported once rather than on every status poll.
+        self._config_stamp = stamp
+        from ..config import load_config
+
+        try:
+            config = load_config(self.config_path)
+        except Exception as exc:  # noqa: BLE001 - keep running on the old config
+            log.warning("cannot reload %s, keeping the loaded configuration: %s",
+                        self.config_path, exc)
+            return None
+        old, self.config = self.config, config
+        log.info("configuration reloaded from %s", self.config_path)
+        return old
+
+    def _after_reload(self, old: Config | None) -> bool:
+        if old is None:
+            return False
+        if old.destination != self.config.destination and self._destination_check_enabled:
+            # The published result belongs to the old destination.
+            self.status.destination_error = ""
+            self.start_destination_check()
+            self._publish()
+        return True
+
+    def reload_config_if_changed(self) -> bool:
+        """Pick up an edited configuration file while idle.  True if reloaded."""
+        with self._lock:
+            old = self._reload_locked()
+        return self._after_reload(old)
+
+    def update_config(self, config: Config) -> None:
+        """Replace validated runtime configuration when the daemon is idle."""
+        with self._lock:
+            if self.is_running:
+                raise RuntimeError("cannot change configuration during a backup")
+            config.validate()
+            if self.config_path is not None:
+                from ..core.setup import config_to_dict, save_config_toml
+
+                save_config_toml(config_to_dict(config), self.config_path)
+                self._config_stamp = self._stat_config()
+            self.config = config
+
+    def update_retention(self, policy) -> None:
+        self.update_config(replace(self.config, retention=policy))
 
     # ---- pause -----------------------------------------------------------
 
@@ -209,10 +339,33 @@ class JobManager:
         return self._active.is_set()
 
     def cancel(self) -> bool:
-        """Ask the current run to stop after the current source."""
+        """Stop the current run now.
+
+        A running transfer is terminated and rolled back; remaining sources
+        are skipped.  A run that is already finalizing completes that step
+        first, so the received snapshot keeps its ``received_uuid``.
+        """
         if not self.is_running:
             return False
-        self._cancel.set()
+        self._control.cancel.set()
+        return True
+
+    def pause_transfer(self) -> bool:
+        """Hold the running transfer without aborting it.  False when idle."""
+        if not self.is_running:
+            return False
+        self._control.pause.set()
+        self.status.transfer_paused = True
+        self._publish()
+        return True
+
+    def resume_transfer(self) -> bool:
+        """Continue a transfer held by :meth:`pause_transfer`."""
+        if not self.is_running:
+            return False
+        self._control.pause.clear()
+        self.status.transfer_paused = False
+        self._publish()
         return True
 
     def start(self, sources: Iterable[str] | None = None, *, force_full: bool = False) -> bool:
@@ -220,7 +373,8 @@ class JobManager:
         with self._lock:
             if self.is_running:
                 return False
-            self._cancel.clear()
+            old = self._reload_locked()
+            self._control = TransferControl()
             # Set before the thread starts, so an immediately following start()
             # cannot slip in before the worker marks itself active.
             self._active.set()
@@ -235,12 +389,14 @@ class JobManager:
             except BaseException:
                 self._active.clear()
                 raise
-            return True
+        self._after_reload(old)
+        return True
 
     def run_sync(
         self, sources: Iterable[str] | None = None, *, force_full: bool = False
     ) -> list[JobResult]:
         """Run in the calling thread -- used by tests and by ``--oneshot``."""
+        self._control = TransferControl()
         return self._run(list(sources or []), force_full)
 
     def _selected(self, names: list[str]):
@@ -253,6 +409,7 @@ class JobManager:
         try:
             return self._run_inner(names, force_full)
         finally:
+            self.status.write_meter = None
             self._active.clear()
 
     def _run_inner(self, names: list[str], force_full: bool) -> list[JobResult]:
@@ -262,12 +419,17 @@ class JobManager:
         runner = Runner()
         btrfs = Btrfs(runner)
         destination = make_destination(self.config.destination, runner)
+        self.status.write_meter = destination.write_meter()
         timestamp = self.clock().replace(microsecond=0)
 
         try:
             with RunLock(self.config.lock_path), StateStore(self.config.state_path) as state:
+                # Persist the policy on a remote destination before the first
+                # stream.  This makes the first backup honor the user's setup
+                # choice instead of silently using a remote default.
+                destination.set_retention(self.config.retention)
                 for source in self._selected(names):
-                    if self._cancel.is_set():
+                    if self._control.cancelled:
                         log.info("run cancelled before %s", source.name)
                         break
 
@@ -277,6 +439,8 @@ class JobManager:
                         bytes_sent: int = 0,
                         speed_bps: float = 0.0,
                         elapsed: float = 0.0,
+                        stream_bytes: int = 0,
+                        stream_total: str = "",
                         name=source.name,
                     ) -> None:
                         self.status.progress = Progress(
@@ -286,6 +450,8 @@ class JobManager:
                             bytes_sent=bytes_sent,
                             speed_bps=speed_bps,
                             elapsed=elapsed,
+                            stream_bytes=stream_bytes,
+                            stream_total=stream_total,
                         )
                         self._publish()
 
@@ -298,12 +464,15 @@ class JobManager:
                         timestamp=timestamp,
                         force_full=force_full,
                         on_progress=on_progress,
+                        control=self._control,
+                        write_meter=self.status.write_meter,
                     )
                     results.append(job.run())
         except LockError as exc:
             log.error("%s", exc)
             self.status.last_error = str(exc)
             self.status.progress = Progress()
+            self.status.transfer_paused = False
             self._set_state(DaemonState.ERROR)
             return results
 
@@ -312,6 +481,9 @@ class JobManager:
 
     def _finish(self, results: list[JobResult]) -> None:
         self.status.progress = Progress()
+        self.status.transfer_paused = False
+        # A cancelled source is the user's decision, not a failure.
+        results = [r for r in results if r.status != "cancelled"]
         if results:
             self.status.ever_ran = True
             if self._destination_check_enabled:
@@ -324,7 +496,7 @@ class JobManager:
         if failures:
             attention = all(r.status == "needs-full-send" for r in failures)
             self.status.last_error = "; ".join(
-                f"{r.source}: {(r.message or r.status).splitlines()[0]}" for r in failures
+                f"{r.source}: {summarize_error(r.message or r.status)}" for r in failures
             )
             self._set_state(
                 DaemonState.NEEDS_ATTENTION if attention else DaemonState.ERROR

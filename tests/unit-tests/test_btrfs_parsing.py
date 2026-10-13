@@ -77,7 +77,7 @@ def test_explicit_path_wins():
     [
         ("2026-09-05_11-00-00", True),
         ("2026-09-05_11-00", False),
-        ("transfer", False),
+        ("incoming", False),
         ("2026-13-45_99-99-99", False),
         ("snapshot-2026-09-05_11-00-00", False),
     ],
@@ -93,7 +93,7 @@ def test_timestamp_roundtrip():
 
 
 def test_snapshot_from_path_rejects_non_snapshot_dir():
-    assert Snapshot.from_path("home", Path("/snaps/home/transfer")) is None
+    assert Snapshot.from_path("home", Path("/snaps/home/incoming")) is None
 
 
 def test_snapshot_from_path_accepts_timestamp_dir():

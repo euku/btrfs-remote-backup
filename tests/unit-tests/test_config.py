@@ -9,9 +9,9 @@ from btrfs_remote_backup.errors import ConfigError
 EXAMPLE = Path(__file__).resolve().parents[2] / "data/config/config.example.toml"
 
 MINIMAL = {
-    "version": 1,
+    "version": 2,
     "source": [{"subvolume": "/home", "name": "home"}],
-    "destination": {"type": "local", "path": "/mnt/backup"},
+    "destination": {"type": "local", "local_path": "/mnt/backup"},
 }
 
 
@@ -49,7 +49,7 @@ def test_rejects_unknown_version():
 
 def test_rejects_missing_sources():
     with pytest.raises(ConfigError, match="no \\[\\[source\\]\\]"):
-        parse_config({"version": 1, "destination": {"type": "local", "path": "/x"}})
+        parse_config({"version": 2, "destination": {"type": "local", "local_path": "/x"}})
 
 
 def test_rejects_duplicate_source_names():
@@ -71,7 +71,7 @@ def test_rejects_relative_subvolume():
 
 def test_rejects_ssh_without_host():
     with pytest.raises(ConfigError, match="requires a host"):
-        parse_config({**MINIMAL, "destination": {"type": "ssh", "path": "/mnt/b"}})
+        parse_config({**MINIMAL, "destination": {"type": "ssh", "remote_path": "/mnt/b"}})
 
 
 def test_rejects_bad_full_send_mode():
@@ -112,3 +112,28 @@ def test_invalid_toml(tmp_path):
     bad.write_text("this is = = not toml")
     with pytest.raises(ConfigError, match="invalid TOML"):
         load_config(bad)
+
+
+def test_each_destination_type_reads_its_own_path_key():
+    ssh = parse_config(
+        {**MINIMAL, "destination": {"type": "ssh", "host": "h",
+                                    "remote_path": "/srv/b", "local_path": "/mnt/usb"}}
+    )
+    assert ssh.destination.path == Path("/srv/b")
+    assert ssh.destination.local_path == Path("/mnt/usb")
+    local = parse_config(
+        {**MINIMAL, "destination": {"type": "local",
+                                    "remote_path": "/srv/b", "local_path": "/mnt/usb"}}
+    )
+    assert local.destination.path == Path("/mnt/usb")
+    assert local.destination.remote_path == Path("/srv/b")
+
+
+def test_old_destination_path_key_is_rejected_with_the_new_names():
+    with pytest.raises(ConfigError, match="remote_path.*local_path"):
+        parse_config({**MINIMAL, "destination": {"type": "local", "path": "/mnt/b"}})
+
+
+def test_missing_path_for_the_active_type_is_an_error():
+    with pytest.raises(ConfigError, match="local_path"):
+        parse_config({**MINIMAL, "destination": {"type": "local", "remote_path": "/srv/b"}})

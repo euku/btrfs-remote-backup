@@ -8,6 +8,7 @@
         ],
         "Category": "System Information",
         "Description": "Status and controls for Btrfs Remote Backup",
+        "Description[de]": "Status und Steuerung für Btrfs Remote Backup",
         "Icon": "document-save-symbolic",
         "Id": "org.btrfs.remotebackup",
         "License": "GPL-3.0+",

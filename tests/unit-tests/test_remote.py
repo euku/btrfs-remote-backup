@@ -1,435 +1,329 @@
+"""Tests for the canonical local and BRB/1 SSH destinations."""
+
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
-from btrfs_remote_backup.config import Destination
+from btrfs_remote_backup.config import Destination, RetentionPolicy
+from btrfs_remote_backup.core import remote as remote_module
 from btrfs_remote_backup.core.remote import (
+    EXPECTED_HELPER_VERSION,
     LocalDestination,
     SshDestination,
+    check_helper_version,
+    local_write_problems,
     make_destination,
 )
-from btrfs_remote_backup.errors import RemoteError
-
-SSH_CONFIG = Destination(
-    type="ssh",
-    host="backup.example.net",
-    port=22022,
-    user="backup",
-    key=Path("/var/lib/btrfs-remote-backup/id_ed25519"),
-    path=Path("/mnt/backup-disk/backup"),
-)
+from btrfs_remote_backup.errors import RemoteError, summarize_error
 
 LOCAL_CONFIG = Destination(type="local", path=Path("/mnt/backup"))
 
 
-def test_make_destination_dispatch(runner):
-    assert isinstance(make_destination(SSH_CONFIG, runner), SshDestination)
+def ssh_config(tmp_path: Path, **overrides) -> Destination:
+    key = tmp_path / "id_ed25519"
+    key.write_text("private")
+    values = {
+        "type": "ssh",
+        "host": "backup.example.net",
+        "port": 22022,
+        "user": "btrfs-backup",
+        "key": key,
+        "known_hosts": None,
+        "path": Path("/mnt/backup-disk/backup"),
+    }
+    values.update(overrides)
+    return Destination(**values)
+
+
+def hello(version: str = EXPECTED_HELPER_VERSION) -> str:
+    return f"BRB/1\tHELLO\t1\tzstd\t{version}\n"
+
+
+def test_make_destination_dispatch(runner, tmp_path):
+    assert isinstance(make_destination(ssh_config(tmp_path), runner), SshDestination)
     assert isinstance(make_destination(LOCAL_CONFIG, runner), LocalDestination)
 
 
-def test_ssh_base_includes_key_port_and_batchmode(runner):
-    dest = SshDestination(SSH_CONFIG, runner)
+def test_ssh_base_has_no_remote_command(runner, tmp_path):
+    dest = SshDestination(ssh_config(tmp_path), runner)
     argv = dest.ssh_base()
-    assert argv[:3] == ["ssh", "-p", "22022"]
-    assert "-i" in argv
+    assert argv[:3] == ["ssh", "-T", "-p"]
     assert "BatchMode=yes" in argv
-    assert argv[-1] == "backup@backup.example.net"
+    assert "RequestTTY=no" in argv
+    assert "-i" in argv
+    assert argv[-1] == "btrfs-backup@backup.example.net"
+    # The forced key selects the receiver. There must be no shell command arg.
+    assert len(argv) == argv.index(argv[-1]) + 1
 
 
-def test_privileged_commands_get_sudo(runner):
-    dest = SshDestination(SSH_CONFIG, runner)
-    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
-    assert runner.called_with("sudo -n btrfs subvolume delete")
+def test_check_reachable_requires_and_negotiates_hello(runner, tmp_path):
+    runner.expect("ssh -T", stdout=hello())
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    assert dest.check_reachable() == []
+    assert dest.protocol_version == "BRB/1"
+    assert dest.receiver_capabilities == {"zstd"}
+    assert dest.can_compress
 
 
-def test_helper_via_sudo(runner, tmp_path):
-    """Default helper mode (unlocked-key setup from setup-remote.sh):
-    we invoke the helper via sudo -n directly.
-    """
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1, stderr="bash: true: command not found")
-    dest.check_reachable()
-    assert dest._helper_mode == "sudo-helper"
-    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
-    remote_arg = runner.calls[-1][-1]
-    assert remote_arg == (
-        "sudo -n /usr/local/sbin/helper "
-        "btrfs subvolume delete /mnt/backup-disk/backup/home/x"
-    )
-    assert "| " not in remote_arg  # no shell pipe
+def test_helper_version_current_has_no_warning(runner, tmp_path):
+    runner.expect("ssh -T", stdout=hello())
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    assert dest.check_reachable() == []
+    assert dest.helper_version == EXPECTED_HELPER_VERSION
 
 
-def test_helper_in_bare_mode(runner, tmp_path):
-    """Key-locked setup: authorized_keys command= runs sudo+helper for us.
-    We send bare verbs only."""
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect(
-        "sudo -n /usr/local/sbin/helper true",
-        returncode=1, stderr="sudo: a password is required",
-    )
-    runner.expect("true", returncode=0)
-    dest.check_reachable()
-    assert dest._helper_mode == "bare-helper"
-    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup-disk/backup/home/x"])
-    remote_arg = runner.calls[-1][-1]
-    assert remote_arg == "btrfs subvolume delete /mnt/backup-disk/backup/home/x"
-    assert "/usr/local/sbin/helper" not in remote_arg
-    assert "sudo" not in remote_arg
+def test_helper_without_version_warns_to_rerun_setup(monkeypatch, runner, tmp_path):
+    monkeypatch.setattr(remote_module, "MINIMUM_HELPER_VERSION", "1.0.0")
+    runner.expect("ssh -T", stdout="BRB/1\tHELLO\t1\tzstd\n")
+    warnings = SshDestination(ssh_config(tmp_path), runner).check_reachable()
+    assert len(warnings) == 1 and "setup again" in warnings[0]
 
 
-def test_helper_ping_via_sudo(runner, tmp_path):
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1)
-    dest.check_reachable()
-    dest.exec(["true"], check=False, mutating=False)
-    assert runner.called_with("/usr/local/sbin/helper true")
+def test_helper_below_minimum_is_refused(monkeypatch):
+    monkeypatch.setattr(remote_module, "MINIMUM_HELPER_VERSION", "1.1.0")
+    with pytest.raises(RemoteError, match="too old.*setup again"):
+        check_helper_version("1.0.5")
 
 
-def test_paths_with_spaces_are_quoted_not_split(runner):
-    """Regression guard: the shell script interpolated paths unquoted."""
-    config = Destination(**{**SSH_CONFIG.__dict__, "path": Path("/mnt/my backup")})
-    dest = SshDestination(config, runner)
+def test_helper_that_cannot_read_subvolume_uuids_is_refused():
+    # Before 1.2.1 the receiver listed no snapshots and failed every receive,
+    # which the client misreported as "a full send is required".
+    with pytest.raises(RemoteError, match="too old.*setup again"):
+        check_helper_version("1.2.0")
+
+
+def test_helper_with_newer_major_is_refused():
+    with pytest.raises(RemoteError, match="update btrfs-remote-backup"):
+        check_helper_version("99.0.0")
+
+
+def test_helper_garbage_version_is_refused():
+    with pytest.raises(RemoteError, match="invalid version"):
+        check_helper_version("banana")
+
+
+def test_protocol_version_mismatch_is_rejected(runner, tmp_path):
+    runner.expect("ssh -T", stdout="BRB/1\tHELLO\t9\tnone\n")
+    with pytest.raises(RemoteError, match="incompatible"):
+        SshDestination(ssh_config(tmp_path), runner).check_reachable()
+
+
+def test_raw_remote_commands_are_rejected(runner, tmp_path):
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    with pytest.raises(RemoteError, match="raw remote commands"):
+        dest.exec(["btrfs", "subvolume", "delete", "/danger"])
+    result = dest.exec(["rm", "-rf", "/danger"], check=False)
+    assert not result.ok
+    assert "disabled" in result.stderr
+    assert runner.calls == []
+
+
+def test_receive_is_a_fixed_protocol_stream_with_no_path_command(runner, tmp_path):
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    preamble = dest.receive_preamble("home", "2026-09-05_11-00-00", "uuid-1")
+    assert preamble == "BRB/1\tRECEIVE\thome\t2026-09-05_11-00-00\tuuid-1\tnone"
+    argv = dest.receive_argv(Path("/ignored/client/path"))
+    assert argv == dest.ssh_base()
+    assert "/ignored/client/path" not in argv
+
+
+def test_send_restore_uses_local_request_wrapper(runner, tmp_path):
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    argv = dest.send_argv("home", "2026-09-05_11-00-00")
+    assert argv[0] == sys.executable
+    assert argv[1].endswith("/btrfs_remote_backup/core/protocol.py")
+    assert argv[2] == "request"
+    assert "BRB/1\tSEND\thome\t2026-09-05_11-00-00" in argv
+    assert "--" in argv
+    assert argv[argv.index("--") + 1 :] == dest.ssh_base()
+
+
+def test_prepare_recover_and_retention_are_structured_requests(runner, tmp_path):
+    runner.expect("ssh -T", stdout="BRB/1\tOK\tPREPARED\n")
+    dest = SshDestination(ssh_config(tmp_path), runner)
     dest.ensure_dirs("home")
-    remote_arg = runner.calls[-1][-1]
-    import shlex
+    assert runner.calls[-1] == dest.ssh_base()
 
-    parsed = shlex.split(remote_arg)
-    assert "/mnt/my backup/home" in parsed
-    assert "/mnt/my backup/home/transfer" in parsed
+    runner.responses.clear()
+    runner.expect("ssh -T", stdout="BRB/1\tOK\tRECOVERED\n")
+    dest.clean_transfer_dir("home")
 
-
-def test_injection_attempt_is_not_executed(runner):
-    """A path containing shell metacharacters stays a single argument."""
-    import shlex
-
-    evil = Path("/mnt/backup/home; rm -rf /")
-    dest = SshDestination(SSH_CONFIG, runner)
-    dest.exec(["btrfs", "subvolume", "delete", str(evil)])
-
-    # ssh receives exactly one remote-command argument...
-    remote_arg = runner.calls[-1][-1]
-    # ...and when the remote shell splits it, the evil path is one intact word,
-    # so `rm -rf /` is never a command of its own.
-    parsed = shlex.split(remote_arg)
-    assert parsed == ["sudo", "-n", "btrfs", "subvolume", "delete", str(evil)]
-    assert "rm" not in parsed
+    runner.responses.clear()
+    runner.expect("ssh -T", stdout="BRB/1\tOK\tRETENTION_SET\n")
+    dest.set_retention(RetentionPolicy())
+    assert all(call[0] == "ssh" for call in runner.calls)
+    assert all("sudo" not in call for call in runner.rendered_calls())
 
 
-def test_local_destination_runs_directly(runner):
-    dest = LocalDestination(LOCAL_CONFIG, runner)
-    dest.exec(["btrfs", "subvolume", "delete", "/mnt/backup/home/x"])
-    assert runner.rendered_calls()[-1] == "btrfs subvolume delete /mnt/backup/home/x"
+def test_inventory_maps_received_uuid_to_snapshot_identity(runner, tmp_path):
+    runner.expect(
+        "ssh -T",
+        stdout=(
+            "BRB/1\tSNAPSHOT\t2026-09-05_11-00-00\tlocal-uuid\tremote-uuid\n"
+            "BRB/1\tSNAPSHOT\t2026-09-04_11-00-00\tlocal-2\t-\n"
+            "BRB/1\tEND\n"
+        ),
+    )
+    snapshots = SshDestination(ssh_config(tmp_path), runner).list_snapshots("home")
+    assert [snapshot.uuid for snapshot in snapshots] == ["remote-uuid", "local-2"]
+    assert snapshots[0].location == "remote"
+
+
+def test_stat_missing_snapshot_is_nonfatal_for_identity_lookup(runner, tmp_path):
+    runner.expect("ssh -T", stdout="BRB/1\tERROR\tnot-found\n", returncode=1)
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    assert dest.received_uuid(dest.source_dir("home") / "2026-09-05_11-00-00") is None
+
+
+def test_stat_and_finalize_require_received_uuid(runner, tmp_path):
+    runner.expect("ssh -T", stdout="BRB/1\tSTAT\tlocal\tremote\n")
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    dest.finalize(
+        dest.transfer_dir("home") / "2026-09-05_11-00-00",
+        dest.source_dir("home") / "2026-09-05_11-00-00",
+    )
+    runner.responses.clear()
+    runner.expect("ssh -T", stdout="BRB/1\tSTAT\tlocal\t-\n")
+    with pytest.raises(RemoteError, match="received_uuid"):
+        dest.finalize(
+            dest.transfer_dir("home") / "2026-09-05_11-00-00",
+            dest.source_dir("home") / "2026-09-05_11-00-00",
+        )
+
+
+def test_finalize_path_escape_is_rejected(runner, tmp_path):
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    with pytest.raises(RemoteError, match="outside|not a final"):
+        dest.finalize(Path("/tmp/incoming/x"), Path("/mnt/other/home/x"))
+
+
+def test_remote_delete_is_not_an_operation(runner, tmp_path):
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    with pytest.raises(RemoteError, match="individual remote deletion"):
+        dest.delete_snapshot(dest.source_dir("home") / "2026-09-05_11-00-00")
+
+
+def test_validate_setup_rejects_missing_key_and_known_hosts_parent(tmp_path, runner):
+    config = ssh_config(
+        tmp_path,
+        key=tmp_path / "missing",
+        known_hosts=tmp_path / "not-there" / "known_hosts",
+    )
+    with pytest.raises(RemoteError) as error:
+        SshDestination(config, runner).validate_setup()
+    assert "SSH Key Path does not exist" in str(error.value)
+    assert "known-hosts parent" in str(error.value)
+
+
+def test_local_destination_does_not_use_ssh(runner, tmp_path):
+    path = tmp_path / "backup"
+    path.mkdir()
+    dest = LocalDestination(Destination(type="local", path=path), runner)
+    dest.exec(["btrfs", "subvolume", "delete", str(path / "x")])
     assert not runner.called_with("ssh")
 
 
-def test_receive_argv_local_and_remote(runner):
-    local = LocalDestination(LOCAL_CONFIG, runner)
-    assert local.receive_argv(Path("/mnt/backup/home/transfer")) == [
-        "btrfs",
-        "receive",
-        "/mnt/backup/home/transfer",
-    ]
-    remote = SshDestination(SSH_CONFIG, runner)
-    argv = remote.receive_argv(Path("/mnt/backup-disk/backup/home/transfer"))
-    assert argv[0] == "ssh"
-    assert "btrfs receive" in argv[-1]
-
-
-def test_list_snapshot_names_filters_non_snapshots(runner):
-    runner.expect("ls -1", "2026-09-05_11-00-00\ntransfer\nREADME\n2026-09-04_11-00-00")
-    dest = LocalDestination(LOCAL_CONFIG, runner)
-    names = dest.list_snapshot_names("home")
-    assert names == ["2026-09-05_11-00-00", "2026-09-04_11-00-00"]
-
-
-def test_check_reachable_raises_on_failure(runner, tmp_path):
-    key = tmp_path / "id_ed25519"
-    key.write_text("dummy key")
-    key.with_suffix(".pub").write_text("ssh-ed25519 AAAA btrfs-remote-backup")
-    config = Destination(**{**SSH_CONFIG.__dict__, "key": key})
-    runner.expect("true", returncode=255)
-    dest = SshDestination(config, runner)
-    with pytest.raises(RemoteError, match="not reachable"):
-        dest.check_reachable()
-
-
-def test_describe(runner):
-    assert "ssh://backup@backup.example.net:22022" in SshDestination(
-        SSH_CONFIG, runner
-    ).describe()
-    assert LocalDestination(LOCAL_CONFIG, runner).describe() == "local:/mnt/backup"
-
-
-def test_finalize_uses_snapshot_and_delete(runner):
-    runner.expect(
-        "subvolume show",
-        "/mnt/backup/home/2026-09-05_11-00-00\n\tUUID: aaa\n\tReceived UUID: bbb\n",
-    )
-    dest = LocalDestination(LOCAL_CONFIG, runner)
-    dest.finalize(
-        Path("/mnt/backup/home/transfer/2026-09-05_11-00-00"),
-        Path("/mnt/backup/home/2026-09-05_11-00-00"),
-    )
-    calls = runner.rendered_calls()
-    assert any("subvolume snapshot -r" in c for c in calls)
-    assert any("subvolume delete" in c for c in calls)
-
-
-def test_finalize_rejects_lost_received_uuid(runner):
-    runner.expect(
-        "subvolume show",
-        "/mnt/backup/home/x\n\tUUID: aaa\n\tReceived UUID: -\n",
-    )
-    dest = LocalDestination(LOCAL_CONFIG, runner)
-    with pytest.raises(RemoteError, match="received_uuid"):
-        dest.finalize(Path("/mnt/backup/home/transfer/x"), Path("/mnt/backup/home/x"))
-
-# ---- setup validation ------------------------------------------------------
-
-
-def _ssh_config_with(tmp_path, **overrides) -> Destination:
-    key = tmp_path / "id_ed25519"
-    key.write_text("dummy key")
-    key.with_name(key.name + ".pub").write_text("ssh-ed25519 AAAA btrfs-remote-backup")
-    return Destination(**{**SSH_CONFIG.__dict__, "key": key, **overrides})
-
-
-def test_validate_setup_accepts_complete_config(tmp_path, runner):
-    dest = SshDestination(_ssh_config_with(tmp_path), runner)
-    assert dest.validate_setup() == []
-
-
-def test_validate_setup_no_public_key_is_not_a_problem(tmp_path, runner):
-    """Only the private key matters for the connection check; the .pub file
-    is an onboarding-time concern, so it must not produce warnings here."""
-    config = _ssh_config_with(tmp_path)
-    config.key.with_name(config.key.name + ".pub").unlink()
-    dest = SshDestination(config, runner)
-    assert dest.validate_setup() == []
-
-
-def test_validate_setup_missing_key_file(tmp_path, runner):
-    config = _ssh_config_with(tmp_path, key=Path("/nonexistent/id_backup"))
-    dest = SshDestination(config, runner)
-    with pytest.raises(RemoteError, match="SSH Key Path does not exist"):
-        dest.validate_setup()
-
-
-def test_validate_setup_requires_user_or_key(tmp_path, runner):
-    """No user and no key silently falls back to the local identity --
-    a connection check must not claim success in that case."""
-    config = _ssh_config_with(tmp_path, user=None, key=None)
-    dest = SshDestination(config, runner)
-    with pytest.raises(RemoteError, match="SSH User and SSH Key Path"):
-        dest.validate_setup()
-
-
-def test_validate_setup_key_only_is_allowed(tmp_path, runner):
-    config = _ssh_config_with(tmp_path, user=None)
-    dest = SshDestination(config, runner)
-    assert dest.validate_setup() == []
-
-
-def test_validate_setup_helper_must_be_absolute(tmp_path, runner):
-    config = _ssh_config_with(tmp_path, helper="btrfs-remote-backup-helper")
-    dest = SshDestination(config, runner)
-    with pytest.raises(RemoteError, match="absolute"):
-        dest.validate_setup()
-
-
-def test_validate_setup_lists_all_problems_at_once(tmp_path, runner):
-    config = _ssh_config_with(
-        tmp_path,
-        host="",
-        port=0,
-        user=None,
-        key=None,
-        helper="relative/helper",
-    )
-    dest = SshDestination(config, runner)
-    with pytest.raises(RemoteError) as excinfo:
-        dest.validate_setup()
-    message = str(excinfo.value)
-    assert "Remote Host is not set" in message
-    assert "SSH Port is invalid" in message
-    assert "SSH User and SSH Key Path" in message
-    assert "absolute" in message
-
-
-def test_check_reachable_validates_before_connecting(runner):
-    dest = SshDestination(SSH_CONFIG, runner)  # key file does not exist
-    with pytest.raises(RemoteError, match="configuration is invalid"):
-        dest.check_reachable()
-    assert runner.calls == []  # no SSH attempt with a broken setup
-
-
-def test_local_destination_requires_existing_path(tmp_path, runner):
-    config = Destination(type="local", path=tmp_path / "nowhere")
-    dest = LocalDestination(config, runner)
+def test_local_destination_checks_directory(tmp_path, runner):
+    dest = LocalDestination(Destination(type="local", path=tmp_path / "missing"), runner)
     with pytest.raises(RemoteError, match="does not exist"):
         dest.check_reachable()
 
-    (tmp_path / "nowhere").write_text("a file, not a directory")
-    with pytest.raises(RemoteError, match="not a directory"):
-        dest.check_reachable()
 
-    (tmp_path / "nowhere").unlink()
-    (tmp_path / "nowhere").mkdir()
-    warnings = dest.check_reachable()
-    # zstd may be absent in the test environment; that's a non-fatal warning.
-    assert all("zstd" in w or "uncompressed" in w for w in warnings)
+def test_local_receive_argv_is_plain_btrfs(runner):
+    assert LocalDestination(LOCAL_CONFIG, runner).receive_argv(Path("/mnt/backup/incoming")) == [
+        "btrfs",
+        "receive",
+        "/mnt/backup/incoming",
+    ]
 
 
-def test_test_command_line_matches_ssh_invocation(tmp_path, runner):
-    dest = SshDestination(_ssh_config_with(tmp_path), runner)
-    command = dest.test_command_line()
-    assert command.startswith("ssh -p 22022")
-    assert "-i " in command
-    assert "backup@backup.example.net" in command
-    assert command.endswith("true")
+class _Statvfs:
+    def __init__(self, read_only: bool) -> None:
+        self.f_flag = os.ST_RDONLY if read_only else 0
 
 
-def test_test_command_line_with_helper_sudo_mode(tmp_path, runner):
-    """test_command_line should reflect the probed sudo-helper mode."""
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1)
-    dest.check_reachable()
-    cmd = dest.test_command_line()
-    assert "'sudo -n /usr/local/sbin/helper true'" in cmd
-
-
-def test_test_command_line_with_helper_bare_mode(tmp_path, runner):
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect(
-        "sudo -n /usr/local/sbin/helper true",
-        returncode=1, stderr="sudo: a password is required",
+def test_local_write_problems_reports_read_only_daemon_sandbox(tmp_path):
+    errors, warnings = local_write_problems(
+        tmp_path / "backup" / "home" / "incoming",
+        in_daemon=True,
+        tree=tmp_path / "backup",
+        statvfs=lambda path: _Statvfs(read_only=True),
     )
-    runner.expect("true", returncode=0)
-    dest.check_reachable()
-    assert dest.test_command_line().endswith("true")
+    assert warnings == []
+    assert errors[0].startswith(f"destination {tmp_path} is read-only for the backup daemon")
+    assert f"ReadWritePaths={tmp_path / 'backup'}" in errors[0]
+    assert "\n" not in errors[0]
 
 
-def test_local_test_command_line(runner):
-    assert LocalDestination(LOCAL_CONFIG, runner).test_command_line() == "true"
-
-
-def test_helper_compressed_receive_via_sudo(tmp_path, runner):
-    """In sudo-helper mode we send: sudo -n <helper> receive-zstd <path>.
-    No shell metacharacters (|) appear."""
-    import shlex
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1)
-    dest.check_reachable()
-    argv = dest.receive_argv(
-        Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
+def test_local_write_problems_warns_outside_writable_paths_only_outside_daemon():
+    writable = _Statvfs(read_only=False)
+    _, warnings = local_write_problems(
+        Path("/srv/backup"), in_daemon=False, statvfs=lambda p: writable
     )
-    assert argv[0] == "ssh"
-    remote_cmd = argv[-1]
-    for bad in ("|", ";", "&", "$(", "`"):
-        assert bad not in remote_cmd, f"'{bad}' found in: {remote_cmd}"
-    parsed = shlex.split(remote_cmd)
-    assert parsed[:2] == ["sudo", "-n"]
-    assert parsed[2] == "/usr/local/sbin/helper"
-    assert parsed[3] == "receive-zstd"
-    assert parsed[-1].endswith("/home/transfer")
+    assert "outside the daemon's writable paths" in warnings[0]
+    for path in ("/media/user/disk/backup", "/run/media/user/disk", "/mnt/backup"):
+        assert local_write_problems(
+            Path(path), in_daemon=False, statvfs=lambda p: writable
+        ) == ([], [])
+    # Inside the daemon the sandbox itself is visible through statvfs.
+    assert local_write_problems(
+        Path("/srv/backup"), in_daemon=True, statvfs=lambda p: writable
+    ) == ([], [])
 
 
-def test_helper_compressed_receive_bare_mode(tmp_path, runner):
-    """In bare mode the helper is already running (locked key); send plain verb."""
-    import shlex
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect(
-        "sudo -n /usr/local/sbin/helper true",
-        returncode=1, stderr="sudo: a password is required",
+def test_local_write_problems_accepts_foreign_owner(tmp_path):
+    # Regression: the daemon keeps CAP_DAC_OVERRIDE (btrfs receive writes into
+    # the user-owned directories it recreates), so a disk with another
+    # machine's UIDs is writable and must not be reported.
+    backup = tmp_path / "backup"
+    backup.mkdir(mode=0o700)
+    writable = _Statvfs(read_only=False)
+    assert local_write_problems(
+        backup, in_daemon=True, statvfs=lambda p: writable
+    ) == ([], [])
+
+
+def test_local_ensure_dirs_names_read_only_cause(tmp_path, runner, monkeypatch):
+    root = tmp_path / "backup"
+    root.mkdir()
+    runner.expect("mkdir", returncode=1, stderr="mkdir: cannot create: Read-only file system")
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
+    monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=True))
+    dest = LocalDestination(Destination(type="local", path=root), runner)
+    with pytest.raises(RemoteError) as error:
+        dest.ensure_dirs("home")
+    first, _, detail = str(error.value).partition("\n")
+    assert first.startswith(f"destination {root} is read-only for the backup daemon")
+    assert f"ReadWritePaths={root};" not in first  # the hint names the tree, not a subdir
+    assert f"ReadWritePaths={root})" in first
+    assert "Read-only file system" in detail
+
+
+def test_local_ensure_dirs_reports_other_mkdir_failures(tmp_path, runner, monkeypatch):
+    root = tmp_path / "backup"
+    root.mkdir()
+    runner.expect("mkdir", returncode=1, stderr="mkdir: No space left on device")
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
+    monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=False))
+    with pytest.raises(RemoteError, match="cannot create .*: mkdir: No space left on device"):
+        LocalDestination(Destination(type="local", path=root), runner).ensure_dirs("home")
+
+
+def test_local_check_reachable_warns_on_read_only_destination(tmp_path, runner, monkeypatch):
+    # A warning, not an error: restoring from a read-only destination works.
+    monkeypatch.setenv("BTRFS_REMOTE_BACKUP_DAEMON", "1")
+    monkeypatch.setattr(remote_module.os, "statvfs", lambda path: _Statvfs(read_only=True))
+    dest = LocalDestination(Destination(type="local", path=tmp_path), runner)
+    (warning,) = dest.check_reachable()
+    assert "is read-only for the backup daemon" in warning
+
+
+def test_summarize_error_keeps_command_stderr():
+    assert summarize_error("plain cause\ndetails") == "plain cause"
+    assert summarize_error("command failed (1): mkdir -p /a\nmkdir: /a: Permission denied\n") == (
+        "command failed (1): mkdir -p /a: mkdir: /a: Permission denied"
     )
-    runner.expect("true", returncode=0)
-    dest.check_reachable()
-    argv = dest.receive_argv(
-        Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
-    )
-    parsed = shlex.split(argv[-1])
-    assert parsed[0] == "receive-zstd"
-    assert "sudo" not in parsed
-    assert parsed[-1].endswith("/home/transfer")
-
-
-def test_helper_plain_receive_uses_sudo_helper(tmp_path, runner):
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    dest = SshDestination(config, runner)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1)
-    dest.check_reachable()
-    argv = dest.receive_argv(
-        Path("/mnt/backup-disk/backup/home/transfer"), compressed=False
-    )
-    import shlex
-    parsed = shlex.split(argv[-1])
-    assert parsed[:2] == ["sudo", "-n"]
-    assert parsed[2] == "/usr/local/sbin/helper"
-    assert parsed[3] == "btrfs"
-    assert "receive" in parsed
-
-
-def test_sudo_ssh_compressed_receive_still_uses_pipe(runner, tmp_path):
-    """Without a helper we delegate the pipe to the remote shell."""
-    config = _ssh_config_with(tmp_path, helper=None)
-    dest = SshDestination(config, runner)
-    runner.expect("true", returncode=0)
-    runner.expect("sudo -n true", returncode=0)
-    dest.check_reachable()
-    argv = dest.receive_argv(
-        Path("/mnt/backup-disk/backup/home/transfer"), compressed=True
-    )
-    assert "zstd -d -c | " in argv[-1]
-
-
-def test_probe_compression_detects_old_helper(runner, tmp_path):
-    """A helper that prints 'unsupported verb' must be flagged as not supporting zstd."""
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1)
-    dest = SshDestination(config, runner)
-    dest.check_reachable()
-    # The probe command also goes through _wrap() so it is prefixed with
-    # BTRFS_REMOTE_BACKUP_ROOT=… — register a specific probe response AFTER
-    # check_reachable() so the existing BTRFS expect is consumed by the
-    # check_reachable() exec(true) call.
-    runner.expect(
-        "receive-zstd",
-        returncode=1,
-        stderr="helper: unsupported verb: receive-zstd",
-    )
-    # Consume the existing BTRFS= response for check_reachable then
-    # re-add a more specific probe expectation by overriding the responses
-    # dict: replace the BTRFS entry with one keyed on receive-zstd.
-    runner.responses.pop("BTRFS_REMOTE_BACKUP_ROOT=", None)
-    assert dest.probe_compression() is False
-
-
-def test_probe_compression_detects_new_helper(runner, tmp_path):
-    """A new helper says 'receive-zstd needs exactly one path'."""
-    config = _ssh_config_with(tmp_path, helper="/usr/local/sbin/helper")
-    runner.expect("BTRFS_REMOTE_BACKUP_ROOT=", returncode=0)
-    runner.expect("sudo -n /usr/local/sbin/helper true", returncode=0)
-    runner.expect("true", returncode=1)
-    dest = SshDestination(config, runner)
-    dest.check_reachable()
-    runner.responses.pop("BTRFS_REMOTE_BACKUP_ROOT=", None)
-    runner.expect(
-        "receive-zstd",
-        returncode=1,
-        stderr="helper: receive-zstd needs exactly one path",
-    )
-    assert dest.probe_compression() is True
+    assert summarize_error("command failed (1): true") == "command failed (1): true"
+    assert summarize_error("") == ""

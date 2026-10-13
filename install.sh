@@ -27,6 +27,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$PREFIX"/share/kio/servicemenus/btrfs-remote-backup-restore.desktop
     rm -rf "$PREFIX"/share/plasma/plasmoids/org.btrfs.remotebackup
     rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
+    rm -rf "$PREFIX/share/btrfs-remote-backup"
     pip uninstall -y btrfs-remote-backup 2>/dev/null || true
     echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
     echo "state in $STATEDIR were kept; remove them manually if desired."
@@ -50,6 +51,8 @@ for mo in po/*/LC_MESSAGES/btrfs-remote-backup.mo; do
 done
 
 echo ">> Installing data files"
+install -Dm644 data/config/config.example.toml \
+    "$PREFIX/share/doc/btrfs-remote-backup/config.example.toml"
 
 # Resolve where pip actually placed the console_script, because on Debian/
 # Ubuntu --break-system-packages installs into /usr/local/bin while the
@@ -76,19 +79,26 @@ Restart=on-failure
 RestartSec=10
 
 # Hardening. btrfs send/receive and snapshot creation need CAP_SYS_ADMIN, and
-# reading every file to snapshot needs CAP_DAC_READ_SEARCH; nothing else.
+# reading every file to snapshot needs CAP_DAC_READ_SEARCH. A local btrfs
+# receive recreates every file as its owner had it: it writes into directories
+# owned by other users (CAP_DAC_OVERRIDE), chowns and chmods them (CAP_CHOWN,
+# CAP_FOWNER), keeps setuid/setgid bits (CAP_FSETID; without it the kernel
+# strips them silently), restores file capabilities such as ping's
+# security.capability (CAP_SETFCAP) and device nodes (CAP_MKNOD).
+# RestrictSUIDSGID= must stay off for the same reason: it makes the receive of
+# any setuid binary or setgid directory fail with EPERM.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_SETFCAP CAP_MKNOD
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt
+Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
+ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
@@ -98,8 +108,20 @@ LockPersonality=yes
 WantedBy=multi-user.target
 EOF
 
-install -Dm644 data/systemd/btrfs-remote-backup.service \
+trigger_unit=$(mktemp)
+cp data/systemd/btrfs-remote-backup.service "$trigger_unit"
+sed -i "s#^ExecStart=.*#ExecStart=$DAEMON_BIN --trigger#" "$trigger_unit"
+install -Dm644 "$trigger_unit" \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.service"
+rm -f "$trigger_unit"
+# Remote provisioning assets are installed locally and uploaded by setup; the
+# runtime daemon never executes them and never chooses a receiver path.
+install -Dm755 remote/btrfs-remote-backup-helper \
+    "$PREFIX/share/btrfs-remote-backup/btrfs-remote-backup-helper"
+install -Dm755 remote/setup-remote.sh \
+    "$PREFIX/share/btrfs-remote-backup/setup-remote.sh"
+install -Dm755 remote/uninstall-remote.sh \
+    "$PREFIX/share/btrfs-remote-backup/uninstall-remote.sh"
 install -Dm644 data/systemd/btrfs-remote-backup.timer \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer"
 install -Dm644 data/dbus/org.btrfs.RemoteBackup1.conf \
@@ -139,7 +161,8 @@ cat <<MSG
 Installed.
 
 Next steps:
-  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml (or run btrfs-remote-backup setup)
+  1. Edit $SYSCONFDIR/btrfs-remote-backup/config.toml (or run btrfs-remote-backup setup,
+     or use the tray applet: Settings -> Destination -> Run Remote Setup Wizard)
   2. btrfs-remote-backup check
   3. sudo btrfs-remote-backup backup --full        # first, full transfer
   4. sudo systemctl enable --now btrfs-remote-backup.timer
@@ -147,8 +170,9 @@ Next steps:
   6. Log out and back in to start the tray applet (or run
      btrfs-remote-backup-tray manually).
 
-On the backup destination, install remote/btrfs-remote-backup-helper to
-/usr/local/sbin and restrict the SSH key to it; see README.md.
+For a remote destination the setup wizard provisions the receiver on the
+destination host through an administrator SSH account (see README.md,
+"Remote setup").
 MSG
 [[ -n "${NEW_CONFIG:-}" ]] && echo "Remember: the shipped config is an example, not a working setup."
 exit 0

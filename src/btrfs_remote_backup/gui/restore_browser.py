@@ -13,6 +13,7 @@ import asyncio
 import logging
 from datetime import datetime
 
+from ..i18n import _, localized
 from .client import DBusBackupClient
 from .presenter import humanize_bytes
 
@@ -27,10 +28,11 @@ def format_snapshot_label(created: str, now: datetime | None = None) -> str:
     except ValueError:
         return created
     if moment.date() == now.date():
-        return f"Today, {moment:%H:%M}"
+        return _("Today, {time}").format(time=f"{moment:%H:%M}")
     if (now.date() - moment.date()).days == 1:
-        return f"Yesterday, {moment:%H:%M}"
-    return f"{moment:%-d %b %Y, %H:%M}"
+        return _("Yesterday, {time}").format(time=f"{moment:%H:%M}")
+    # Translated as a whole: strftime month names follow the C locale.
+    return moment.strftime(_("%-d %b %Y, %H:%M"))
 
 
 def sort_entries(entries: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -74,22 +76,22 @@ class RestoreBrowser:  # pragma: no cover - requires a display
 
         self.client = client
         self.widget = QWidget()
-        self.widget.setWindowTitle("Restore Files")
+        self.widget.setWindowTitle(_("Restore Files"))
         self.widget.resize(900, 600)
 
         self.source_box = QComboBox()
         self.snapshot_list = QListWidget()
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Name", "Size", "Modified"])
+        self.tree.setHeaderLabels([_("Name"), _("Size"), _("Modified")])
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.path_label = QLabel("/")
-        self.up_button = QPushButton("Up")
-        self.restore_button = QPushButton("Restore…")
+        self.up_button = QPushButton(_("Up"))
+        self.restore_button = QPushButton(_("Restore…"))
         self.restore_button.setEnabled(False)
 
         left = QVBoxLayout()
         header = QHBoxLayout()
-        header.addWidget(QLabel("Source:"))
+        header.addWidget(QLabel(_("Source:")))
         header.addWidget(self.source_box, 1)
         left.addLayout(header)
         nav = QHBoxLayout()
@@ -100,7 +102,7 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         left.addWidget(self.restore_button)
 
         right = QVBoxLayout()
-        right.addWidget(QLabel("Snapshots"))
+        right.addWidget(QLabel(_("Snapshots")))
         right.addWidget(self.snapshot_list, 1)
 
         layout = QHBoxLayout(self.widget)
@@ -119,6 +121,10 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         self.restore_button.clicked.connect(self._on_restore)
 
         self._snapshots: list[dict[str, str]] = []
+
+        from .window_state import remember_window
+
+        remember_window(self.widget, "restore", headers={"files": self.tree.header()})
         asyncio.get_event_loop().create_task(self._load_sources())
 
     def show(self) -> None:
@@ -191,7 +197,7 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         paths = [
             item.data(0, 0x0100)["path"] for item in self.tree.selectedItems()
         ]
-        target = QFileDialog.getExistingDirectory(self.widget, "Restore to…")
+        target = QFileDialog.getExistingDirectory(self.widget, _("Restore to…"))
         if not target:
             return
         asyncio.get_event_loop().create_task(self._restore(paths, target))
@@ -204,8 +210,10 @@ class RestoreBrowser:  # pragma: no cover - requires a display
                 self.current_source, self.current_snapshot, paths, target, False
             )
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self.widget, "Restore failed", str(exc))
+            QMessageBox.critical(self.widget, _("Restore failed"), localized(exc))
             return
         QMessageBox.information(
-            self.widget, "Restore complete", f"{len(paths)} item(s) restored to {where}"
+            self.widget,
+            _("Restore complete"),
+            _("{count} item(s) restored to {path}").format(count=len(paths), path=where),
         )

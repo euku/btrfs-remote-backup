@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from btrfs_remote_backup.config import parse_config
-from btrfs_remote_backup.gui.settings import path_problem
+from btrfs_remote_backup.core.setup import parse_config_dict, render_config_toml
+from btrfs_remote_backup.gui.settings import has_unsaved_changes, path_problem
 
 
 def test_build_config_dict_schema():
     config_dict = {
-        "version": 1,
+        "version": 2,
         "sources": [
             {"name": "root", "subvolume": "/", "enabled": True},
             {"name": "home", "subvolume": "/home", "enabled": False},
@@ -16,11 +16,12 @@ def test_build_config_dict_schema():
         "destination": {
             "type": "ssh",
             "path": "/mnt/backup",
+            "other_path": "/media/usb",
             "host": "backup.example.com",
             "port": 22,
             "user": "backup",
-            "key": "/var/lib/btrfs-remote-backup/id_ed25519",
-            "helper": None,
+            "key": "/var/lib/btrfs-remote-backup/ssh/id_ed25519",
+            "known_hosts": "/var/lib/btrfs-remote-backup/ssh/known_hosts",
             "bandwidth_limit_kbps": 0,
             "compression": "auto",
         },
@@ -53,8 +54,14 @@ def test_build_config_dict_schema():
         },
     }
 
-    parsed = parse_config(config_dict)
-    assert parsed.version == 1
+    parsed = parse_config_dict(config_dict)
+    assert parsed.destination.path.as_posix() == "/mnt/backup"
+    assert parsed.destination.local_path.as_posix() == "/media/usb"
+    rendered = render_config_toml(config_dict)
+    assert 'remote_path = "/mnt/backup"' in rendered
+    assert 'local_path = "/media/usb"' in rendered
+    assert "\npath = " not in rendered
+    assert parsed.version == 2
     assert len(parsed.sources) == 2
     assert parsed.sources[0].name == "root"
     assert parsed.destination.host == "backup.example.com"
@@ -109,3 +116,15 @@ def test_path_problem_expands_tilde(tmp_path, monkeypatch):
     assert path_problem("~/.ssh/id_backup", "file") is None
     problem = path_problem("~/.ssh/missing", "file")
     assert problem is not None and "does not exist" in problem
+
+
+def test_has_unsaved_changes():
+    form = {"version": 2, "schedule": {"mode": "hourly"}, "sources": []}
+    # Still loading: nothing to lose, closing must not ask.
+    assert not has_unsaved_changes(None, form)
+    assert not has_unsaved_changes(form, dict(form))
+    assert has_unsaved_changes(form, {"version": 2, "schedule": {"mode": "daily"}, "sources": []})
+    assert has_unsaved_changes(
+        form,
+        {"version": 2, "schedule": {"mode": "hourly"}, "sources": [{"name": "root"}]},
+    )

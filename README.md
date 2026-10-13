@@ -20,7 +20,7 @@ live ISO (see [`docs/bare-metal-restore.md`](docs/bare-metal-restore.md)).
 
 Includes a first-run setup wizard (`btrfs-remote-backup setup`), KDE Dolphin
 context menu integration ("Restore previous versions…"), Plasma applet variant,
-and i18n support. See [`DESIGN.md`](DESIGN.md) for architecture details.
+and an English and German interface (see [Language](#language)).
 
 ## Installation
 
@@ -47,11 +47,21 @@ pip install -e '.[dev]'    # development, with pytest and ruff
 
 ## Configuration
 
-Run the setup wizard interactively:
+Run the setup wizard. If `/etc/btrfs-remote-backup/config.toml` is missing, setup
+creates it from `config.example.toml`. If that file already exists, including
+the unmodified example installed by `install.sh`, setup uses its destination
+and retention instead of failing for a missing `--host`:
 
 ```bash
-btrfs-remote-backup setup         # CLI mode
-btrfs-remote-backup setup --gui   # GUI mode
+sudo btrfs-remote-backup setup         # CLI mode
+sudo btrfs-remote-backup setup --gui   # GUI mode
+```
+
+For automation, provide the destination flags explicitly, for example:
+
+```bash
+sudo btrfs-remote-backup setup --type local --path /mnt/backup \
+  --retention-preset balanced
 ```
 
 Or copy and edit the configuration file manually:
@@ -64,7 +74,74 @@ sudo editor /etc/btrfs-remote-backup/config.toml
 
 The example file documents every option. The essentials are the `[[source]]`
 entries (which subvolumes to protect) and the `[destination]` block (where they
-go). See `DESIGN.md` §5 for the full schema.
+go). [`data/config/config.example.toml`](data/config/config.example.toml) is the
+full schema.
+
+The daemon picks up an edited file without a restart: the next status poll,
+backup or restore request reloads it while no backup is running, and a changed
+destination is checked again right away. A file that fails to load is logged
+and the previous configuration stays in use.
+
+The destination path has one key per destination type: `remote_path` is used
+when `type = "ssh"` and `local_path` when `type = "local"`. Both may be set, so
+switching the type keeps the other path. The former single `path` key is no
+longer accepted; rename it to the key matching your `type`:
+
+```toml
+[destination]
+type = "ssh"
+remote_path = "/mnt/backup-disk/btrfs-remote-backup"
+local_path  = "/mnt/usb-backup/btrfs-remote-backup"   # optional, used for type = "local"
+```
+
+A local destination must be writable for the hardened daemon. Its unit
+(`ProtectSystem=strict`) can write only below `/mnt`, `/media` and `/run`
+(so `/run/media/<user>` works too). A disk mounted elsewhere is read-only for
+the daemon, even though it runs as root. Mount it below one of those paths, or
+allow it with `sudo systemctl edit btrfs-remote-backup-daemon`:
+
+```ini
+[Service]
+ReadWritePaths=/srv/backup-disk
+```
+
+`btrfs-remote-backup check`, the connection test in the setup wizard and
+settings, and the tray's destination status warn about a read-only destination
+(restoring still works); a failing backup names the cause and the fix instead
+of a bare `mkdir` error.
+
+### Language
+
+The CLI, the tray applet, all windows and notifications speak English or
+German. The choice is stored in `config.toml`:
+
+```toml
+language = "auto"   # auto | en | de
+```
+
+`auto` (the default) picks German when the locale asks for German (`LANGUAGE`,
+`LC_ALL`, `LC_MESSAGES` or `LANG`, in gettext's order) and English otherwise.
+Change it in **Settings → Schedule & Behaviour → Language**, or on the command
+line:
+
+```bash
+btrfs-remote-backup language            # show the current language
+sudo btrfs-remote-backup language de    # store a language: auto, en or de
+sudo btrfs-remote-backup setup --language de ...
+```
+
+Saved in the Settings window, the new language applies to the tray at once
+and to every window opened afterwards (windows that are already open keep
+theirs until they are reopened); a change made with the CLI reaches a running
+tray when it is started next. `language <x>` rewrites `config.toml` the same
+way the Settings window does, so comments in the file are not kept. The configuration file is root-only, so an
+unprivileged CLI asks the running daemon for the setting and falls back to the
+locale when the daemon is not reachable. Log messages, the audit trail and the
+run history always stay English, so journal entries read the same for everyone.
+The `.desktop` files, the Dolphin service menu, the Plasma applet, polkit
+prompts and KDE notification settings come with German texts that follow the
+desktop language rather than `config.toml`; the remote receiver on the backup
+host stays English.
 
 ## Usage
 
@@ -77,12 +154,48 @@ sudo btrfs-remote-backup backup home      # back up one source
 sudo btrfs-remote-backup backup --dry-run # show what would happen, change nothing
 sudo btrfs-remote-backup backup --full    # allow/force a full send
 btrfs-remote-backup list                  # snapshots on both sides
-btrfs-remote-backup status                # recent run history
+btrfs-remote-backup status                # recent run history (size, duration)
 sudo btrfs-remote-backup prune            # apply retention without backing up
+sudo btrfs-remote-backup language de      # interface language: auto, en or de
 ```
 
 Exit codes: `0` success, `1` a backup failed, `2` another run holds the lock,
 `3` configuration error.
+
+While `backup` waits for the daemon it shows the same progress as the status
+window, on stderr: a line per step, then the bytes sent, the share done and
+the remaining time (see below), the speed and, for a local destination, the
+rate written to disk, each for the last second, plus the elapsed time:
+
+```text
+Backing up home — full send: btrfs send /mnt/btrfs_snapshots/home/… | btrfs receive …
+  Sent: 12.4 GB   Progress: 41% of about 30.2 GB   Remaining: about 28:40   Speed: 0 B/s   Written to disk: 10.6 MB/s   Elapsed: 21:07
+```
+
+**Share done and remaining time.** `btrfs send` does not know in advance how
+much it will send. When a transfer starts, the daemon therefore runs the same
+`btrfs send` (same snapshot, same incremental parent) a second time with
+`--no-data`, alongside the real one. That stream contains all metadata but
+replaces each file write with the length of the extent, so its size plus
+those lengths is the size of the real stream. This works for full and
+incremental sends alike and is not affected by other snapshots or nested
+subvolumes, unlike disk usage figures such as `btrfs filesystem du`, which
+cannot tell what an incremental send transfers. It reads metadata only and
+usually finishes long before the transfer; until then the progress reads
+"estimating size…".
+
+- The share is that of the uncompressed send stream, so with compression it
+  does not match the bytes sent over the network. It stops at 99% if the
+  estimate turns out short.
+- The remaining time uses the average rate of the last minute. It is an
+  estimate: many small files or a disk that slows down make it drift. It is
+  hidden while the transfer is paused.
+- If the estimate fails, the backup runs as before, just without a share or
+  remaining time. The daemon logs the estimate and the real stream size
+  (`journalctl -u btrfs-remote-backup-daemon`).
+
+On a terminal the figures are one line updated every second. Redirected to a
+file or pipe they are printed every 10 seconds instead. `--quiet` hides them.
 
 ### Restoring
 
@@ -130,6 +243,97 @@ The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
 Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
 is more than two days old.
 
+The **Status & Overview** window:
+
+- While a backup runs, it shows the bytes sent, the share done and the
+  remaining time (estimated as described for the CLI above; the progress bar
+  fills once the size is known), the speed and the elapsed time. A chart plots the speed over the last 60 seconds, with a time axis
+  and a speed axis, and it advances once per second. The figures are those
+  of the last second, not an average.
+  - A transfer that is stuck shows a speed of 0.
+  - After 30 seconds without any data, the window warns that the connection
+    may be stalled.
+- For a **local destination** the window also shows **Written to disk**,
+  the rate at which data actually reaches the destination disk, and the
+  chart plots that rate. The transfer speed alone is misleading there:
+  `btrfs receive` first writes into the system's write cache, so the stream
+  races ahead until the cache is full and then stops (speed 0) while a slow
+  disk, typically on USB, catches up. The disk rate stays steady, and it
+  keeps showing the remaining write-back after the stream has ended, while
+  the snapshot is finalized. A disk that is still writing does not count as
+  stalled. During the transfer the tray tooltip shows the disk rate too.
+  - The daemon measures what its own processes write to the disk, from the
+    `io.stat` of its cgroup (the unit sets `IOAccounting=yes`). Btrfs
+    metadata written back by kernel threads is partly not attributed, so
+    the figure can be up to about 10 % below the device's total.
+  - Without cgroup I/O accounting (for example `--oneshot` outside the
+    service) it uses the device's write counter, which includes other
+    writers to the same disk.
+  - An SSH destination's disk is not visible to the client. There the window
+    shows the stream rate only.
+- **Cancel Backup** stops the run immediately. The running `btrfs send |
+  receive` pipeline is terminated and the partial snapshot is rolled back.
+  The run is recorded as `cancelled`, not as a failure.
+- **Pause Backup** holds the transfer without aborting it. No data is sent
+  until you press **Resume Backup**, and the transfer then continues where it
+  stopped.
+- While no backup runs, the window offers **Pause/Resume Automatic Backups**
+  for the schedule instead.
+- The window checks the backup service every second. If the service crashes
+  or stops responding, the window reports it and offers to restart it.
+- A run that a crashed service left behind is marked `interrupted` the next
+  time the service starts.
+- **Recent Backup Runs** lists every run, including failed and cancelled
+  ones, with the amount of data transferred (the size of the send stream, also
+  for a run that failed or was cancelled part-way) and how long the run took.
+  `btrfs-remote-backup status` shows the same columns. Runs recorded before
+  this column existed show `—`.
+
+**Snapshot History** lists the snapshots that exist, per source, and shows
+whether each one is kept locally and/or on the destination. It is the GUI
+counterpart of `btrfs-remote-backup list`.
+
+**Settings** shows the values from `/etc/btrfs-remote-backup/config.toml`.
+- That file is readable only by root, so the window reads it through the
+  backup service.
+- If neither works, the window says so and disables saving. Otherwise
+  saving would overwrite your configuration with default values.
+- Switching the destination type switches the path field between
+  `remote_path` and `local_path`.
+- Closing the window with unsaved changes asks whether to save them,
+  discard them, or keep editing.
+
+The GUI remembers the size and position of every window and the column widths
+of every table in `~/.config/btrfs-remote-backup/gui-state.ini`, and restores
+them the next time it starts. On Plasma Wayland the compositor places the
+windows itself, so only their size is restored there.
+
+### Logs
+
+Every part of the tool logs to the systemd journal; none of them writes a log
+file. Reading other users' and system entries requires root or membership in
+the `systemd-journal` group:
+
+```bash
+journalctl -u btrfs-remote-backup-daemon        # the backup service
+journalctl -u btrfs-remote-backup.service       # the scheduled trigger
+journalctl -t btrfs-remote-backup               # the command line tool
+journalctl -t btrfs-remote-backup-tray          # tray applet and GUI windows
+journalctl -t btrfs-remote-backup-auth-helper   # privileged GUI helper (pkexec)
+journalctl MESSAGE_ID=6b1f2c3a9d7e4f8a8c5b0e2d4a7f9c13   # every user action
+```
+
+Every action that changes something, from the command line or the GUI, is
+logged as a *user action* with the user who asked for it and the outcome.
+That covers starting, cancelling or pausing backups, restores, saved settings,
+schedule and retention changes, prunes, SSH key generation, remote setup and
+privileged file writes. `-q` only quiets the terminal; the journal still gets
+the record. Add `-o verbose` to see structured fields such as `BRB_ACTION` and
+`BRB_ACTOR`.
+
+On the backup host, the receiver logs what it received, pruned or refused:
+`journalctl -t btrfs-remote-backup-receiver`.
+
 ### The first backup
 
 There is nothing on the destination yet, so the first run needs a *full* send.
@@ -143,24 +347,71 @@ sudo btrfs-remote-backup backup --full
 
 ## Remote setup
 
-To prepare a remote backup server, run the automated setup wizard on the target machine:
+The normal setup flow provisions the destination once through an administrator
+SSH account. It uploads the packaged receiver and runs the installer with the
+selected destination path and initial retention policy:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/euku/btrfs-remote-backup/main/remote/setup-remote.sh | sudo bash
+sudo btrfs-remote-backup setup \
+  --type ssh --admin administrator --host backup.example \
+  --path /mnt/backup-disk/btrfs-remote-backup \
+  --retention-preset balanced
 ```
 
-Or run `remote/setup-remote.sh` if you have cloned the repository locally:
+Run interactively, `btrfs-remote-backup setup` asks for exactly these
+parameters and shows values guessed from the system (the administrator's user
+name, the SSH port, the backup account name, and the private key of the current
+user under `~/.ssh/`, for example `~/.ssh/id_ed25519`). The administrator is
+given as a user name — the host is the one already asked for. The same guided
+flow is available from the GUI: open **Settings → Destination → Run Remote
+Setup Wizard…**, which provisions the receiver and then updates the current
+configuration with the host, port, destination path and backup-user values that
+worked for the setup. When `btrfs-remote-backup check` reports that the remote
+setup is missing or broken (an invalid destination configuration, a failing
+destination connection, or a missing configuration file), the status window
+launches this wizard automatically.
+
+Before anything is uploaded, simple preflight checks run over the
+administrator connection: the SSH connection itself, root access (the
+installer runs with root on the destination -- the administrator account
+needs passwordless sudo, or use `root` as the administrator user),
+`btrfs-progs`/`realpath` on the destination, and that the destination path's
+parent directory exists on a Btrfs filesystem. A failure leads with the
+highlighted root cause (e.g. `ROOT CAUSE: eugo@host: Permission denied
+(publickey).`) plus hints, both in the wizard and on the command line.
+
+The installer creates the dedicated `btrfs-backup` account, a root-owned
+`/etc/btrfs-remote-backup/receiver.conf`, the retention file, the exact sudoers
+rule, a forced SSH key, and the destination prune timer. Normal backup sessions
+run `/usr/local/libexec/btrfs-remote-backup-receiver --stdio` with no remote
+shell command. The receiver speaks the versioned `BRB/1` protocol and constructs
+every destination path below the configured root; the client cannot select a
+root, invoke Btrfs, or delete an arbitrary path.
+
+For a source checkout, the same installer can be run by an administrator with
+an explicitly supplied public key and receiver asset:
 
 ```bash
-sudo ./remote/setup-remote.sh
+sudo ./remote/setup-remote.sh \
+  --path /mnt/backup-disk/btrfs-remote-backup \
+  --public-key-file /var/lib/btrfs-remote-backup/ssh/id_ed25519.pub
 ```
 
-This interactive setup script automatically:
-1. Verifies that `btrfs-progs` is installed on the backup host.
-2. Creates a dedicated system user (default `backup`) and target backup directory on a Btrfs volume.
-3. Downloads and installs the allow-listed `btrfs-remote-backup-helper` script to `/usr/local/sbin/`.
-4. Configures a `/etc/sudoers.d/btrfs-remote-backup` entry allowing the backup user to run the helper script.
-5. Configures `authorized_keys` with command restriction (`command="/usr/local/sbin/btrfs-remote-backup-helper",no-pty...`) for security.
+The receiver carries a version (`HELPER_VERSION` in
+`remote/btrfs-remote-backup-helper`, bump it on every significant change). At
+the start of each backup the application reads it from the `HELLO` response:
+an outdated helper only produces a warning, while a helper below
+`MINIMUM_HELPER_VERSION` (set in `core/remote.py` for critical or breaking
+changes) stops the backup. In both cases run the remote setup again to update it.
+
+Setup also leaves `UNINSTALL.txt` and `uninstall-btrfs-remote-backup.sh` in the
+home directory of the `btrfs-backup` account. Run the script with `sudo` to
+remove the receiver, configuration, sudoers rule, prune timer and SSH key
+(`--remove-user` also deletes the account). Backup data is never deleted.
+
+Do not pipe an unreviewed script from the network into `sudo`. Existing remote
+installations are intentionally not migrated; run setup again and perform an
+explicit first full backup.
 
 ## Design notes
 
@@ -232,9 +483,19 @@ dependency, because the package name differs across distros. Install
 ## Development
 
 ```bash
-pytest                      # 275 unit tests; no root, btrfs, D-Bus or display
+pytest                      # ~450 unit tests; no root, btrfs, D-Bus or display
 pytest tests/unit-tests -k retention
 ruff check .
+```
+
+Translations live in `po/`. Mark user-facing text with `_()` (or `N_()` for
+module-level constants, translated where shown); errors that are also logged
+are raised with `i18n.Translatable` so the journal stays English. Then:
+
+```bash
+python3 po/extract_pot.py          # refresh po/btrfs-remote-backup.pot
+python3 po/extract_pot.py --check  # list messages po/de.po does not translate
+python3 po/compile_mo.py           # rebuild the committed .mo
 ```
 
 Unit tests fake all subprocess execution, so the full backup flow — including
@@ -244,12 +505,12 @@ testable without a display; the Qt classes are thin views over them. Likewise
 the daemon's logic lives in `daemon/api.py`, since dbus-fast replaces decorated
 method bodies and they cannot be called in-process.
 
-- [`tests/TEST-SCOPES.md`](tests/TEST-SCOPES.md) — what belongs in which suite
 - [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) — design for end-to-end tests
-  against real Btrfs, real SSH and a real Plasma session
-- [`DESIGN.md`](DESIGN.md) — architecture, D-Bus API and roadmap
+  against real Btrfs, real SSH and a real Plasma session, run inside a
+  disposable VM so the host is never modified; also says what belongs in which
+  suite
 
-CI runs the unit suite on Python 3.11–3.13 plus ruff and shell linting on every
+CI runs the unit suite on Python 3.12–3.14 plus ruff and shell linting on every
 push.
 
 ## Licence

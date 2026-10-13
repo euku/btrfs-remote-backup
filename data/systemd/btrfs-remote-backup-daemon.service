@@ -5,25 +5,40 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Output not sent natively (e.g. a crash traceback) keeps the same tag.
+SyslogIdentifier=btrfs-remote-backup-daemon
 Type=simple
 ExecStart=/usr/bin/btrfs-remote-backup-daemon
 Restart=on-failure
 RestartSec=10
+# Per-cgroup I/O statistics: the status window shows what the daemon really
+# writes to a local destination disk (core/diskio.py).
+IOAccounting=yes
 
 # Hardening. btrfs send/receive and snapshot creation need CAP_SYS_ADMIN, and
-# reading every file to snapshot needs CAP_DAC_READ_SEARCH; nothing else.
+# reading every file to snapshot needs CAP_DAC_READ_SEARCH. A local btrfs
+# receive recreates every file as its owner had it: it writes into directories
+# owned by other users (CAP_DAC_OVERRIDE), chowns and chmods them (CAP_CHOWN,
+# CAP_FOWNER), keeps setuid/setgid bits (CAP_FSETID; without it the kernel
+# strips them silently), restores file capabilities such as ping's
+# security.capability (CAP_SETFCAP) and device nodes (CAP_MKNOD).
+# RestrictSUIDSGID= must stay off for the same reason: it makes the receive of
+# any setuid binary or setgid directory fail with EPERM.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_SETFCAP CAP_MKNOD
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt
+# Tells the code it runs inside this sandbox (see core/remote.py).
+Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
+# Local destination disks live below /mnt, /media or /run/media; keep in sync
+# with DAEMON_WRITABLE_PATHS in core/remote.py.
+ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM

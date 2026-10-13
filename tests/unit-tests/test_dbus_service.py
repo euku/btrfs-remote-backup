@@ -7,7 +7,7 @@ cover the API: authorisation, delegation and marshalling.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -180,10 +180,15 @@ def test_list_runs_marshals_history(iface, config):
     interface, _, _ = iface
     with StateStore(config.state_path) as state:
         run_id = state.start_run("home", NOW)
-        state.finish_run(run_id, status="success", finished=NOW, strategy="incremental")
+        state.finish_run(
+            run_id, status="success", finished=NOW, strategy="incremental", bytes_sent=42
+        )
+        state.start_run("root", NOW + timedelta(seconds=1))
     rows = interface.list_runs(10)
-    assert rows[0]["source"] == "home"
-    assert rows[0]["status"] == "success"
+    assert rows[1]["source"] == "home"
+    assert rows[1]["status"] == "success"
+    assert rows[1]["bytes_sent"] == "42"
+    assert rows[0]["bytes_sent"] == ""
     assert all(isinstance(v, str) for v in rows[0].values())
 
 
@@ -198,6 +203,37 @@ def test_dbus_layer_emits_status_changes(config, monkeypatch):
     monkeypatch.setattr(interface, "emit_properties_changed", lambda _d: None)
     manager._set_state(DaemonState.RUNNING)
     assert emitted == ["running"]
+
+
+def test_dbus_layer_emits_worker_updates_on_the_loop_thread(config, monkeypatch):
+    """Updates published by a worker thread are emitted on the loop thread.
+
+    dbus-fast is not thread-safe; emitting straight from the backup thread
+    corrupted the bus connection and the daemon dropped off the bus.
+    """
+    import asyncio
+    import threading
+
+    from btrfs_remote_backup.daemon.dbus_service import RemoteBackupInterface
+
+    async def scenario() -> list[tuple[str, threading.Thread]]:
+        manager = JobManager(config, clock=lambda: NOW)
+        interface = RemoteBackupInterface(manager, RecordingAuthorizer())
+        emitted: list[tuple[str, threading.Thread]] = []
+        monkeypatch.setattr(
+            interface,
+            "StatusChanged",
+            lambda state: emitted.append((state, threading.current_thread())),
+        )
+        monkeypatch.setattr(interface, "emit_properties_changed", lambda _d: None)
+        worker = threading.Thread(target=manager._set_state, args=(DaemonState.RUNNING,))
+        worker.start()
+        await asyncio.to_thread(worker.join)
+        await asyncio.sleep(0)
+        return emitted
+
+    emitted = asyncio.run(scenario())
+    assert emitted == [("running", threading.main_thread())]
 
 
 def test_dbus_layer_delegates_to_api(config):
@@ -242,6 +278,10 @@ def test_interface_introspects_with_expected_signatures(config):
     assert sig_out("ListSnapshots") == "aa{ss}"
     assert sig_in("RestorePaths") == "ssassb"
     assert sig_in("Pause") == "i"
+    assert sig_out("PauseTransfer") == "b"
+    assert sig_out("ResumeTransfer") == "b"
+    assert sig_out("ListAllSnapshots") == "aa{ss}"
+    assert sig_out("GetConfigFile") == "s"
     assert sig_out("BrowseSnapshot") == "aa{ss}"
 
     signals = {s.name: s for s in xml.signals}
@@ -250,3 +290,154 @@ def test_interface_introspects_with_expected_signatures(config):
 
     properties = {p.name for p in xml.properties}
     assert {"Status", "LastSuccess", "LastError", "Sources"} <= properties
+
+
+async def test_transfer_pause_requires_authorisation_and_a_running_backup(iface):
+    interface, manager, authz = iface
+    assert await interface.pause_transfer() is False  # nothing running
+    assert await interface.resume_transfer() is False
+    assert authz.checked == [ACTION_BACKUP, ACTION_BACKUP]
+
+    manager._active.set()  # pretend a run is in progress
+    assert await interface.pause_transfer() is True
+    assert manager._control.paused
+    assert interface.get_status()["transfer_paused"] == "true"
+    assert await interface.resume_transfer() is True
+    assert not manager._control.paused
+    assert interface.get_status()["transfer_paused"] == "false"
+
+
+async def test_transfer_pause_denied(config):
+    manager = JobManager(config, clock=lambda: NOW)
+    manager._active.set()
+    interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
+    with pytest.raises(NotAuthorized):
+        await interface.pause_transfer()
+    assert not manager._control.paused
+
+
+def test_status_includes_transfer_figures(iface):
+    from btrfs_remote_backup.daemon.manager import Progress
+
+    interface, manager, _ = iface
+    manager.status.progress = Progress(
+        source="home", stage="transfer", bytes_sent=4096, speed_bps=1024.4, elapsed=3.25
+    )
+    status = interface.get_status()
+    assert status["bytes_sent"] == "4096"
+    assert status["speed_bps"] == "1024"
+    assert status["elapsed"] == "3.2"
+
+
+async def test_get_config_file_reads_the_file_as_the_daemon(iface, tmp_path):
+    interface, manager, authz = iface
+    path = tmp_path / "config.toml"
+    path.write_text("version = 2\n")
+    manager.config_path = path
+    assert await interface.get_config_file() == "version = 2\n"
+    assert authz.checked == [ACTION_BACKUP]
+    path.unlink()
+    assert await interface.get_config_file() == ""
+
+
+async def test_get_config_file_denied(config, tmp_path):
+    manager = JobManager(config, clock=lambda: NOW, config_path=tmp_path / "c.toml")
+    interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
+    with pytest.raises(NotAuthorized):
+        await interface.get_config_file()
+
+
+def test_snapshot_inventory_lists_both_sides_and_reports_errors(config):
+    from btrfs_remote_backup.core.snapshots import Snapshot
+    from btrfs_remote_backup.daemon.api import snapshot_inventory
+
+    class FakeBtrfs:
+        def list_snapshot_dirs(self, base):
+            if base.name == "root":
+                raise OSError("no such directory")
+            return [base / "2026-09-05_11-00-00", base / "not-a-snapshot"]
+
+    class FakeDestination:
+        def list_snapshots(self, name):
+            return [
+                Snapshot.from_path(
+                    name, config.destination.path / name / stamp, location="destination"
+                )
+                for stamp in ("2026-09-04_10-00-00", "2026-09-05_11-00-00")
+            ]
+
+    rows = snapshot_inventory(config, FakeBtrfs(), FakeDestination())
+    home = [r for r in rows if r["source"] == "home"]
+    assert [(r["location"], r["name"]) for r in home] == [
+        ("local", "2026-09-05_11-00-00"),
+        ("destination", "2026-09-05_11-00-00"),
+        ("destination", "2026-09-04_10-00-00"),
+    ]
+    root_local = [r for r in rows if r["source"] == "root" and r["location"] == "local"]
+    assert root_local == [
+        {"source": "root", "location": "local", "name": "", "created": "", "path": "",
+         "error": "no such directory"}
+    ]
+    assert all(set(r) == {"source", "location", "name", "created", "path", "error"} for r in rows)
+
+
+async def test_schedule_change_keeps_what_settings_wrote_to_the_file(
+    config, tmp_path, isolated_systemd
+):
+    from dataclasses import replace
+
+    from btrfs_remote_backup.config import load_config
+    from btrfs_remote_backup.core.setup import config_to_dict, save_config_toml
+
+    path = tmp_path / "config.toml"
+    on_disk = replace(config, destination=replace(config.destination, path=tmp_path / "new"))
+    save_config_toml(config_to_dict(on_disk), path)
+    manager = JobManager(config, clock=lambda: NOW, config_path=path)  # stale copy
+    interface = BackupApi(manager, RecordingAuthorizer())
+
+    assert await interface.set_schedule("daily", "")
+    assert load_config(path).destination.path == tmp_path / "new"
+    assert load_config(path).schedule.mode == "daily"
+    assert manager.config.destination.path == tmp_path / "new"
+    assert "OnCalendar=daily" in isolated_systemd.override_file.read_text()
+    assert ("enable", "--now", "btrfs-remote-backup.timer") in isolated_systemd.systemctl
+
+    assert await interface.set_retention(1, 2, 3, 4, 5, 6, 7)
+    assert load_config(path).destination.path == tmp_path / "new"
+    assert load_config(path).retention.keep_daily == 3
+
+
+async def test_list_all_snapshots_denied(config):
+    manager = JobManager(config, clock=lambda: NOW)
+    interface = BackupApi(manager, RecordingAuthorizer(deny=ACTION_BACKUP))
+    with pytest.raises(NotAuthorized):
+        await interface.list_all_snapshots()
+
+
+def test_status_follows_an_edited_destination(config, tmp_path):
+    # Regression: after switching the destination in the config file the
+    # status window kept showing the old destination's check result.
+    from dataclasses import replace
+
+    from btrfs_remote_backup.core.setup import config_to_dict, save_config_toml
+
+    path = tmp_path / "config.toml"
+    save_config_toml(config_to_dict(config), path)
+    manager = JobManager(config, clock=lambda: NOW, config_path=path)
+    manager._destination_check_enabled = True
+    manager.status.destination_check = "failed"
+    manager.status.destination_error = "destination request failed: ssh://old"
+    interface = BackupApi(manager, RecordingAuthorizer())
+
+    new_dest = tmp_path / "new-dest"
+    (new_dest / "home").mkdir(parents=True)
+    save_config_toml(
+        config_to_dict(replace(config, destination=Destination(type="local", path=new_dest))),
+        path,
+    )
+
+    status = interface.get_status()
+    assert "ssh://old" not in status["destination_error"]
+    assert status["destination_check"] in {"pending", "reachable"}
+    assert manager.config.destination.path == new_dest
+    assert interface.restore_service.destination.describe().endswith(str(new_dest))

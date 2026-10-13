@@ -22,13 +22,17 @@ import logging
 import sys
 from datetime import datetime
 
+from ..config import DEFAULT_CONFIG_PATH
+from ..i18n import _, language_from_config_file, localized, setup_i18n
+from ..journal import setup_logging
 from .client import DBusBackupClient
-from .presenter import build_menu, build_view
+from .presenter import build_menu, build_view, full_send_sources
 
 log = logging.getLogger(__name__)
 
 APP_NAME = "btrfs-remote-backup"
 APP_DISPLAY_NAME = "Btrfs Remote Backup"
+FOLLOW_POLL_SECONDS = 2.0
 
 
 class TrayApplet:
@@ -57,50 +61,12 @@ class TrayApplet:
         self._status: dict[str, str] = {"state": "idle"}
         self._windows: dict[str, object] = {}
         self._needs_full_send: bool = False
+        self._follow_task: asyncio.Task | None = None
 
+        # Every progress update also arrives as StatusChanged, so one refresh
+        # per status signal is enough.  The status window polls the daemon
+        # itself for transfer figures.
         client.on_status_changed(lambda _state: self.schedule_refresh())
-        # Transient progress state stored so the status window can read it.
-        self._progress = {
-            "source": "", "stage": "", "message": "",
-            "current": 0, "total": 0,
-            "bytes_sent": 0, "speed_bps": 0, "elapsed": 0,
-            "speed_history": [],  # [(timestamp, bps)] for the last 60 seconds
-        }
-
-        def _on_progress(source, stage, message, current, total,
-                         bytes_sent, speed_bps, elapsed):
-            import time as _time
-            p = self._progress
-            p.update({
-                "source": source, "stage": stage, "message": message,
-                "current": current, "total": total,
-                "bytes_sent": bytes_sent, "speed_bps": speed_bps,
-                "elapsed": elapsed,
-            })
-            history = p["speed_history"]
-            now = _time.monotonic()
-            history.append((now, speed_bps))
-            cutoff = now - 60
-            while history and history[0][0] < cutoff:
-                history.pop(0)
-            self.schedule_refresh()
-            window = self._windows.get("status")
-            if window is not None:
-                try:
-                    window.update_progress(p)
-                except Exception:  # noqa: BLE001
-                    log.exception("status window update failed")
-
-        def _on_status(state):
-            # Clear progress when the run ends.
-            if state in ("idle", "error", "needs-attention", "paused"):
-                self._progress["stage"] = ""
-                self._progress["source"] = ""
-                self._progress["speed_history"].clear()
-            self.schedule_refresh()
-
-        client.on_status_changed(_on_status)
-        client.on_progress_changed(_on_progress)
 
     # ---- rendering -------------------------------------------------------
 
@@ -146,7 +112,7 @@ class TrayApplet:
             self._status = await self.client.get_status()
         except Exception as exc:  # noqa: BLE001 - daemon may be restarting
             log.warning("could not read status: %s", exc)
-            self._status = {"state": "error", "last_error": str(exc)}
+            self._status = {"state": "error", "last_error": localized(exc)}
         self.render()
 
     def schedule_refresh(self) -> None:
@@ -167,23 +133,26 @@ class TrayApplet:
         self._run(self._start_backup())
 
     def _confirm_full_send(self, reason: str) -> bool:
-        """Ask the user to confirm a full send; returns True if they agreed."""
+        """Ask the user to confirm a full send; returns True if they agreed.
+
+        Must run on the GUI thread: Qt widgets cannot be created elsewhere.
+        """
         from PyQt6.QtWidgets import QMessageBox
 
-        first_line = reason.splitlines()[0] if reason else (
-            "A full send is required because no snapshot exists on the destination yet."
-        )
+        sources = full_send_sources(reason)
         box = QMessageBox()
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Full send required")
+        box.setWindowTitle(_("Full send required"))
         box.setText(
-            "The first backup to this destination must send the entire subvolume. "
-            "This can take a long time and use a lot of network bandwidth."
+            _("There is no common snapshot to send incrementally from, so the "
+            "entire subvolume must be sent. This can take a long time and use "
+            "a lot of network bandwidth.\n\nStart a full backup now?")
         )
-        box.setInformativeText(first_line)
+        if sources:
+            box.setInformativeText(_("Sources: {sources}").format(sources=", ".join(sources)))
         box.setDetailedText(reason)
-        full_btn = box.addButton("Start Full Backup", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        full_btn = box.addButton(_("Start Full Backup"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(_("Cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(full_btn)
         box.exec()
         return box.clickedButton() is full_btn
@@ -191,58 +160,122 @@ class TrayApplet:
     def _connection_help(self) -> str:
         from ..core.sysd import daemon_diagnostic
         help_text = (
-            "The btrfs-remote-backup daemon is not running or not reachable.\n\n"
-            "Try starting it:\n"
-            "  sudo systemctl start btrfs-remote-backup-daemon\n"
-            "  sudo systemctl enable --now btrfs-remote-backup-daemon\n"
+            _("The btrfs-remote-backup daemon is not running or not reachable.")
+            + "\n\n"
+            + _("Try starting it:")
+            + "\n"
+            "  sudo systemctl restart btrfs-remote-backup-daemon\n"
+            "  sudo systemctl enable btrfs-remote-backup-daemon\n"
             "  systemctl status btrfs-remote-backup-daemon\n"
         )
         try:
             diag = daemon_diagnostic()
             if diag:
                 log.warning("daemon diagnostics:\n%s", diag)
-                help_text += "\nDiagnostics:\n" + diag
+                help_text += "\n" + _("Diagnostics:") + "\n" + diag
         except Exception as diag_exc:  # noqa: BLE001
-            help_text += f"\n(could not collect diagnostics: {diag_exc})"
+            help_text += "\n" + _("(could not collect diagnostics: {error})").format(
+                error=diag_exc
+            )
         return help_text
 
-    async def _start_backup(self) -> None:
+    async def _start_backup(
+        self, sources: list[str] | None = None, full: bool = False
+    ) -> None:
         if not self.client.connected:
             try:
                 await self.client.connect()
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not connect to daemon: %s", exc)
-                self.notify("Could not start backup", self._connection_help(), error=True)
+                self.notify(_("Could not start backup"), self._connection_help(), error=True)
                 return
 
-        force_full = False
-        needs_full = bool(getattr(self, "_needs_full_send", False))
-        if needs_full:
-            # Prompt on the GUI thread.
-            from PyQt6.QtWidgets import QApplication
-            QApplication.processEvents()
-            reason = self._status.get("last_error", "")
-            confirmed = await asyncio.get_event_loop().run_in_executor(
-                None, self._confirm_full_send, reason
-            )
-            if not confirmed:
+        if not full:
+            # A previous run may still be waiting for the full-send decision;
+            # ask now instead of starting a run that is bound to stop again.
+            try:
+                self._status = await self.client.get_status()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not read status: %s", exc)
+            pending = await self._full_send_to_ask(self._status)
+            if pending:
+                self._ask_full_send(pending, self._status.get("last_error", ""))
                 return
-            force_full = True
 
+        started = False
         try:
-            started = await self.client.start_backup([], force_full)
+            started = await self.client.start_backup(sources or [], full)
             if not started:
                 self.notify(
-                    "Backup in progress",
-                    "A backup run is already in progress.",
+                    _("Backup in progress"),
+                    _("A backup run is already in progress."),
                     error=False,
                 )
         except Exception as exc:  # noqa: BLE001
-            message = str(exc)
-            if "not connected" in message.lower():
+            message = localized(exc)
+            if "not connected" in str(exc).lower():
                 message = self._connection_help()
-            self.notify("Could not start backup", message, error=True)
+            self.notify(_("Could not start backup"), message, error=True)
         await self.refresh()
+        if started and (self._follow_task is None or self._follow_task.done()):
+            self._follow_task = asyncio.get_running_loop().create_task(self._follow_run())
+
+    async def _full_send_to_ask(self, status: dict[str, str]) -> list[str]:
+        """Sources whose full send the user must decide on (``ask`` policy)."""
+        if status.get("state") not in ("needs-attention", "error"):
+            return []
+        sources = full_send_sources(status.get("last_error", ""))
+        if not sources:
+            return []
+        try:
+            mode = (await self.client.get_config()).get("allow_full_send", "ask")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not read the full-send policy: %s", exc)
+            mode = "ask"
+        return sources if mode == "ask" else []
+
+    async def _follow_run(self) -> None:
+        """Watch a run the user started, then ask about a full send if needed.
+
+        Polls rather than relying only on signals, so a lost signal cannot
+        leave the view stuck on "running".
+        """
+        status: dict[str, str] = {}
+        while True:
+            await asyncio.sleep(FOLLOW_POLL_SECONDS)
+            try:
+                status = await self.client.get_status()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("lost the backup service while following a run: %s", exc)
+                await self.refresh()
+                return
+            if status.get("state") != "running":
+                break
+        await self.refresh()
+        window = self._windows.get("status")
+        if window is not None:
+            try:
+                await window.reload()
+            except Exception:  # noqa: BLE001
+                log.exception("status window reload failed")
+        pending = await self._full_send_to_ask(status)
+        if pending:
+            self._ask_full_send(pending, status.get("last_error", ""))
+
+    def _ask_full_send(self, sources: list[str], reason: str) -> None:
+        """Ask about a full send, and start one for ``sources`` on "yes".
+
+        The modal dialog runs a nested Qt loop, which must not happen inside
+        a running asyncio task (other tasks would be entered re-entrantly),
+        so it is shown from a plain loop callback instead.
+        """
+        loop = asyncio.get_running_loop()
+
+        def prompt() -> None:
+            if self._confirm_full_send(reason):
+                loop.create_task(self._start_backup(sources, full=True))
+
+        loop.call_soon(prompt)
 
     def action_cancel(self) -> None:
         self._run(self._cancel())
@@ -270,7 +303,7 @@ class TrayApplet:
 
         window = self._windows.get("status")
         if window is None:
-            window = StatusWindow(self.client, applet=self, progress=self._progress)
+            window = StatusWindow(self.client, applet=self)
             self._windows["status"] = window
         window.show()
         window.raise_()
@@ -300,10 +333,31 @@ class TrayApplet:
 
         window = self._windows.get("settings")
         if window is None:
-            window = SettingsWindow(self.client)
+            window = SettingsWindow(self.client, on_language_changed=self.apply_language)
             self._windows["settings"] = window
         window.show()
         window.raise_()
+
+    def apply_language(self, language: str) -> None:
+        """Switch to ``language`` (a ``language`` setting, e.g. ``auto``).
+
+        The menu is rebuilt at once.  Hidden windows are dropped so they are
+        built in the new language when opened next; visible ones stay as they
+        are rather than vanishing under the user.
+        """
+        setup_i18n(language)
+        for name, window in list(self._windows.items()):
+            widget = getattr(window, "widget", window)
+            try:
+                visible = bool(widget.isVisible())
+            except Exception:  # noqa: BLE001 - already deleted by Qt
+                visible = False
+            if not visible:
+                timer = getattr(window, "_timer", None)
+                if timer is not None:
+                    timer.stop()
+                del self._windows[name]
+        self.render()
 
     def action_quit(self) -> None:
         self.tray.hide()
@@ -338,12 +392,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-bus", action="store_true")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
+    # Started from the desktop, stderr is usually discarded; the journal keeps
+    # the tray's log: journalctl -t btrfs-remote-backup-tray
+    setup_logging(
+        "btrfs-remote-backup-tray",
+        console_level=logging.DEBUG if args.verbose else logging.INFO,
+        journal_level=logging.DEBUG if args.verbose else logging.INFO,
+    )
+    # A readable configuration gives the language at once; otherwise the
+    # locale is used until the daemon has told us the setting (_startup).
+    setup_i18n(language_from_config_file(DEFAULT_CONFIG_PATH))
 
     try:
         from PyQt6.QtWidgets import QApplication
     except ImportError:
-        print("PyQt6 is required for the tray applet", file=sys.stderr)
+        print(_("PyQt6 is required for the tray applet"), file=sys.stderr)
         return 1
 
     app = QApplication(sys.argv)
@@ -386,6 +449,14 @@ async def _startup(client: DBusBackupClient, applet: TrayApplet) -> None:
         await client.connect()
     except Exception as exc:  # noqa: BLE001
         log.error("cannot reach the backup service: %s", exc)
+    else:
+        try:
+            language = (await client.get_config()).get("language")
+        except Exception as exc:  # noqa: BLE001 - keep the language chosen so far
+            log.warning("could not read the language setting: %s", exc)
+        else:
+            if language:
+                setup_i18n(language)
     applet.show()
     await applet.refresh()
 

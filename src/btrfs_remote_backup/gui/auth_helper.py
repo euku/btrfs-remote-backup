@@ -31,6 +31,7 @@ import atexit
 import base64
 import binascii
 import contextlib
+import json
 import logging
 import os
 import select
@@ -42,8 +43,16 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
+
+from ..i18n import Translatable
+from ..journal import JournalHandler, audited, journal_available
 
 log = logging.getLogger(__name__)
+
+#: ``journalctl -t btrfs-remote-backup-auth-helper`` shows what the root
+#: helper did; the requesting GUI logs the same actions as user actions.
+WORKER_IDENTIFIER = "btrfs-remote-backup-auth-helper"
 
 AUTH_CACHE_SECONDS: float = 300.0  # 5 minutes
 MAX_CONTENT_BYTES: int = 1_048_576  # largest payload accepted per request (1 MiB)
@@ -51,6 +60,14 @@ MAX_PATH_BYTES: int = 4096
 
 _REQUEST_VERB = "write"
 _SYSTEMCTL_VERB = "systemctl"
+_RUN_VERB = "run"
+_CHMOD_VERB = "chmod"
+_VERIFY_VERB = "verify"
+
+#: Read-only ``btrfs-remote-backup`` diagnostics the helper may run as root.
+#: The configuration is root-owned, so these need elevation to produce a
+#: meaningful report; nothing in this list changes state on the system.
+RUN_SUBCOMMANDS = ("check", "config", "status")
 
 _LAST_AUTH_TIME: float = 0.0
 _HELPER: subprocess.Popen[str] | None = None
@@ -79,8 +96,22 @@ def is_auth_valid(now: float | None = None) -> bool:
     return _HELPER is not None and _HELPER.poll() is None
 
 
-def start_daemon_service_privileged() -> str:
-    """Run systemctl daemon-reload, start, enable and status using privileged helper."""
+def restart_daemon_service_privileged() -> str:
+    """(Re)start and enable the daemon service through the privileged helper.
+
+    A restart rather than a start: it also recovers a daemon that is alive but
+    unreachable on D-Bus, and makes a running one load a changed configuration.
+    """
+    with audited("restart-daemon", unit="btrfs-remote-backup-daemon") as record:
+        output = _restart_daemon_service_privileged()
+        # The helper always answers "ok" with systemctl's output; judge the
+        # outcome from the status it reports.
+        if "Active: active" not in output:
+            record.outcome = "not running"
+        return output
+
+
+def _restart_daemon_service_privileged() -> str:
     global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
     request = f"{_SYSTEMCTL_VERB}\n"
@@ -102,7 +133,10 @@ def start_daemon_service_privileged() -> str:
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not start backup service with administrator privileges: {exc}"
+                Translatable(
+                    "Could not restart backup service with administrator privileges: {error}",
+                    error=exc,
+                )
             ) from exc
         except PermissionError:
             _LAST_AUTH_TIME = time.time()
@@ -110,6 +144,32 @@ def start_daemon_service_privileged() -> str:
         _LAST_AUTH_TIME = time.time()
         log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
         return output
+
+
+async def restart_daemon_and_connect(client: Any | None, attempts: int = 10) -> bool:
+    """(Re)start and enable the daemon service, then connect ``client`` to it.
+
+    The privileged restart blocks on the authorization prompt, so it runs in a
+    worker thread.  Returns True once the client is connected.
+    """
+    import asyncio
+
+    try:
+        await asyncio.to_thread(restart_daemon_service_privileged)
+    except Exception as exc:  # noqa: BLE001
+        log.error("could not restart backup service: %s", exc)
+        return False
+    if client is None:
+        return False
+    for _ in range(attempts):
+        await asyncio.sleep(0.5)
+        try:
+            await client.connect()
+        except Exception:  # noqa: BLE001 - the service may still be starting
+            continue
+        if client.connected:
+            return True
+    return False
 
 
 def _request_systemctl(helper: subprocess.Popen[str], request: str) -> str:
@@ -126,8 +186,10 @@ def _request_systemctl(helper: subprocess.Popen[str], request: str) -> str:
     status, _, message = line.rstrip("\n").partition(" ")
     if status != "ok":
         raise PermissionError(
-            f"Could not manage daemon service with administrator privileges: "
-            f"{message or 'authorization failed'}"
+            Translatable(
+                "Could not manage daemon service with administrator privileges: {error}",
+                error=message or Translatable("authorization failed"),
+            )
         )
     if message:
         try:
@@ -135,6 +197,91 @@ def _request_systemctl(helper: subprocess.Popen[str], request: str) -> str:
         except Exception:  # noqa: BLE001
             return message
     return ""
+
+
+def run_command_privileged(subcommand: str) -> tuple[int, str]:
+    """Run an allowlisted ``btrfs-remote-backup`` diagnostic as root.
+
+    Used by the status window to run ``btrfs-remote-backup check`` and
+    similar read-only commands that must read the root-owned configuration
+    and query systemd.  Reuses the same cached authorization window as
+    :func:`write_file_privileged`: one pkexec prompt, then free reuse for
+    ``AUTH_CACHE_SECONDS``.  Returns ``(exit code, combined output)``.
+    """
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
+
+    if subcommand not in RUN_SUBCOMMANDS:
+        raise ValueError(f"command not allowed: {subcommand!r}")
+    request = f"{_RUN_VERB} {subcommand}\n"
+
+    with _LOCK:
+        helper = _HELPER
+        if is_auth_valid() and helper is not None:
+            try:
+                return _request_run(helper, request, subcommand)
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+
+        _stop_helper()
+        helper = _spawn_helper()
+        _HELPER = helper
+        try:
+            result = _request_run(helper, request, subcommand)
+        except _TransportError as exc:
+            _stop_helper()
+            raise PermissionError(
+                Translatable(
+                    "Could not run btrfs-remote-backup {command} "
+                    "with administrator privileges: {error}",
+                    command=subcommand,
+                    error=exc,
+                )
+            ) from exc
+        except PermissionError:
+            _LAST_AUTH_TIME = time.time()
+            raise
+        _LAST_AUTH_TIME = time.time()
+        log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+        return result
+
+
+def _request_run(
+    helper: subprocess.Popen[str], request: str, subcommand: str
+) -> tuple[int, str]:
+    """Send one run request; decode the exit code and output from the reply."""
+    if helper.stdin is None or helper.stdout is None:
+        raise _TransportError("helper has no pipes")
+    try:
+        helper.stdin.write(request)
+        helper.stdin.flush()
+    except (BrokenPipeError, ValueError, OSError) as exc:
+        raise _TransportError(f"privileged helper is gone ({exc})") from exc
+    line = helper.stdout.readline()
+    if not line:
+        raise _TransportError(_helper_error(helper))
+    status, _, message = line.rstrip("\n").partition(" ")
+    if status != "ok":
+        raise PermissionError(
+            Translatable(
+                "Could not run btrfs-remote-backup {command} "
+                "with administrator privileges: {error}",
+                command=subcommand,
+                error=message or Translatable("authorization failed"),
+            )
+        )
+    payload = ""
+    if message:
+        try:
+            payload = base64.b64decode(message.encode("ascii")).decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            payload = message
+    returncode_text, _, output = payload.partition("\n")
+    try:
+        returncode = int(returncode_text)
+    except ValueError:
+        returncode, output = 1, payload
+    return returncode, output
 
 
 def write_file_privileged(path_str: str, content: str) -> None:
@@ -146,12 +293,19 @@ def write_file_privileged(path_str: str, content: str) -> None:
     cached does ``pkexec`` prompt the user.  A successful prompt keeps the
     privileges alive for 5 minutes via a long-lived helper process.
     """
+    # Audit before the unprivileged shortcut, so every write is recorded.
+    size = len(content.encode("utf-8"))
+    with audited("write-file", path=path_str, bytes=size) as record:
+        if _direct_write(path_str, content):
+            return
+        record.details["elevated"] = True
+        _write_file_elevated(path_str, content)
+
+
+def _write_file_elevated(path_str: str, content: str) -> None:
     global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
 
     request = _encode_request(path_str, content)
-
-    if _direct_write(path_str, content):
-        return
 
     with _LOCK:
         helper = _HELPER
@@ -171,7 +325,11 @@ def write_file_privileged(path_str: str, content: str) -> None:
         except _TransportError as exc:
             _stop_helper()
             raise PermissionError(
-                f"Could not write {path_str} with administrator privileges: {exc}"
+                Translatable(
+                    "Could not write {path} with administrator privileges: {error}",
+                    path=path_str,
+                    error=exc,
+                )
             ) from exc
         except PermissionError:
             # Authorization did succeed; the helper refused the request
@@ -180,6 +338,116 @@ def write_file_privileged(path_str: str, content: str) -> None:
             raise
         _LAST_AUTH_TIME = time.time()
         log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+
+
+def chmod_file_privileged(path_str: str, mode: int) -> None:
+    """Set ``path_str``'s permissions, prompting for admin rights at most
+    once per ``AUTH_CACHE_SECONDS`` window.
+
+    Used to secure SSH key material that was created by an elevated run and
+    is owned by root inside a user session.  A direct chmod is attempted
+    first; root is requested only when the file really needs it.
+    """
+    with audited("chmod-file", path=path_str, mode=f"{mode:o}"):
+        _chmod_file_privileged(path_str, mode)
+
+
+def _chmod_file_privileged(path_str: str, mode: int) -> None:
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
+
+    if not 0 <= mode <= 0o777:
+        raise ValueError(f"invalid mode: {mode:o}")
+    try:
+        os.chmod(path_str, mode)
+        return
+    except PermissionError:
+        pass
+    except FileNotFoundError:
+        raise
+    request = f"{_CHMOD_VERB} {_encode_path_token(path_str)} {mode:o}\n"
+
+    with _LOCK:
+        helper = _HELPER
+        if is_auth_valid() and helper is not None:
+            try:
+                _request_simple(helper, request, path_str)
+                return
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+
+        _stop_helper()
+        helper = _spawn_helper()
+        _HELPER = helper
+        try:
+            _request_simple(helper, request, path_str)
+        except _TransportError as exc:
+            _stop_helper()
+            raise PermissionError(
+                Translatable(
+                    "Could not chmod {path} with administrator privileges: {error}",
+                    path=path_str,
+                    error=exc,
+                )
+            ) from exc
+        except PermissionError:
+            _LAST_AUTH_TIME = time.time()
+            raise
+        _LAST_AUTH_TIME = time.time()
+        log.debug("privileged authorization cached for %s seconds", AUTH_CACHE_SECONDS)
+
+
+def verify_destination_privileged(fields: dict[str, object]) -> None:
+    """Run the destination connection check as root; raise with the cause.
+
+    The runtime SSH key is root-owned (0600), so a user-session GUI cannot
+    use it.  The check therefore runs in the privileged helper, exactly like
+    the daemon will use the key.  ``fields`` are the destination values; they
+    travel as one base64 JSON token.
+    """
+    global _LAST_AUTH_TIME, _HELPER  # noqa: PLW0603
+
+    token = base64.b64encode(json.dumps(fields).encode("utf-8")).decode("ascii")
+    request = f"{_VERIFY_VERB} {token}\n"
+
+    with _LOCK:
+        helper = _HELPER
+        result: tuple[int, str] | None = None
+        if is_auth_valid() and helper is not None:
+            try:
+                result = _request_run(helper, request, "destination check")
+            except _TransportError:
+                log.warning("privileged helper died; requesting new authorization")
+                _stop_helper()
+        if result is None:
+            _stop_helper()
+            helper = _spawn_helper()
+            _HELPER = helper
+            try:
+                result = _request_run(helper, request, "destination check")
+            except _TransportError as exc:
+                _stop_helper()
+                raise PermissionError(
+                    Translatable(
+                        "Could not check the destination with administrator privileges: {error}",
+                        error=exc,
+                    )
+                ) from exc
+            except PermissionError:
+                _LAST_AUTH_TIME = time.time()
+                raise
+            _LAST_AUTH_TIME = time.time()
+    returncode, output = result
+    if returncode != 0:
+        raise RuntimeError(output.strip() or "destination check failed")
+
+
+def _encode_path_token(path_str: str) -> str:
+    """Encode one path as a protocol token."""
+    path_bytes = path_str.encode("utf-8")
+    if len(path_bytes) > MAX_PATH_BYTES:
+        raise ValueError(f"path too long: {len(path_bytes)} bytes")
+    return base64.b64encode(path_bytes).decode("ascii")
 
 
 def _encode_request(path_str: str, content: str) -> str:
@@ -212,7 +480,7 @@ def _worker_command() -> list[str]:
     pkexec = shutil.which("pkexec")
     if not pkexec:
         raise PermissionError(
-            "pkexec not found; Polkit is required for administrator privileges"
+            Translatable("pkexec not found; Polkit is required for administrator privileges")
         )
     env_bin = shutil.which("env") or "/usr/bin/env"
     python = sys.executable or shutil.which("python3") or "/usr/bin/python3"
@@ -246,7 +514,7 @@ def _spawn_helper() -> subprocess.Popen[str]:
         )
     except FileNotFoundError as exc:
         raise PermissionError(
-            f"Cannot launch the privileged helper: {exc}"
+            Translatable("Cannot launch the privileged helper: {error}", error=exc)
         ) from exc
 
 
@@ -265,8 +533,34 @@ def _request_write(helper: subprocess.Popen[str], request: str, path_str: str) -
     status, _, message = line.rstrip("\n").partition(" ")
     if status != "ok":
         raise PermissionError(
-            f"Could not write {path_str} with administrator privileges: "
-            f"{message or 'authorization failed'}"
+            Translatable(
+                "Could not write {path} with administrator privileges: {error}",
+                path=path_str,
+                error=message or Translatable("authorization failed"),
+            )
+        )
+
+
+def _request_simple(helper: subprocess.Popen[str], request: str, path_str: str) -> None:
+    """Send one chmod request for ``path_str`` and require an ``ok`` reply."""
+    if helper.stdin is None or helper.stdout is None:
+        raise _TransportError("helper has no pipes")
+    try:
+        helper.stdin.write(request)
+        helper.stdin.flush()
+    except (BrokenPipeError, ValueError, OSError) as exc:
+        raise _TransportError(f"privileged helper is gone ({exc})") from exc
+    line = helper.stdout.readline()
+    if not line:
+        raise _TransportError(_helper_error(helper))
+    status, _, message = line.rstrip("\n").partition(" ")
+    if status != "ok":
+        raise PermissionError(
+            Translatable(
+                "Could not chmod {path} with administrator privileges: {error}",
+                path=path_str,
+                error=message or Translatable("authorization failed"),
+            )
         )
 
 
@@ -366,8 +660,38 @@ def _worker_main(argv: list[str] | None = None) -> int:
     except (AttributeError, OSError, ValueError):
         sys.stderr.write("auth helper: stdio file descriptors unavailable\n")
         return 1
+    _setup_worker_logging()
+    log.info("privileged helper started for %s", _requesting_user())
     deadline = time.time() + AUTH_CACHE_SECONDS
     return _serve(stdin_fd, stdout_fd, deadline)
+
+
+def _setup_worker_logging() -> None:
+    """Log the root helper's actions to the journal only.
+
+    stderr is a pipe the GUI reads only after the helper exited; writing to
+    it while serving could fill the pipe and block the helper.
+    """
+    root = logging.getLogger()
+    root.handlers.clear()
+    if journal_available():
+        root.addHandler(JournalHandler(WORKER_IDENTIFIER))
+    else:
+        root.addHandler(logging.NullHandler())
+    root.setLevel(logging.INFO)
+
+
+def _requesting_user() -> str:
+    """The desktop user who authorized this helper via pkexec."""
+    uid = os.environ.get("PKEXEC_UID", "")
+    if uid.isdigit():
+        try:
+            import pwd
+
+            return pwd.getpwuid(int(uid)).pw_name
+        except KeyError:
+            return f"uid {uid}"
+    return "unknown user"
 
 
 def _serve(stdin_fd: int, stdout_fd: int, deadline: float) -> int:
@@ -419,6 +743,12 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
     parts = text.split(" ")
     if len(parts) == 1 and parts[0] == _SYSTEMCTL_VERB:
         return _handle_systemctl_request(stdout_fd)
+    if len(parts) == 2 and parts[0] == _RUN_VERB:
+        return _handle_run_request(parts[1], stdout_fd)
+    if len(parts) == 2 and parts[0] == _VERIFY_VERB:
+        return _handle_verify_request(parts[1], stdout_fd)
+    if len(parts) == 3 and parts[0] == _CHMOD_VERB:
+        return _handle_chmod_request(parts[1], parts[2], stdout_fd)
     if len(parts) != 3 or parts[0] != _REQUEST_VERB:
         _respond(stdout_fd, "err protocol: unsupported request")
         return False
@@ -441,19 +771,138 @@ def _handle_request(raw: bytes, stdout_fd: int) -> bool:
     try:
         _atomic_write(path_str, data)
     except OSError as exc:
+        log.warning("write of %s for %s failed: %s", path_str, _requesting_user(), exc)
         _respond(stdout_fd, f"err write failed: {exc}")
         return True
+    log.info("wrote %s (%d bytes) for %s", path_str, len(data), _requesting_user())
+    _respond(stdout_fd, "ok")
+    return True
+
+
+def _handle_run_request(subcommand: str, stdout_fd: int) -> bool:
+    """Run one allowlisted read-only diagnostic and reply with its output.
+
+    The subcommand is matched against :data:`RUN_SUBCOMMANDS` verbatim -- no
+    arguments, no paths, no shell -- and executed through the same package
+    that shipped the helper.  The reply payload is ``<exit code>\\n<output>``.
+    """
+    if subcommand not in RUN_SUBCOMMANDS:
+        log.warning("refused to run %r for %s", subcommand, _requesting_user())
+        _respond(stdout_fd, "err command not allowed")
+        return True
+    log.info("running btrfs-remote-backup %s for %s", subcommand, _requesting_user())
+    package_root = str(Path(__file__).resolve().parents[2])
+    env = dict(os.environ, PYTHONPATH=package_root)
+    cmd = [sys.executable, "-P", "-m", "btrfs_remote_backup.cli", subcommand]
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env=env,
+            cwd=os.sep,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _respond(stdout_fd, f"err run failed: {exc}")
+        return True
+    output = "\n".join(
+        part
+        for part in ((res.stdout or "").strip(), (res.stderr or "").strip())
+        if part
+    )
+    payload = f"{res.returncode}\n{output}"
+    b64_out = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    _respond(stdout_fd, f"ok {b64_out}")
+    return True
+
+
+def _handle_verify_request(token: str, stdout_fd: int) -> bool:
+    """Check one SSH destination with root's view of the runtime key.
+
+    The token is base64 JSON with the destination fields only; nothing in it
+    is executed -- it is turned into a ``Destination`` and probed with the
+    regular receiver HELLO request.  The reply is ``<exit code>\\n<output>``.
+    """
+    try:
+        fields = json.loads(base64.b64decode(token, validate=True).decode("utf-8"))
+        if not isinstance(fields, dict):
+            raise ValueError("not an object")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        _respond(stdout_fd, "err protocol: invalid encoding")
+        return False
+    try:
+        from ..config import Destination
+        from ..core.setup import test_destination_connection
+
+        def path_or_none(value: object) -> Path | None:
+            return Path(str(value)) if value else None
+
+        destination = Destination(
+            type="ssh",
+            path=Path(str(fields.get("path") or "/")),
+            host=str(fields.get("host") or "") or None,
+            port=int(fields.get("port") or 22),
+            user=str(fields.get("user") or "") or None,
+            key=path_or_none(fields.get("key")),
+            known_hosts=path_or_none(fields.get("known_hosts")),
+        )
+        log.info(
+            "checking destination %s@%s:%s for %s",
+            destination.user, destination.host, destination.path, _requesting_user(),
+        )
+        test_destination_connection(destination)
+        code, output = 0, "OK"
+    except Exception as exc:  # noqa: BLE001 - the cause is reported to the client
+        code, output = 1, str(exc)
+    payload = f"{code}\n{output}"
+    b64_out = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    _respond(stdout_fd, f"ok {b64_out}")
+    return True
+
+
+def _handle_chmod_request(path_token: str, mode_text: str, stdout_fd: int) -> bool:
+    """Set permissions on one absolute path; refusals are replies, not exits."""
+    try:
+        path_str = base64.b64decode(path_token, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        _respond(stdout_fd, "err protocol: invalid encoding")
+        return False
+    if (
+        not os.path.isabs(path_str)
+        or "\0" in path_str
+        or len(path_str.encode("utf-8")) > MAX_PATH_BYTES
+    ):
+        _respond(stdout_fd, "err invalid path")
+        return True
+    try:
+        mode = int(mode_text, 8)
+    except ValueError:
+        _respond(stdout_fd, "err invalid mode")
+        return True
+    if not 0 <= mode <= 0o777:
+        _respond(stdout_fd, "err invalid mode")
+        return True
+    try:
+        os.chmod(path_str, mode)
+    except OSError as exc:
+        log.warning("chmod %o %s for %s failed: %s", mode, path_str, _requesting_user(), exc)
+        _respond(stdout_fd, f"err chmod failed: {exc}")
+        return True
+    log.info("chmod %o %s for %s", mode, path_str, _requesting_user())
     _respond(stdout_fd, "ok")
     return True
 
 
 def _handle_systemctl_request(stdout_fd: int) -> bool:
-    """Run systemctl daemon-reload, start, enable --now, and status for the daemon."""
+    """Run systemctl daemon-reload, enable, restart, and status for the daemon."""
     unit = "btrfs-remote-backup-daemon"
+    log.info("enabling and restarting %s for %s", unit, _requesting_user())
     commands = [
         ["systemctl", "daemon-reload"],
-        ["systemctl", "start", unit],
-        ["systemctl", "enable", "--now", unit],
+        ["systemctl", "enable", unit],
+        ["systemctl", "restart", unit],
         ["systemctl", "status", unit],
     ]
     output_lines: list[str] = []
