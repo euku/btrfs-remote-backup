@@ -33,6 +33,9 @@ Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
 # Local destination disks live below /mnt, /media or /run/media; keep in sync
 # with DAEMON_WRITABLE_PATHS in core/remote.py.
 ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
+# SetRetention and SetSchedule save the configuration and the timer's
+# schedule drop-in; both directories are created on installation.
+ReadWritePaths=-/etc/btrfs-remote-backup -/etc/systemd/system/btrfs-remote-backup.timer.d
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

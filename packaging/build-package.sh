@@ -85,6 +85,9 @@ if [ ! -f /etc/btrfs-remote-backup/config.toml ]; then
     echo "Edit /etc/btrfs-remote-backup/config.toml, then run:"
     echo "  btrfs-remote-backup check"
 fi
+# Written by the hardened daemon (SetRetention, SetSchedule); its unit can
+# only allow write access to directories that exist when it starts.
+mkdir -p /etc/btrfs-remote-backup /etc/systemd/system/btrfs-remote-backup.timer.d
 systemctl daemon-reload >/dev/null 2>&1 || true
 EOS
 chmod +x "$STAGE/../postinstall.sh"

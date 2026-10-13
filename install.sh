@@ -18,6 +18,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     systemctl disable --now btrfs-remote-backup.timer 2>/dev/null || true
     systemctl disable --now btrfs-remote-backup-daemon.service 2>/dev/null || true
     rm -f "$SYSCONFDIR"/systemd/system/btrfs-remote-backup{,-daemon}.{service,timer}
+    rm -rf "$SYSCONFDIR"/systemd/system/btrfs-remote-backup.timer.d
     rm -f "$SYSCONFDIR"/dbus-1/system.d/org.btrfs.RemoteBackup1.conf
     rm -f "$PREFIX"/share/polkit-1/actions/org.btrfs.remotebackup.policy
     rm -f "$PREFIX"/share/applications/org.btrfs.RemoteBackup.desktop
@@ -93,6 +94,9 @@ ProtectSystem=strict
 ProtectHome=read-only
 Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
 ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
+# SetRetention and SetSchedule save the configuration and the timer's
+# schedule drop-in; both directories are created on installation.
+ReadWritePaths=-/etc/btrfs-remote-backup -/etc/systemd/system/btrfs-remote-backup.timer.d
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -144,6 +148,10 @@ cp -r data/plasma/plasmoids/org.btrfs.remotebackup/* \
     "$PREFIX/share/plasma/plasmoids/org.btrfs.remotebackup/"
 
 install -dm755 "$STATEDIR"
+# Written by the hardened daemon (SetRetention, SetSchedule); its unit can
+# only allow write access to directories that exist when it starts.
+install -dm755 "$SYSCONFDIR/btrfs-remote-backup" \
+    "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer.d"
 
 if [[ ! -f "$SYSCONFDIR/btrfs-remote-backup/config.toml" ]]; then
     install -Dm640 data/config/config.example.toml \

@@ -81,10 +81,13 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
     from dbus_fast.aio import MessageBus
 
     from .authz import PolkitAuthorizer
-    from .dbus_service import BUS_NAME, OBJECT_PATH, RemoteBackupInterface
+    from .dbus_service import BUS_NAME, OBJECT_PATH, RemoteBackupInterface, remember_caller
 
     bus_type = BusType.SESSION if args.session_bus else BusType.SYSTEM
     bus = await MessageBus(bus_type=bus_type).connect()
+    # Before anything is exported: every call must reach polkit with its
+    # caller, never with the daemon itself (see authz.py).
+    bus.add_message_handler(remember_caller)
 
     authorizer = PolkitAuthorizer(bus=bus, enabled=not args.no_polkit)
     interface = RemoteBackupInterface(manager, authorizer)

@@ -243,6 +243,12 @@ any active session, restoring requires admin authentication, and changing
 settings requires admin. Adjust
 `/usr/share/polkit-1/actions/org.btrfs.remotebackup.policy` to taste.
 
+polkit is asked about the calling client (its bus name), so the rules apply to
+whoever calls: a user logged in over SSH has no active session and is refused
+unless they use `sudo` or the policy allows inactive sessions. If polkit cannot
+answer, the request is refused; on a system without polkit start the daemon
+with `--no-polkit` instead.
+
 The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
 Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
 is more than two days old.
