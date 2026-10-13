@@ -77,6 +77,10 @@ entries (which subvolumes to protect) and the `[destination]` block (where they
 go). [`data/config/config.example.toml`](data/config/config.example.toml) is the
 full schema.
 
+A snapshot never includes nested subvolumes. In the local snapshot a nested
+subvolume appears as an empty directory, and the backup does not contain it at
+all. To back up a nested subvolume, add it as a `[[source]]` of its own.
+
 The daemon picks up an edited file without a restart: the next status poll,
 backup or restore request reloads it while no backup is running, and a changed
 destination is checked again right away. A file that fails to load is logged
@@ -427,7 +431,9 @@ A few behaviours are deliberate and worth knowing about:
   inventory, with tiers from hourly to yearly. Deleting is always the last step,
   and the snapshot just created is never a candidate.
 - **Send and receive are checked independently**, so a failing sender is
-  distinguishable from a failing receiver in the logs.
+  distinguishable from a failing receiver in the logs. The stage that failed
+  first is named first: a killed sender leaves the receiver with a truncated
+  stream, and that is not reported as a receive error.
 - **`flock` guards concurrent runs**, so the lock disappears with the process —
   no stale lock files and no PID reuse.
 - **A full send is never implicit.** `allow_full_send` decides whether one may

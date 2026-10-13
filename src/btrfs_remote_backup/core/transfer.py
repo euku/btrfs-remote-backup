@@ -64,26 +64,28 @@ class TransferResult:
         return self.send_returncode == 0 and self.receive_returncode == 0
 
     def describe(self) -> str:
-        """One failure message, receive first, keeping both stages apart.
+        """One failure message, the failing stage first, keeping both apart.
 
-        A receiver that dies makes the sender fail with SIGPIPE, so the
-        receive error is the cause and goes first.  btrfs prints its
-        ``At subvol …`` progress line before the real ``ERROR:`` line, and
-        status summaries show only the first line, so that noise is dropped.
+        A receiver that dies makes the sender fail with SIGPIPE: the receive
+        error is the cause and goes first.  A sender that fails on its own
+        (an error, or killed) leaves the receiver with a truncated stream
+        ("short read from stream"): then the send error is the cause.
+        Status summaries show only the first part, so the order decides
+        which stage the user is told about.  btrfs prints its ``At subvol …``
+        progress line before the real ``ERROR:`` line; that noise is dropped.
         """
-        details = []
-        if self.receive_returncode != 0:
-            details.append(
-                f"btrfs receive exited {self.receive_returncode}: "
-                f"{_error_lines(self.receive_stderr)}"
-            )
-        if self.send_returncode == -signal.SIGPIPE and self.receive_returncode != 0:
-            details.append("btrfs send stopped because the receiver exited")
-        elif self.send_returncode != 0:
-            details.append(
-                f"btrfs send exited {self.send_returncode}: {_error_lines(self.send_stderr)}"
-            )
-        return "; ".join(details)
+        receive = (
+            f"btrfs receive exited {self.receive_returncode}: "
+            f"{_error_lines(self.receive_stderr)}"
+        )
+        send = f"btrfs send exited {self.send_returncode}: {_error_lines(self.send_stderr)}"
+        if self.send_returncode == 0:
+            return receive if self.receive_returncode != 0 else ""
+        if self.receive_returncode == 0:
+            return send
+        if self.send_returncode == -signal.SIGPIPE:
+            return f"{receive}; btrfs send stopped because the receiver exited"
+        return f"{send}; {receive}"
 
 
 def _error_lines(stderr: str) -> str:
