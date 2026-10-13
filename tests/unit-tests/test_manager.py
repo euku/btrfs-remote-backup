@@ -112,6 +112,29 @@ def test_failed_run_sets_error(manager, monkeypatch):
     assert "disk on fire" in manager.status.last_error
 
 
+def test_unreachable_destination_fails_the_run_instead_of_escaping(manager, monkeypatch):
+    # Regression (system test S2 test_changed_host_key_stops_backup): the
+    # retention policy was sent before the jobs ran, so an SSH failure (a
+    # changed host key) escaped the manager: no history entry, and the daemon
+    # stayed "running".  It must fail the run, before any snapshot is taken.
+    from btrfs_remote_backup.core.btrfs import Btrfs
+    from btrfs_remote_backup.core.remote import LocalDestination
+    from btrfs_remote_backup.errors import RemoteError
+
+    def unreachable(self, policy):
+        raise RemoteError("Host key verification failed.")
+
+    monkeypatch.setattr(Btrfs, "is_subvolume", lambda self, path: True)
+    monkeypatch.setattr(LocalDestination, "check_reachable", lambda self: [])
+    monkeypatch.setattr(LocalDestination, "set_retention", unreachable)
+    [result] = manager.run_sync()
+    assert result.status == "failed"
+    assert "Host key verification failed." in result.message
+    assert manager.status.state == DaemonState.ERROR
+    assert not manager.is_running
+    assert not (manager.config.snapshot_base / "home").exists()
+
+
 def test_failed_command_summary_keeps_its_cause(manager, monkeypatch):
     # Regression: the status showed only "command failed (1): mkdir -p ..." and
     # dropped mkdir's "Read-only file system" from the next line.

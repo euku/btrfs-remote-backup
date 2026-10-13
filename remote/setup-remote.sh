@@ -136,7 +136,11 @@ keep_yearly=$KEEP_YEARLY
 EOF
 
 SUDOERS_FILE="/etc/sudoers.d/btrfs-remote-backup"
+# sudo resets the environment.  Keeping SSH_ORIGINAL_COMMAND lets the receiver
+# see, and refuse, a remote command the client asked for; it only tests the
+# variable for emptiness.
 write_atomic "$SUDOERS_FILE" 0440 <<EOF
+Defaults!$HELPER_DEST env_keep += "SSH_ORIGINAL_COMMAND"
 $BACKUP_USER ALL=(root) NOPASSWD: $HELPER_DEST --stdio
 EOF
 if command -v visudo >/dev/null 2>&1; then

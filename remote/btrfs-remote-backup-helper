@@ -2,7 +2,10 @@
 # Canonical, forced-command receiver for btrfs-remote-backup.
 #
 # The SSH key is installed with:
-#   command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",restrict
+#   command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",
+#   no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc
+# and the sudoers rule keeps SSH_ORIGINAL_COMMAND, so a requested remote
+# command reaches this script and is refused.
 #
 # The client sends a BRB/1 frame on stdin.  It never sends a remote shell
 # command, a filesystem path, sudo, or an arbitrary btrfs verb.  This helper is
@@ -16,7 +19,7 @@ PROTOCOL="BRB/1"
 # on every significant change: PATCH for fixes, MINOR for compatible additions,
 # MAJOR for breaking changes.  The client compares it against the versions it
 # expects (see core/remote.py) and warns or refuses to back up.
-HELPER_VERSION="1.2.1"
+HELPER_VERSION="1.2.2"
 CONFIG_FILE="/etc/btrfs-remote-backup/receiver.conf"
 BACKUP_ROOT=""
 RETENTION_FILE="/etc/btrfs-remote-backup/retention.conf"
@@ -52,11 +55,21 @@ fail() {
 }
 
 # Only protocol tokens reach path construction.  Slashes, whitespace, shell
-# syntax and dot components are rejected before a path is created.
+# syntax and dot components are rejected before a path is created; a token is
+# at most one file name long (NAME_MAX).
 valid_token() {
     local value=${1:-}
     [[ -n "$value" && "$value" != "." && "$value" != ".." ]] || return 1
+    [[ ${#value} -le 255 ]] || return 1
     [[ "$value" =~ ^[A-Za-z0-9._:-]+$ ]]
+}
+
+# `command -v` also reports a file that is not executable; HELLO must only
+# advertise zstd when a RECEIVE could really use it.
+zstd_available() {
+    local path
+    path=$(command -v zstd 2>/dev/null) || return 1
+    [[ -f "$path" && -x "$path" ]]
 }
 
 load_config() {
@@ -218,7 +231,7 @@ receive_stream() {
 
     local receive_status=0
     if [[ "$compression" == "zstd" ]]; then
-        command -v zstd >/dev/null 2>&1 || fail "zstd is not installed"
+        zstd_available || fail "zstd is not installed"
         set +e
         zstd -d -c | btrfs receive -- "$incoming_dir"
         receive_status=${PIPESTATUS[1]}
@@ -302,7 +315,15 @@ prune_source() {
     if ((${#names[@]})); then
         mapfile -t names < <(printf '%s\n' "${names[@]}" | sort -r)
     fi
+    local newest=1
     for name in "${names[@]}"; do
+        # The newest snapshot is never pruned, whatever the policy and however
+        # old it is: it is the latest backup, and the parent of the next
+        # incremental send (the client protects it the same way).
+        if (( newest )); then
+            newest=0
+            continue
+        fi
         stamp=$(date -d "${name:0:10} ${name:11:2}:${name:14:2}:${name:17:2}" +%s 2>/dev/null || true)
         [[ "$stamp" =~ ^[0-9]+$ ]] || continue
         age=$((now - stamp))
@@ -354,18 +375,27 @@ run_stdio() {
     [[ -z "${SSH_ORIGINAL_COMMAND:-}" ]] || fail "remote commands are not accepted"
     load_config
     local line
-    IFS= read -r line || fail "missing protocol frame"
+    # A frame is at most 64 KiB; read one byte more to detect a longer one.
+    IFS= read -r -n 65537 line || fail "missing protocol frame"
+    [[ ${#line} -le 65536 ]] || fail "protocol frame too long"
     local -a fields
     IFS=$'\t' read -r -a fields <<< "$line"
     [[ ${#fields[@]} -ge 2 && ${fields[0]} == "$PROTOCOL" ]] || fail "malformed protocol frame"
     local operation=${fields[1]}
+    # Every field is a token.  Checked here, in the main shell, so a refusal
+    # is always answered with an ERROR frame (a check inside a command
+    # substitution would only end that subshell, and its frame be lost).
+    local field
+    for field in "${fields[@]:2}"; do
+        valid_token "$field" || fail "invalid protocol field"
+    done
     case "$operation" in
         HELLO)
             [[ ${#fields[@]} -eq 2 ]] || fail "HELLO takes no arguments"
             btrfs filesystem usage -- "$BACKUP_ROOT" >/dev/null 2>&1 \
                 || fail "destination is not a usable Btrfs filesystem"
             local capabilities="-"
-            command -v zstd >/dev/null 2>&1 && capabilities="zstd"
+            zstd_available && capabilities="zstd"
             respond HELLO 1 "$capabilities" "$HELPER_VERSION"
             ;;
         PREPARE)

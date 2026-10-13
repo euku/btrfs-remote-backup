@@ -390,7 +390,12 @@ rule, a forced SSH key, and the destination prune timer. Normal backup sessions
 run `/usr/local/libexec/btrfs-remote-backup-receiver --stdio` with no remote
 shell command. The receiver speaks the versioned `BRB/1` protocol and constructs
 every destination path below the configured root; the client cannot select a
-root, invoke Btrfs, or delete an arbitrary path.
+root, invoke Btrfs, or delete an arbitrary path. The sudoers rule keeps
+`SSH_ORIGINAL_COMMAND`, so a remote command requested with the backup key is
+seen and refused instead of being silently ignored. The receiver's prune, and
+the daily prune timer on the backup host, never delete a source's newest
+snapshot: it is the latest backup and the parent of the next incremental send,
+even when the client has been offline longer than the policy covers.
 
 For a source checkout, the same installer can be run by an administrator with
 an explicitly supplied public key and receiver asset:
@@ -407,6 +412,8 @@ the start of each backup the application reads it from the `HELLO` response:
 an outdated helper only produces a warning, while a helper below
 `MINIMUM_HELPER_VERSION` (set in `core/remote.py` for critical or breaking
 changes) stops the backup. In both cases run the remote setup again to update it.
+This release requires receiver 1.2.2: older receivers could prune the newest
+snapshot. Run the remote setup again once after updating.
 
 Setup also leaves `UNINSTALL.txt` and `uninstall-btrfs-remote-backup.sh` in the
 home directory of the `btrfs-backup` account. Run the script with `sudo` to

@@ -424,10 +424,6 @@ class JobManager:
 
         try:
             with RunLock(self.config.lock_path), StateStore(self.config.state_path) as state:
-                # Persist the policy on a remote destination before the first
-                # stream.  This makes the first backup honor the user's setup
-                # choice instead of silently using a remote default.
-                destination.set_retention(self.config.retention)
                 for source in self._selected(names):
                     if self._control.cancelled:
                         log.info("run cancelled before %s", source.name)

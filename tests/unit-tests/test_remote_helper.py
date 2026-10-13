@@ -286,7 +286,7 @@ def test_retention_change_and_refusals_are_logged(tmp_path):
     assert refused.returncode != 0
     lines = journal_lines(tmp_path)
     assert any("retention set: keep_all_hours=1" in line for line in lines)
-    assert any("user.err" in line and "invalid source id" in line for line in lines)
+    assert any("user.err" in line and "invalid protocol field" in line for line in lines)
 
 
 def test_receiver_works_without_logger(tmp_path):
@@ -313,3 +313,66 @@ def test_send_stream_stays_binary_clean_while_logging(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout == b"BTRFS-STREAM"
     assert any("sending snapshot 2026-09-05_11-00-00" in line for line in journal_lines(tmp_path))
+
+
+def test_every_refusal_is_answered_with_an_error_frame(tmp_path):
+    # Regression (system test S2 test_invalid_tokens_rejected): a token check
+    # inside a command substitution ended only that subshell, so the client got
+    # no ERROR frame -- just a non-zero exit and a stderr line.
+    script, env = isolated_helper(tmp_path)
+    for frame in (
+        b"BRB/1\tPREPARE\t..\n",
+        b"BRB/1\tPREPARE\tfoo;id\n",
+        b"BRB/1\tSTAT\thome\t../../etc\n",
+        b"BRB/1\tINVENTORY\t.\n",
+        b"BRB/1\tPRUNE\t..\n",
+        b"BRB/1\tPREPARE\t" + b"a" * 256 + b"\n",
+    ):
+        result = run_helper(script, env, frame, "--stdio")
+        assert result.returncode != 0, frame
+        assert result.stdout.startswith(b"BRB/1\tERROR\t"), (frame, result.stdout)
+    assert list((tmp_path / "root").iterdir()) == []
+
+
+def test_overlong_frame_is_refused(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    result = run_helper(script, env, b"BRB/1\tPREPARE\t" + b"a" * 70_000 + b"\n", "--stdio")
+    assert result.returncode != 0
+    assert result.stdout.startswith(b"BRB/1\tERROR\t")
+    assert b"protocol frame too long" in result.stderr
+    assert list((tmp_path / "root").iterdir()) == []
+
+
+def test_prune_never_deletes_the_newest_snapshot(tmp_path):
+    # Regression (system test S2 test_remote_retention_keeps_the_newest_snapshot):
+    # a policy that keeps nothing, or a prune timer running while the client
+    # was offline for longer than the policy covers, deleted every snapshot.
+    script, env = isolated_helper(tmp_path)
+    (tmp_path / "etc" / "retention.conf").write_text(
+        "keep_all_hours=0\nkeep_hourly=0\nkeep_daily=0\n"
+        "keep_weekly=0\nkeep_monthly=0\nkeep_yearly=0\n"
+    )
+    source = tmp_path / "root" / "home"
+    for name in ("2020-01-01_00-00-00", "2020-01-02_00-00-00", "2020-01-03_00-00-00"):
+        (source / name).mkdir(parents=True)
+    result = run_helper(script, env, b"BRB/1\tPRUNE\thome\n", "--stdio")
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in source.iterdir()) == ["2020-01-03_00-00-00"]
+
+
+def test_hello_does_not_advertise_an_unusable_zstd(tmp_path):
+    # `command -v` also reports a file that is not executable.
+    script, env = isolated_helper(tmp_path)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for directory in env["PATH"].split(":"):
+        if not Path(directory).is_dir():
+            continue
+        for tool in Path(directory).iterdir():
+            if tool.name != "zstd" and not (tools / tool.name).exists():
+                (tools / tool.name).symlink_to(tool)
+    (tools / "zstd").write_text("not executable\n")
+    (tools / "zstd").chmod(0o644)
+    result = run_helper(script, dict(env, PATH=str(tools)), b"BRB/1\tHELLO\n", "--stdio")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split(b"\t")[3] == b"-"
