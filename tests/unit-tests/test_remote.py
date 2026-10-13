@@ -74,7 +74,8 @@ def test_helper_version_current_has_no_warning(runner, tmp_path):
     assert dest.helper_version == EXPECTED_HELPER_VERSION
 
 
-def test_helper_without_version_warns_to_rerun_setup(runner, tmp_path):
+def test_helper_without_version_warns_to_rerun_setup(monkeypatch, runner, tmp_path):
+    monkeypatch.setattr(remote_module, "MINIMUM_HELPER_VERSION", "1.0.0")
     runner.expect("ssh -T", stdout="BRB/1\tHELLO\t1\tzstd\n")
     warnings = SshDestination(ssh_config(tmp_path), runner).check_reachable()
     assert len(warnings) == 1 and "setup again" in warnings[0]
@@ -84,6 +85,13 @@ def test_helper_below_minimum_is_refused(monkeypatch):
     monkeypatch.setattr(remote_module, "MINIMUM_HELPER_VERSION", "1.1.0")
     with pytest.raises(RemoteError, match="too old.*setup again"):
         check_helper_version("1.0.5")
+
+
+def test_helper_that_cannot_read_subvolume_uuids_is_refused():
+    # Before 1.2.1 the receiver listed no snapshots and failed every receive,
+    # which the client misreported as "a full send is required".
+    with pytest.raises(RemoteError, match="too old.*setup again"):
+        check_helper_version("1.2.0")
 
 
 def test_helper_with_newer_major_is_refused():

@@ -16,7 +16,7 @@ PROTOCOL="BRB/1"
 # on every significant change: PATCH for fixes, MINOR for compatible additions,
 # MAJOR for breaking changes.  The client compares it against the versions it
 # expects (see core/remote.py) and warns or refuses to back up.
-HELPER_VERSION="1.2.0"
+HELPER_VERSION="1.2.1"
 CONFIG_FILE="/etc/btrfs-remote-backup/receiver.conf"
 BACKUP_ROOT=""
 RETENTION_FILE="/etc/btrfs-remote-backup/retention.conf"
@@ -102,8 +102,13 @@ snapshot_dir() {
 
 received_field() {
     local path=$1 field=$2
+    # Real output indents every field with a tab ("\tUUID: \t\t\t<uuid>"), so
+    # the key is trimmed before comparing; otherwise no field ever matches and
+    # every snapshot looks unreadable.
     btrfs subvolume show -- "$path" 2>/dev/null \
-        | awk -F': *' -v wanted="$field" '$1 == wanted {print $2; exit}'
+        | awk -F':[[:space:]]*' -v wanted="$field" '
+            { key = $1; sub(/^[[:space:]]+/, "", key) }
+            key == wanted { value = $2; sub(/[[:space:]]+$/, "", value); print value; exit }'
 }
 
 uuid_field() {

@@ -41,11 +41,13 @@ RECEIVER_PROTOCOL = "BRB/1"
 
 # Version of ``remote/btrfs-remote-backup-helper`` this release is built for.
 # A helper older than this works but lacks improvements: the user is warned.
-EXPECTED_HELPER_VERSION = "1.2.0"
+EXPECTED_HELPER_VERSION = "1.2.1"
 # Oldest helper that is still safe to use.  Raise this when a change to the
 # helper or the protocol is critical or breaking; backups then stop until the
 # remote setup is run again.  A helper that reports no version is 1.0.0.
-MINIMUM_HELPER_VERSION = "1.0.0"
+# Helpers before 1.2.1 could not parse the tab-indented `btrfs subvolume show`
+# output: they listed no snapshots and failed every receive after the transfer.
+MINIMUM_HELPER_VERSION = "1.2.1"
 LEGACY_HELPER_VERSION = "1.0.0"
 _UPDATE_HINT = "run the remote setup again to update the helper"
 

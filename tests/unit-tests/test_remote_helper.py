@@ -23,9 +23,12 @@ case "$1 ${2:-}" in
   "filesystem usage") exit 0 ;;
   "subvolume show")
     path="${@: -1}"
-    echo "Name: $(basename -- "$path")"
-    echo "UUID: local-uuid"
-    echo "Received UUID: source-uuid"
+    # Mirror the real layout: the path, then tab-indented, tab-aligned fields.
+    printf '%s\n' "${path#/}"
+    printf '\tName: \t\t\t%s\n' "$(basename -- "$path")"
+    printf '\tUUID: \t\t\tlocal-uuid\n'
+    printf '\tParent UUID: \t\t-\n'
+    printf '\tReceived UUID: \t\tsource-uuid\n'
     ;;
   "subvolume snapshot")
     target="${@: -1}"
@@ -188,7 +191,9 @@ def test_inventory_emits_only_verified_final_subvolumes(tmp_path):
     (source / "not-a-snapshot").mkdir()
     result = run_helper(script, env, b"BRB/1\tINVENTORY\thome\n", "--stdio")
     assert result.returncode == 0
-    assert b"SNAPSHOT\t2026-09-05_11-00-00" in result.stdout
+    # The UUIDs come from the tab-indented `subvolume show` output; a parser
+    # that misses them drops the snapshot and every incremental needs a full send.
+    assert b"SNAPSHOT\t2026-09-05_11-00-00\tlocal-uuid\tsource-uuid\n" in result.stdout
     assert b"incoming" not in result.stdout
     assert b"not-a-snapshot" not in result.stdout
     assert result.stdout.rstrip().endswith(b"BRB/1\tEND")
@@ -212,7 +217,7 @@ def test_receive_rejects_uuid_collision(tmp_path):
     # The fake reports a different received UUID for this collision.
     fake = next(path for path in (tmp_path / "bin").iterdir() if path.name == "btrfs")
     fake.write_text(
-        FAKE_BTRFS.replace('echo "Received UUID: source-uuid"', 'echo "Received UUID: other-uuid"')
+        FAKE_BTRFS.replace("Received UUID: \\t\\tsource-uuid", "Received UUID: \\t\\tother-uuid")
     )
     payload = b"BRB/1\tRECEIVE\thome\t2026-09-05_11-00-00\tsource-uuid\tnone\n"
     result = run_helper(script, env, payload, "--stdio")
