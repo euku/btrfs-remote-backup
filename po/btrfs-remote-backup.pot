@@ -2842,17 +2842,17 @@ msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
-msgid "restore failed: send={send} receive={receive} {detail}"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
-#, python-brace-format
 msgid "invalid snapshot path: {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
 msgid "not a directory inside the snapshot: {path}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "restore failed: send={send} receive={receive} {detail}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py

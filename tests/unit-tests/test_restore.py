@@ -180,3 +180,89 @@ def test_remote_mount_requires_sshfs(tmp_path, monkeypatch):
     with pytest.raises(RestoreError, match="sshfs is required"):
         with SnapshotMount(destination, Path("/mnt/b/home/x")):
             pass
+
+
+def test_file_restore_keeps_holes(service, tmp_path, monkeypatch):
+    # Regression (system test S4 test_restore_sparse_file): rsync without
+    # --sparse wrote a sparse disk image out in full.
+    calls: list[list[str]] = []
+    real_run = service.runner.run
+
+    def run(argv, **kwargs):
+        if argv[0] == "rsync":
+            calls.append(argv)
+            return None
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(service.runner, "run", run)
+    service.restore_paths("home", SNAP, ["photo.jpg"], tmp_path / "restored")
+    [argv] = calls
+    assert argv[0] == "rsync" and "--sparse" in argv and "-aHAX" in argv
+
+
+def test_restore_subvolume_beside_the_local_snapshot_of_the_same_name(setup, monkeypatch):
+    # Regression (system test S4 test_restore_subvolume_roundtrip): btrfs
+    # receive names the subvolume after the snapshot, and the local snapshot
+    # of that name -- the next send parent -- usually still exists.
+    from btrfs_remote_backup.core import transfer
+
+    config, _snapshot = setup
+    local = config.snapshot_base / "home" / SNAP
+    local.mkdir(parents=True)
+    received_into: list[Path] = []
+
+    def fake_pipeline(stages, runner, **kwargs):
+        target = Path(stages[-1][-1])
+        received_into.append(target)
+        (target / SNAP).mkdir()
+        return transfer.TransferResult(0, 0, "", "")
+
+    service = RestoreService(config, Runner())
+    real_run = service.runner.run
+
+    def fake_btrfs(argv, **kwargs):
+        if argv[:3] not in (["btrfs", "subvolume", "snapshot"],
+                            ["btrfs", "subvolume", "delete"]):
+            return real_run(argv, **kwargs)
+        if argv[2] == "snapshot":
+            Path(argv[-1]).mkdir()
+        elif argv[2] == "delete":
+            Path(argv[-1]).rmdir()
+        return None
+
+    monkeypatch.setattr(transfer, "run_pipeline", fake_pipeline)
+    monkeypatch.setattr(service.runner, "run", fake_btrfs)
+    restored = service.restore_subvolume("home", SNAP)
+    assert restored == config.snapshot_base / "home" / f"{SNAP}-restored"
+    assert restored.is_dir() and local.is_dir()
+    [staging] = received_into
+    assert staging.parent == config.snapshot_base / "home" and not staging.exists()
+
+
+def test_failed_subvolume_restore_leaves_nothing_behind(setup, monkeypatch):
+    from btrfs_remote_backup.core import transfer
+
+    config, _snapshot = setup
+    deleted: list[str] = []
+
+    def failing_pipeline(stages, runner, **kwargs):
+        (Path(stages[-1][-1]) / SNAP).mkdir()  # a partial receive
+        return transfer.TransferResult(0, 1, "", "ERROR: short read")
+
+    service = RestoreService(config, Runner())
+    real_run = service.runner.run
+
+    def fake_run(argv, **kwargs):
+        if argv[:3] != ["btrfs", "subvolume", "delete"]:
+            return real_run(argv, **kwargs)
+        deleted.append(argv[-1])
+        Path(argv[-1]).rmdir()
+        return None
+
+    monkeypatch.setattr(transfer, "run_pipeline", failing_pipeline)
+    monkeypatch.setattr(service.runner, "run", fake_run)
+    with pytest.raises(RestoreError, match="restore failed"):
+        service.restore_subvolume("home", SNAP)
+    assert len(deleted) == 1
+    assert list((config.snapshot_base / "home").iterdir()) == []

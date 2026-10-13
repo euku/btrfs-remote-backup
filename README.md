@@ -214,7 +214,10 @@ sudo btrfs-remote-backup bootstrap /mnt/new-root      # bare metal, from a live 
 
 By default `restore` copies into `~/Restored <snapshot>/` rather than
 overwriting the originals; pass `--target` to choose a location or `--overwrite`
-to restore in place. Most people will use the GUI browser or Dolphin service menu instead.
+to restore in place. Owners, permissions, ACLs, extended attributes, hardlinks
+and holes in sparse files are kept. `restore-subvolume` creates
+`<snapshot>-restored` next to the local snapshots, also while the local
+snapshot of that name still exists. Most people will use the GUI browser or Dolphin service menu instead.
 
 ### Scheduling
 

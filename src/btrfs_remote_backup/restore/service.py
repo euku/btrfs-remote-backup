@@ -243,7 +243,9 @@ class RestoreService:
     def _copy(self, origin: Path, target: Path, *, overwrite: bool) -> None:
         if shutil.which("rsync"):
             source_arg = f"{origin}/" if origin.is_dir() else str(origin)
-            argv = ["rsync", "-aHAX", "--info=progress2"]
+            # --sparse: btrfs send/receive keeps holes, so must the copy, or a
+            # sparse disk image is written out in full.
+            argv = ["rsync", "-aHAX", "--sparse", "--info=progress2"]
             if not overwrite:
                 argv.append("--ignore-existing")
             argv += [source_arg, str(target)]
@@ -272,25 +274,40 @@ class RestoreService:
             raise RestoreError(
                 Translatable("restore target already exists: {path}", path=received)
             )
+        # btrfs receive names the subvolume after the snapshot, and the local
+        # snapshot of that name usually still exists (it is the next send
+        # parent).  Receive into a private staging directory instead.
+        staging = Path(tempfile.mkdtemp(prefix=f".restore-{name}-", dir=target_dir))
+        produced = staging / name
 
         send_argv = self._remote_send_argv(snapshot)
-        receive_argv = ["btrfs", "receive", str(target_dir)]
+        receive_argv = ["btrfs", "receive", str(staging)]
         from ..core.transfer import run_pipeline
 
         log.info("restoring %s/%s into %s", source, name, target_dir)
-        result = run_pipeline([send_argv, receive_argv], self.runner)
-        if not result.ok:
-            raise RestoreError(
-                Translatable(
-                    "restore failed: send={send} receive={receive} {detail}",
-                    send=result.send_returncode,
-                    receive=result.receive_returncode,
-                    detail=result.receive_stderr,
+        try:
+            result = run_pipeline([send_argv, receive_argv], self.runner)
+            if not result.ok:
+                raise RestoreError(
+                    Translatable(
+                        "restore failed: send={send} receive={receive} {detail}",
+                        send=result.send_returncode,
+                        receive=result.receive_returncode,
+                        detail=result.receive_stderr,
+                    )
                 )
+            # A read-only subvolume cannot move to another directory (its ".."
+            # would change), so publish a read-only snapshot of it instead.
+            self.runner.run(
+                ["btrfs", "subvolume", "snapshot", "-r", str(produced), str(received)]
             )
-        produced = target_dir / name
-        if produced.exists() and not received.exists():
-            produced.rename(received)
+        finally:
+            if produced.exists():
+                self.runner.run(["btrfs", "subvolume", "delete", str(produced)], check=False)
+            try:
+                staging.rmdir()
+            except OSError:
+                log.warning("could not remove the restore staging directory %s", staging)
         return received
 
     def _remote_send_argv(self, snapshot: Path) -> list[str]:
