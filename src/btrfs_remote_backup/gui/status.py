@@ -722,16 +722,16 @@ class StatusWindow:  # pragma: no cover - requires a display
         asyncio.get_event_loop().create_task(self._run_remote_setup())
 
     async def _run_remote_setup(self) -> None:
-        from .config_source import load_config_for_update
         from .remote_setup import (
             RemoteSetupWizard,
+            load_config_for_setup,
             run_guarded_remote_setup,
             save_setup_result,
         )
 
         # Read the current (root-owned) configuration first, so the setup only
         # replaces the destination and retention instead of the whole file.
-        base, problem = await load_config_for_update(self.client)
+        base, problem = await load_config_for_setup(self.client)
 
         def run_wizard() -> bool:
             from PyQt6.QtWidgets import QMessageBox

@@ -702,6 +702,67 @@ def test_unreadable_config_without_daemon_is_an_error_not_defaults(tmp_path, mon
     assert "not connected" in problem
 
 
+class _StoppedDaemonClient(_ConfigClient):
+    """A client whose daemon is down until something starts it."""
+
+    def __init__(self) -> None:
+        super().__init__(VALID_TOML)
+        self.connected = False
+        self.running = False
+
+    async def connect(self) -> None:
+        if not self.running:
+            raise RuntimeError(
+                "The name org.btrfs.RemoteBackup1 was not provided by any .service files"
+            )
+        self.connected = True
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_setup_starts_a_stopped_daemon_to_read_the_config(tmp_path, monkeypatch, starts):
+    """Regression: with the daemon stopped, the remote setup offered to
+    replace the whole configuration instead of starting the daemon."""
+    import asyncio
+
+    from btrfs_remote_backup.gui import auth_helper
+    from btrfs_remote_backup.gui.remote_setup import load_config_for_setup
+
+    _unreadable(tmp_path, monkeypatch)
+    client = _StoppedDaemonClient()
+
+    async def restart(c):
+        c.running = starts
+        if starts:
+            await c.connect()
+        return starts
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_and_connect", restart)
+    config, problem = asyncio.run(load_config_for_setup(client))
+    if starts:
+        assert problem == ""
+        assert config.destination.path == Path("/mnt/b")
+    else:
+        assert config is None
+        assert "was not provided" in problem
+
+
+def test_setup_does_not_restart_a_running_daemon_for_a_bad_config(tmp_path, monkeypatch):
+    import asyncio
+
+    from btrfs_remote_backup.gui import auth_helper
+    from btrfs_remote_backup.gui.remote_setup import load_config_for_setup
+
+    _unreadable(tmp_path, monkeypatch)
+
+    async def restart(_c):
+        raise AssertionError("a reachable daemon must not be restarted")
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_and_connect", restart)
+    config, problem = asyncio.run(load_config_for_setup(_ConfigClient("not toml [")))
+    assert config is None
+    assert "invalid TOML" in problem
+
+
 def test_missing_config_is_reported_as_missing(tmp_path):
     import asyncio
 
