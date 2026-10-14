@@ -81,6 +81,18 @@ def test_browse_subdirectory(service):
     assert entries[1].path == "Documents/report.txt"
 
 
+def test_browse_lists_symlinks_as_links(setup):
+    config, snapshot = setup
+    (snapshot / "docs-link").symlink_to("Documents")
+    (snapshot / "dangling").symlink_to("/nonexistent/target")
+    entries = RestoreService(config, Runner()).browse("home", SNAP)
+    # A link to a folder is not browsed into, and a dangling one still shows.
+    assert [(e.name, e.as_dict()["type"]) for e in entries] == [
+        ("Documents", "dir"), ("dangling", "link"), ("docs-link", "link"),
+        ("photo.jpg", "file"),
+    ]
+
+
 def test_browse_unknown_snapshot_is_rejected(service):
     with pytest.raises(RestoreError, match="no snapshot"):
         service.browse("home", "2099-01-01_00-00-00")
@@ -289,8 +301,8 @@ def remote(tmp_path, monkeypatch):
 
 def test_browse_remote_lists_through_the_receiver(remote):
     entries = remote.browse("home", SNAP)
-    assert [(e.name, e.is_dir) for e in entries] == [
-        ("Documents", True), ("abs-link", False), ("photo.jpg", False),
+    assert [(e.name, e.kind) for e in entries] == [
+        ("Documents", "dir"), ("abs-link", "link"), ("photo.jpg", "file"),
     ]
     docs = remote.browse("home", SNAP, "/Documents/")
     assert [e.path for e in docs] == [

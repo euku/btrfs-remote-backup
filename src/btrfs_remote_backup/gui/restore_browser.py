@@ -52,6 +52,21 @@ def format_entry_size(entry: dict[str, str]) -> str:
         return ""
 
 
+def format_entry_modified(entry: dict[str, str], now: datetime | None = None) -> str:
+    """The entry's mtime, written like the snapshot list beside it."""
+    modified = entry.get("modified", "")
+    return format_snapshot_label(modified, now) if modified else ""
+
+
+# Freedesktop icon names, so the entries look as they do in Dolphin.
+_ENTRY_ICONS = {"dir": "folder", "link": "inode-symlink"}
+
+
+def entry_icon_name(entry: dict[str, str]) -> str:
+    """Theme icon for an entry ("" for a plain file: no icon)."""
+    return _ENTRY_ICONS.get(entry.get("type", ""), "")
+
+
 def parent_path(path: str) -> str:
     """Parent of a snapshot-relative path ('' at the root)."""
     path = path.strip("/")
@@ -138,6 +153,7 @@ class RestoreBrowser:  # pragma: no cover - requires a display
     ) -> None:
         """``source``/``path`` open the browser at a folder (e.g. from
         Dolphin); ``select`` names an entry there to select."""
+        from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import (
             QComboBox,
             QHBoxLayout,
@@ -158,6 +174,10 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         self.snapshot_list = QListWidget()
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels([_("Name"), _("Size"), _("Modified")])
+        self.tree.setRootIsDecorated(False)  # a flat listing: no expander gap
+        self.tree.headerItem().setTextAlignment(
+            1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.path_label = QLabel("/")
         self.up_button = QPushButton(_("Up"))
@@ -186,7 +206,10 @@ class RestoreBrowser:  # pragma: no cover - requires a display
 
         self.current_source = ""
         self.current_snapshot = ""
-        self.current_path = path.strip("/")
+        # The folder shown, and the folder the user navigated to: when the
+        # latter is missing from a snapshot the browser shows the nearest
+        # folder above it, but tries it again in the next snapshot picked.
+        self.current_path = self.wanted_path = path.strip("/")
         self._initial_source = source
         self._select = select
 
@@ -224,14 +247,14 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         if self._initial_source in sources:
             self.source_box.setCurrentText(self._initial_source)
         else:  # the path belongs to a source the daemon does not list
-            self.current_path = ""
+            self.current_path = self.wanted_path = ""
             self._select = ""
         self.source_box.blockSignals(False)
         if sources:
             self._load_source(self.source_box.currentText())
 
     def _on_source_changed(self, source: str) -> None:
-        self.current_path = ""
+        self.current_path = self.wanted_path = ""
         self._select = ""
         self._load_source(source)
 
@@ -259,10 +282,13 @@ class RestoreBrowser:  # pragma: no cover - requires a display
     def _on_snapshot_changed(self, row: int) -> None:
         if 0 <= row < len(self._snapshots):
             self.current_snapshot = self._snapshots[row]["name"]
+            self.current_path = self.wanted_path
             asyncio.get_event_loop().create_task(self._load_tree())
 
     async def _load_tree(self) -> None:
-        from PyQt6.QtWidgets import QTreeWidgetItem
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QIcon
+        from PyQt6.QtWidgets import QStyle, QTreeWidgetItem
 
         source, snapshot = self.current_source, self.current_snapshot
         self.tree.clear()
@@ -288,11 +314,22 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         ):
             return  # the user moved on meanwhile
         self.tree.clear()
+        style = self.widget.style()
+        fallbacks = {
+            "folder": style.standardIcon(QStyle.StandardPixmap.SP_DirIcon),
+            "inode-symlink": style.standardIcon(QStyle.StandardPixmap.SP_FileLinkIcon),
+        }
         for entry in sort_entries(entries):
             item = QTreeWidgetItem(
-                [entry["name"], format_entry_size(entry), entry.get("modified", "")]
+                [entry["name"], format_entry_size(entry), format_entry_modified(entry)]
             )
             item.setData(0, 0x0100, entry)
+            icon_name = entry_icon_name(entry)
+            if icon_name:
+                item.setIcon(0, QIcon.fromTheme(icon_name, fallbacks[icon_name]))
+            item.setTextAlignment(
+                1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
             self.tree.addTopLevelItem(item)
             if self._select and entry["name"] == self._select:
                 item.setSelected(True)
@@ -301,12 +338,12 @@ class RestoreBrowser:  # pragma: no cover - requires a display
     def _on_open(self, item: object) -> None:
         entry = item.data(0, 0x0100)
         if entry and entry.get("type") == "dir":
-            self.current_path = entry["path"]
+            self.current_path = self.wanted_path = entry["path"]
             self._select = ""
             asyncio.get_event_loop().create_task(self._load_tree())
 
     def _on_up(self) -> None:
-        self.current_path = parent_path(self.current_path)
+        self.current_path = self.wanted_path = parent_path(self.current_path)
         self._select = ""
         asyncio.get_event_loop().create_task(self._load_tree())
 

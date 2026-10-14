@@ -9,6 +9,8 @@ import pytest
 
 from btrfs_remote_backup.gui.history import format_run, status_icon
 from btrfs_remote_backup.gui.restore_browser import (
+    entry_icon_name,
+    format_entry_modified,
     format_entry_size,
     format_snapshot_label,
     is_missing_folder,
@@ -42,6 +44,26 @@ def test_snapshot_label_older_uses_full_date():
 
 def test_snapshot_label_passes_through_garbage():
     assert format_snapshot_label("not-a-date", NOW) == "not-a-date"
+
+
+def test_entry_modified_is_written_like_the_snapshot_list():
+    modified = datetime(2026, 8, 20, 22, 41, 7, 512000).isoformat()
+    entry = {"type": "file", "modified": modified}
+    assert format_entry_modified(entry, NOW) == format_snapshot_label(modified, NOW)
+    assert format_entry_modified(
+        {"modified": (NOW - timedelta(hours=1)).isoformat()}, NOW
+    ) == "Today, 11:00"
+
+
+def test_entry_without_modified_time_is_blank():
+    assert format_entry_modified({"type": "file"}, NOW) == ""
+
+
+@pytest.mark.parametrize(
+    "kind,icon", [("dir", "folder"), ("link", "inode-symlink"), ("file", ""), ("", "")]
+)
+def test_entry_icon_name(kind, icon):
+    assert entry_icon_name({"type": kind}) == icon
 
 
 def test_entries_sort_directories_first_then_case_insensitively():

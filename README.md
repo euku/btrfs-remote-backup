@@ -230,9 +230,11 @@ user's home and owned by them.
 In Dolphin, right-click a file or folder and choose **Restore previous
 versions…** (it runs `btrfs-remote-backup-tray --restore PATH`). The restore
 browser opens on its own, without a second tray icon, at the source that backs
-the path up: a folder shows its content, a file is selected in its folder. When
-that folder is not in the snapshot you pick (it is newer), the browser shows
-the nearest folder above it that is.
+the path up: a folder shows its content, a file is selected in its folder.
+Picking another snapshot keeps the folder you are in. When that folder is not
+in the snapshot you pick (it is newer), the browser shows the nearest folder
+above it that is, and returns to it in the next snapshot that has it. Symlinks
+are listed as links, never followed.
 
 ### Scheduling
 

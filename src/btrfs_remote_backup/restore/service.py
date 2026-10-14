@@ -25,6 +25,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from stat import S_ISDIR, S_ISLNK
 
 from ..config import Config
 from ..core.protocol import ProtocolError, normalize_snapshot_path
@@ -54,12 +55,21 @@ class FileEntry:
     is_dir: bool
     size: int
     modified: datetime
+    # A symlink is listed as the link itself, never followed (not even to a
+    # directory): that is what was backed up and what a restore recreates.
+    is_link: bool = False
+
+    @property
+    def kind(self) -> str:
+        if self.is_link:
+            return "link"
+        return "dir" if self.is_dir else "file"
 
     def as_dict(self) -> dict[str, str]:
         return {
             "name": self.name,
             "path": self.path,
-            "type": "dir" if self.is_dir else "file",
+            "type": self.kind,
             "size": str(self.size),
             "modified": self.modified.isoformat(),
         }
@@ -132,7 +142,7 @@ class RestoreService:
         entries: list[FileEntry] = []
         for child in target.iterdir():
             try:
-                stat = child.stat()
+                stat = child.lstat()
             except OSError:
                 continue
             relative = child.relative_to(root)
@@ -140,9 +150,10 @@ class RestoreService:
                 FileEntry(
                     name=child.name,
                     path=str(relative),
-                    is_dir=child.is_dir(),
+                    is_dir=S_ISDIR(stat.st_mode),
                     size=stat.st_size,
                     modified=datetime.fromtimestamp(stat.st_mtime),
+                    is_link=S_ISLNK(stat.st_mode),
                 )
             )
         return _sorted_entries(entries)
@@ -168,6 +179,7 @@ class RestoreService:
                     is_dir=entry.is_dir,
                     size=entry.size,
                     modified=datetime.fromtimestamp(entry.mtime),
+                    is_link=entry.kind == "l",
                 )
                 for entry in listed
             ]

@@ -1291,7 +1291,7 @@ def cmd_browse(args: argparse.Namespace, config: Config) -> int:
     service = RestoreService(config)
     entries = service.browse(args.source, args.snapshot, args.path)
     for entry in entries:
-        kind = "d" if entry.is_dir else "-"
+        kind = {"dir": "d", "link": "l"}.get(entry.kind, "-")
         size = "" if entry.is_dir else str(entry.size)
         print(f"{kind} {size:>12}  {entry.modified:%Y-%m-%d %H:%M}  {entry.path}")
     return 0
