@@ -132,8 +132,10 @@ The repo file `remote/btrfs-remote-backup-helper` is installed under the
    tokens (`[A-Za-z0-9._:-]+`, no `.`/`..`), builds every path below the root
    from root-owned `/etc/btrfs-remote-backup/receiver.conf`, rejects a
    non-empty `SSH_ORIGINAL_COMMAND`, and refuses configs that are not
-   root-owned or are group/other-writable. Never let the client choose a path,
-   a root, a btrfs verb, or a deletion target.
+   root-owned or are group/other-writable. Never let the client choose a root,
+   a btrfs verb, or a deletion target. The one exception for paths: `LIST` and
+   `ARCHIVE` take a read-only path *inside* a finished, read-only snapshot,
+   which the receiver resolves and confines itself (see Remote protocol).
 4. **Protocol lockstep.** The wire format in `core/protocol.py`/`core/remote.py`
    and `remote/btrfs-remote-backup-helper` must change together. On any
    significant helper change bump `HELPER_VERSION` in the helper (semver:
@@ -170,7 +172,10 @@ session carries exactly one request.
 **Framing.** One request line on stdin: tab-separated fields, newline
 terminated, at most 64 KiB, starting with `BRB/1` and the operation. Every
 field is a token (`[A-Za-z0-9._:-]+`, never `.`/`..`), so a frame can carry no
-path, whitespace, or free text. Responses use the same framing; error details
+whitespace or free text. The only path is the last field of `LIST`/`ARCHIVE`:
+a path inside a snapshot as URL-safe base64 without padding (`-` for the
+root), at most 4096 bytes decoded and exempt from the 255-byte token limit.
+Responses use the same framing; error details
 are URL-safe base64 in a single token (`BRB/1 ERROR <b64>`), and the receiver
 exits non-zero.
 
@@ -182,7 +187,9 @@ exits non-zero.
 | `STAT` | source, snapshot | `STAT <uuid> <received_uuid\|->` | |
 | `RECOVER` | source | `OK RECOVERED` | deletes everything below `incoming/` (interrupted transfers only) |
 | `RECEIVE` | source, snapshot, source UUID, `none\|zstd` | `OK RECEIVED <name>` or `OK ALREADY_COMPLETE <name>` | the raw (optionally zstd) send stream follows the header on stdin |
-| `SEND` | source, snapshot | raw `btrfs send` stream | restore path; no response line precedes the stream |
+| `SEND` | source, snapshot | raw `btrfs send` stream | subvolume restore; no response line precedes the stream |
+| `LIST` | source, snapshot, path | `DATA <b64>`… `END` | one directory; the DATA chunks are one base64 stream of `<type>\t<size>\t<mtime>\t<name>\0` records (`find -printf`) |
+| `ARCHIVE` | source, snapshot, path | `OK ARCHIVE`, then a GNU tar stream | file restore; one file or folder (not the root) with owners, ACLs, xattrs, hardlinks and holes |
 | `SET_RETENTION` | six non-negative integers | `OK RETENTION_SET` | writes `retention.conf` atomically, root-owned |
 | `PRUNE` | source | `OK PRUNED` | applies the stored policy; takes no deletion target |
 
@@ -203,6 +210,17 @@ A snapshot is never listed by `INVENTORY` until all of this has succeeded.
 An interrupted run leaves only `incoming/` debris, which the next run removes
 with `RECOVER`. The local snapshot is removed only after remote finalization
 succeeded and local retention no longer needs it as a parent.
+
+**File access** (`LIST`, `ARCHIVE`, since helper 1.3.0). The snapshot must be
+timestamp-named (never `incoming/`) and a read-only subvolume, so nothing can
+change between the path check and the read. The decoded path is relative with
+no empty, `.` or `..` component; its directory is resolved with `realpath` and
+must stay inside the snapshot, since the snapshot's content (symlinks
+included) comes from the client. The last component is archived as it is: a
+symlink stays a symlink. Everything is decided in the main shell, so every
+refusal is an ERROR frame. The client gates both on the `HELLO` version
+(`FILE_ACCESS_HELPER_VERSION`), unpacks the tar into a private staging folder
+beside the target, and moves or rsyncs it into place.
 
 **Compression.** `auto` uses zstd when `HELLO` advertises it and falls back to
 an uncompressed stream with a warning. The client never builds a remote
@@ -231,7 +249,8 @@ response kind is a protocol change on both sides.
 
 - The daemon runs as root because it snapshots and reads every source. Its
   unit is hardened (`NoNewPrivileges`, `ProtectSystem=strict`,
-  `ProtectHome=read-only`, `PrivateTmp`, `RestrictAddressFamilies`,
+  `ProtectHome=no` with `/home` reopened only for file restores,
+  `ReadOnlyPaths=/run/user`, `PrivateTmp`, `RestrictAddressFamilies`,
   `SystemCallFilter=@system-service`, a limited capability bounding set and
   explicit `ReadWritePaths`). Any new need must be granted there explicitly,
   and must still work with sources on separate filesystems and nested
@@ -271,8 +290,11 @@ response kind is a protocol change on both sides.
 - Every path is built by the receiver from the fixed root plus validated
   tokens. All frame fields are validated in the main shell before dispatch (a
   check inside `$(…)` only ends the subshell and loses the ERROR frame);
-  frames are at most 64 KiB, tokens at most 255 bytes. The client cannot name a path, a btrfs verb, or a deletion target, so
-  the backup key cannot delete an arbitrary completed snapshot.
+  frames are at most 64 KiB, tokens at most 255 bytes. The client cannot name a btrfs verb or a deletion target, so
+  the backup key cannot delete an arbitrary completed snapshot. The only path
+  it can name is a read-only one inside a finished, read-only snapshot
+  (`LIST`/`ARCHIVE`); that reveals nothing `SEND` does not, and a symlink out
+  of the snapshot is refused.
 - `setup-remote.sh` installs the receiver, its config and sudoers as
   `root:root` and not group/other-writable. Only the receiver checks its config
   at runtime; nothing yet audits the receiver, sudoers, `authorized_keys` or
@@ -321,8 +343,10 @@ and, for the receiver, a version bump (rule 4).
   `[tool.setuptools.data-files]` in `pyproject.toml`.
 - New systemd/D-Bus/polkit/desktop files must be added to `install.sh`
   (install **and** `--uninstall`) and `packaging/build-package.sh`.
-- The daemon unit is hardened (`ProtectSystem=strict`, `ProtectHome=read-only`,
-  limited `ReadWritePaths` and capabilities). New write locations need a
+- The daemon unit is hardened (`ProtectSystem=strict`, limited
+  `ReadWritePaths` and capabilities). `ProtectHome=` is `no` on purpose: with
+  `read-only`, a `ReadWritePaths=` entry for `/home` itself does not win, and
+  file restores need to write there. New write locations need a
   matching `ReadWritePaths` entry.
 - CLI exit codes are a contract: `0` ok, `1` backup failed, `2` lock held,
   `3` configuration error.

@@ -15,15 +15,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 PROTOCOL = "BRB/1"
 MAX_HEADER_BYTES = 64 * 1024
 TOKEN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
+# A path inside a snapshot (LIST, ARCHIVE) is at most PATH_MAX bytes.
+MAX_PATH_BYTES = 4096
 
 
 class ProtocolError(ValueError):
@@ -92,6 +95,77 @@ def decode_text(value: str) -> str:
         raise ProtocolError("invalid encoded diagnostic") from exc
 
 
+def normalize_snapshot_path(value: str) -> str:
+    """A path inside a snapshot as the receiver expects it.
+
+    Relative, without empty, ``.`` or ``..`` components; ``""`` is the
+    snapshot root.  A leading ``/`` is accepted and dropped, as for local
+    snapshots, because the GUI shows paths relative to the snapshot's root.
+    """
+    parts = [part for part in PurePosixPath(value).parts if part not in {"/", "."}]
+    if any(part == ".." for part in parts):
+        raise ProtocolError("path escapes the snapshot")
+    return "/".join(parts)
+
+
+def encode_path(relative: str) -> str:
+    """Encode a normalized snapshot path as one LIST/ARCHIVE path field.
+
+    File names may hold any byte but ``/`` and NUL, so the path travels as
+    URL-safe base64 without padding (``-`` for the root), never as text.
+    """
+    if not relative:
+        return "-"
+    raw = os.fsencode(relative)
+    if len(raw) > MAX_PATH_BYTES:
+        raise ProtocolError("path is too long")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+@dataclass(frozen=True)
+class ListedEntry:
+    """One directory entry from a LIST response."""
+
+    name: str
+    kind: str  # find's %y: f, d, l, b, c, p, s
+    size: int
+    mtime: float
+
+    @property
+    def is_dir(self) -> bool:
+        # A symlink to a directory is listed as a link: it is not followed.
+        return self.kind == "d"
+
+
+def parse_listing(chunks: list[str]) -> list[ListedEntry]:
+    """Decode the DATA chunks of a LIST response."""
+    data = "".join(chunks)
+    try:
+        raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+    except Exception as exc:  # noqa: BLE001
+        raise ProtocolError("invalid directory listing") from exc
+    entries: list[ListedEntry] = []
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        fields = record.split(b"\t", 3)
+        if len(fields) != 4 or not fields[3] or b"/" in fields[3]:
+            raise ProtocolError("invalid directory listing")
+        kind, size, mtime, name = fields
+        try:
+            entries.append(
+                ListedEntry(
+                    name=os.fsdecode(name),
+                    kind=kind.decode("ascii"),
+                    size=int(size),
+                    mtime=float(mtime),
+                )
+            )
+        except ValueError as exc:
+            raise ProtocolError("invalid directory listing") from exc
+    return entries
+
+
 @dataclass(frozen=True)
 class ReceiverMessage:
     """One decoded response line."""
@@ -140,6 +214,29 @@ def request_argv(header: str, ssh_argv: list[str]) -> list[str]:
     ]
 
 
+def fetch_argv(header: str, ssh_argv: list[str], expect: str) -> list[str]:
+    """Like :func:`request_argv`, for a stream preceded by ``OK <expect>``.
+
+    The wrapper consumes the response line and copies only the stream that
+    follows.  An ``ERROR`` frame (or anything else) ends it with the decoded
+    diagnostic on stderr and a non-zero exit, before a byte reaches the next
+    pipeline stage.
+    """
+    parse_frame(header)
+    validate_token(expect, "expected response")
+    if not ssh_argv or ssh_argv[0] != "ssh":
+        raise ProtocolError("request wrapper requires an ssh argv")
+    return [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "fetch",
+        header,
+        expect,
+        "--",
+        *ssh_argv,
+    ]
+
+
 def _prefix_main(header: str) -> int:
     parse_frame(header)
     output = sys.stdout.buffer
@@ -168,8 +265,49 @@ def _request_main(header: str, argv: list[str]) -> int:
     return process.wait()
 
 
+def _fetch_main(header: str, expect: str, argv: list[str]) -> int:
+    parse_frame(header)
+    # stderr is inherited: the remote side may write a lot of it (tar
+    # warnings) while the stream is still flowing, so it is never buffered.
+    process = subprocess.Popen(  # noqa: S603 - argv is constructed, never a shell
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
+    assert process.stdin is not None
+    assert process.stdout is not None
+    process.stdin.write((header + "\n").encode("ascii"))
+    process.stdin.close()
+    first = process.stdout.readline(MAX_HEADER_BYTES + 1)
+    try:
+        message = parse_message(first.decode("ascii", "replace"))
+    except ProtocolError:
+        message = None
+    if message is None or message.kind != "OK" or message.fields != (expect,):
+        if message is not None and message.kind == "ERROR" and message.fields:
+            try:
+                detail = decode_text(message.fields[-1])
+            except ProtocolError:
+                detail = message.fields[-1]
+        else:
+            detail = f"receiver did not acknowledge {expect}"
+        process.stdout.close()
+        process.wait()
+        sys.stderr.write(f"receiver: {detail}\n")
+        return 1
+    shutil.copyfileobj(process.stdout, sys.stdout.buffer, length=1024 * 1024)
+    sys.stdout.buffer.flush()
+    return process.wait()
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(argv or sys.argv[1:])
+    if raw and raw[0] == "fetch":
+        try:
+            separator = raw.index("--")
+        except ValueError:
+            raise SystemExit("fetch requires -- followed by ssh argv") from None
+        if separator != 3:
+            raise SystemExit("fetch requires a header and the expected response")
+        return _fetch_main(raw[1], raw[2], raw[separator + 1 :])
     if raw and raw[0] == "request":
         try:
             separator = raw.index("--")

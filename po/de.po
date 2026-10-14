@@ -2638,10 +2638,6 @@ msgid "path escapes the snapshot: {path}"
 msgstr "Pfad verlässt den Snapshot: {path}"
 
 #: src/btrfs_remote_backup/restore/service.py
-msgid "sshfs is required to browse snapshots on a remote destination; install it, or restore the whole subvolume instead"
-msgstr "zum Durchsuchen von Snapshots auf einem entfernten Ziel wird sshfs benötigt; installieren Sie es oder stellen Sie stattdessen das ganze Subvolume wieder her"
-
-#: src/btrfs_remote_backup/restore/service.py
 msgid "no snapshot {name} for source {source}"
 msgstr "kein Snapshot {name} für die Quelle {source}"
 
@@ -2748,3 +2744,15 @@ msgstr ""
 "Geschätzt aus einem Probelauf desselben Sendevorgangs ohne Dateidaten. Die "
 "Größe ist die des unkomprimierten Datenstroms und kann daher von dem "
 "abweichen, was über das Netzwerk gesendet wird."
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "select files or folders inside the snapshot; to get the whole snapshot back, restore the subvolume instead"
+msgstr "wählen Sie Dateien oder Ordner innerhalb des Snapshots; um den ganzen Snapshot zurückzuholen, stellen Sie stattdessen das Subvolume wieder her"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "cannot restore {path} from snapshot {name}: {detail}"
+msgstr "{path} kann nicht aus Snapshot {name} wiederhergestellt werden: {detail}"
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "cannot list {path} in snapshot {name}: {detail}"
+msgstr "{path} in Snapshot {name} kann nicht aufgelistet werden: {detail}"

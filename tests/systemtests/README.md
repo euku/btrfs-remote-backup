@@ -40,7 +40,7 @@ image; both are cached in `build/systemtest/cache/`. Results of the last run —
 | S1 | `s1_btrfs/` | loopback Btrfs; the real job manager, local destination |
 | S2 | `s2_remote/` | + sshd; the product's remote setup through an admin account |
 | S3 | `s3_service/` | + the installed daemon, systemd, D-Bus, polkit, a seat session |
-| S4 | `s4_restore/` | + rsync, sshfs |
+| S4 | `s4_restore/` | + rsync, GNU tar |
 | S5 | `s5_gui/` | + Xvfb, Plasma (`--gui`) |
 
 ## Known gaps

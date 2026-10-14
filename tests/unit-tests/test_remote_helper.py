@@ -7,9 +7,11 @@ and transaction postconditions are exercised without a Btrfs filesystem.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 from btrfs_remote_backup.core.remote import EXPECTED_HELPER_VERSION
@@ -29,6 +31,12 @@ case "$1 ${2:-}" in
     printf '\tUUID: \t\t\tlocal-uuid\n'
     printf '\tParent UUID: \t\t-\n'
     printf '\tReceived UUID: \t\tsource-uuid\n'
+    # FAKE_WRITABLE names a path reported as a writable subvolume.
+    if [[ "$path" == "${FAKE_WRITABLE:-}" ]]; then
+      printf '\tFlags: \t\t\t-\n'
+    else
+      printf '\tFlags: \t\t\treadonly\n'
+    fi
     ;;
   "subvolume snapshot")
     target="${@: -1}"
@@ -376,3 +384,181 @@ def test_hello_does_not_advertise_an_unusable_zstd(tmp_path):
     result = run_helper(script, dict(env, PATH=str(tools)), b"BRB/1\tHELLO\n", "--stdio")
     assert result.returncode == 0, result.stderr
     assert result.stdout.split(b"\t")[3] == b"-"
+
+
+# ---- single files: LIST and ARCHIVE ------------------------------------------
+
+SNAP = "2026-09-05_11-00-00"
+
+
+def path_field(relative: str) -> bytes:
+    from btrfs_remote_backup.core.protocol import encode_path
+
+    return encode_path(relative).encode()
+
+
+def files_request(operation: str, relative: str, *, snapshot: str = SNAP) -> bytes:
+    return b"\t".join(
+        [b"BRB/1", operation.encode(), b"home", snapshot.encode(), path_field(relative)]
+    ) + b"\n"
+
+
+def snapshot_tree(tmp_path: Path) -> Path:
+    snapshot = tmp_path / "root" / "home" / SNAP
+    (snapshot / "docs" / "deep").mkdir(parents=True)
+    (snapshot / "docs" / "readme.txt").write_text("hello\n")
+    (snapshot / "docs" / "odd\nname\twith tab").write_text("odd\n")
+    (snapshot / "abs-link").symlink_to("/etc")
+    (snapshot / "inner-link").symlink_to("docs")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("host secret\n")
+    (snapshot / "out-link").symlink_to(outside)
+    return snapshot
+
+
+def listing(result) -> dict[str, str]:
+    from btrfs_remote_backup.core.protocol import parse_listing, parse_message
+
+    messages = [parse_message(line) for line in result.stdout.decode().splitlines()]
+    assert messages[-1].kind == "END", result.stdout
+    entries = parse_listing([m.fields[0] for m in messages if m.kind == "DATA"])
+    return {entry.name: entry.kind for entry in entries}
+
+
+def archive_members(result) -> dict[str, tarfile.TarInfo]:
+    header, _, stream = result.stdout.partition(b"\n")
+    assert header == b"BRB/1\tOK\tARCHIVE", result.stdout[:200]
+    with tarfile.open(fileobj=io.BytesIO(stream)) as archive:
+        return {member.name: member for member in archive.getmembers()}
+
+
+def test_list_returns_every_name_encoded(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+    root = run_helper(script, env, files_request("LIST", ""), "--stdio")
+    assert root.returncode == 0, root.stderr
+    assert listing(root) == {"docs": "d", "abs-link": "l", "inner-link": "l", "out-link": "l"}
+    docs = run_helper(script, env, files_request("LIST", "docs"), "--stdio")
+    assert listing(docs) == {"deep": "d", "readme.txt": "f", "odd\nname\twith tab": "f"}
+    # A symlink to a directory inside the snapshot may be followed.
+    through = run_helper(script, env, files_request("LIST", "inner-link"), "--stdio")
+    assert listing(through) == listing(docs)
+    empty = run_helper(script, env, files_request("LIST", "docs/deep"), "--stdio")
+    assert listing(empty) == {}
+
+
+def test_archive_streams_one_path_with_its_tree(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+    result = run_helper(script, env, files_request("ARCHIVE", "docs"), "--stdio")
+    assert result.returncode == 0, result.stderr
+    members = archive_members(result)
+    assert set(members) >= {"./docs", "./docs/readme.txt", "./docs/odd\nname\twith tab"}
+    single = run_helper(script, env, files_request("ARCHIVE", "docs/readme.txt"), "--stdio")
+    assert set(archive_members(single)) == {"./readme.txt"}
+    # The selected item itself is archived as it is: a link stays a link.
+    link = archive_members(run_helper(script, env, files_request("ARCHIVE", "abs-link"), "--stdio"))
+    assert link["./abs-link"].issym() and link["./abs-link"].linkname == "/etc"
+
+
+def test_long_paths_fit_a_path_field(tmp_path):
+    # A token is at most 255 bytes; an encoded path may be much longer.
+    script, env = isolated_helper(tmp_path)
+    snapshot = snapshot_tree(tmp_path)
+    deep = Path(*["a-directory-name"] * 20)
+    (snapshot / deep).mkdir(parents=True)
+    (snapshot / deep / "file").write_text("deep\n")
+    assert len(path_field(str(deep))) > 255
+    result = run_helper(script, env, files_request("LIST", str(deep)), "--stdio")
+    assert listing(result) == {"file": "f"}
+
+
+def test_files_requests_cannot_leave_the_snapshot(tmp_path):
+    # Attack test: the snapshot's content comes from the client, and the path
+    # is the client's choice -- neither may reach the backup host's files.
+    import base64
+
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+    escapes = [
+        ("LIST", path_field("out-link")),
+        ("LIST", path_field("abs-link")),
+        ("LIST", path_field("out-link/secret")),
+        ("ARCHIVE", path_field("out-link/secret")),
+        ("ARCHIVE", path_field("abs-link/passwd")),
+        ("LIST", base64.urlsafe_b64encode(b"../../outside").rstrip(b"=")),
+        ("ARCHIVE", base64.urlsafe_b64encode(b"../../outside/secret").rstrip(b"=")),
+    ]
+    for operation, field in escapes:
+        frame = b"\t".join([b"BRB/1", operation.encode(), b"home", SNAP.encode(), field])
+        result = run_helper(script, env, frame + b"\n", "--stdio")
+        assert result.returncode != 0, (operation, field)
+        assert result.stdout.startswith(b"BRB/1\tERROR\t"), (operation, field)
+        assert b"host secret" not in result.stdout
+    # Archiving the link itself is fine: it is a link entry, not its target.
+    link = run_helper(script, env, files_request("ARCHIVE", "out-link"), "--stdio")
+    assert link.returncode == 0, link.stderr
+    members = archive_members(link)
+    assert list(members) == ["./out-link"] and members["./out-link"].issym()
+    assert b"host secret" not in link.stdout
+
+
+def test_files_requests_refuse_malformed_paths(tmp_path):
+    import base64
+
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+
+    def raw(value: bytes) -> bytes:
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    for field in (
+        raw(b"/etc"),             # absolute
+        raw(b"docs/../.."),       # dot-dot
+        raw(b"docs//readme.txt"),  # empty component
+        raw(b"./docs"),           # dot
+        raw(b"docs/"),            # trailing slash
+        b"a",                     # not base64
+        b"bad+chars",             # standard alphabet, not a token
+        b"A" * 6000,              # longer than PATH_MAX
+    ):
+        for operation in (b"LIST", b"ARCHIVE"):
+            frame = b"\t".join([b"BRB/1", operation, b"home", SNAP.encode(), field]) + b"\n"
+            result = run_helper(script, env, frame, "--stdio")
+            assert result.returncode != 0, (operation, field[:40])
+            assert result.stdout.startswith(b"BRB/1\tERROR\t"), (operation, field[:40])
+
+
+def test_files_requests_read_only_finished_read_only_snapshots(tmp_path):
+    # incoming/ is written by a concurrent RECEIVE the same key controls, so
+    # a checked path there could be swapped for a symlink before it is read.
+    script, env = isolated_helper(tmp_path)
+    snapshot = snapshot_tree(tmp_path)
+    incoming = tmp_path / "root" / "home" / "incoming"
+    (incoming / "docs").mkdir(parents=True)
+    other = tmp_path / "root" / "home" / "planted"
+    (other / "docs").mkdir(parents=True)
+    for name in ("incoming", "planted", "..", "2026-09-05_11-00-01"):
+        for operation in ("LIST", "ARCHIVE"):
+            result = run_helper(
+                script, env, files_request(operation, "docs", snapshot=name), "--stdio"
+            )
+            assert result.returncode != 0, (operation, name)
+            assert result.stdout.startswith(b"BRB/1\tERROR\t"), (operation, name)
+    writable = dict(env, FAKE_WRITABLE=str(snapshot))
+    for operation in ("LIST", "ARCHIVE"):
+        result = run_helper(script, writable, files_request(operation, "docs"), "--stdio")
+        assert result.returncode != 0
+        assert b"not read-only" in result.stderr
+
+
+def test_archive_needs_a_path_and_a_real_entry(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+    for relative in ("", "docs/missing.txt"):
+        result = run_helper(script, env, files_request("ARCHIVE", relative), "--stdio")
+        assert result.returncode != 0, relative
+        assert result.stdout.startswith(b"BRB/1\tERROR\t")
+    not_dir = run_helper(script, env, files_request("LIST", "docs/readme.txt"), "--stdio")
+    assert b"not a directory" in not_dir.stderr

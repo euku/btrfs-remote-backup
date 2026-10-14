@@ -86,7 +86,7 @@ tests/systemtests` on a workstation therefore does nothing.
 | | `tests/unit-tests/` | `tests/systemtests/` |
 |---|---|---|
 | **Question answered** | "Is the logic right?" | "Does it actually work?" |
-| **Subprocesses** | faked (`FakeRunner`) | real `btrfs`, `ssh`, `sshfs`, `rsync`, `systemctl` |
+| **Subprocesses** | faked (`FakeRunner`) | real `btrfs`, `ssh`, `tar`, `rsync`, `systemctl` |
 | **Filesystem** | `tmp_path`, ordinary dirs | real Btrfs on loopback images inside the VM |
 | **Privileges** | none | root — inside the VM only |
 | **Network** | none | real SSH within the VM |
@@ -129,10 +129,10 @@ invisible. These all pass unit tests and can still be wrong:
   it can run unprivileged; the shipped receiver, `setup-remote.sh`, the sudoers
   rule and the forced key have never run together.
 - **The hardened daemon unit is too strict** (`ProtectSystem=strict`,
-  `ProtectHome=read-only`, `ReadWritePaths`, `SystemCallFilter=@system-service`,
+  `ReadWritePaths`/`ReadOnlyPaths`, `SystemCallFilter=@system-service`,
   the capability bounding set) and the daemon cannot actually snapshot.
 - **polkit denies what we expect it to allow**, so the tray's buttons do nothing.
-- **rsync or sshfs loses ownership, ACLs, xattrs or hardlinks** on restore —
+- **rsync or tar loses ownership, ACLs, xattrs or hardlinks** on restore —
   discovered only when someone restores.
 
 ---
@@ -152,7 +152,7 @@ and two FAT tools. The properties matter, not the tool:
 - a pinned distribution release (`vm/image.conf`: a dated Debian 13 `generic`
   build, verified by its SHA512 sum; Fedora as a second target later) with
   systemd as PID 1, D-Bus, polkit, OpenSSH server, `btrfs-progs`, `zstd`, `pv`,
-  `sshfs`, `rsync`, `acl`, `attr`, Python ≥ 3.11, `dbus-fast`, PyQt6, `qasync`,
+  `tar`, `rsync`, `acl`, `attr`, Python ≥ 3.11, `dbus-fast`, PyQt6, `qasync`,
   `pytest`, `pytest-asyncio`; for S5 additionally Xvfb, `plasma-workspace`,
   `kded6` and an icon theme;
 - the guard marker `/etc/btrfs-remote-backup-systemtest`;
@@ -348,12 +348,14 @@ and a test-only polkit rule would defeat the test.
 | `test_bus_loss_restarts_daemon` | killing the daemon's bus connection makes it exit non-zero and systemd restart it |
 | `test_journal_identifiers` | daemon, trigger and CLI log under their documented `SYSLOG_IDENTIFIER`s; user actions carry the audit `MESSAGE_ID` |
 
-### S4 — Restore (+ sshfs, rsync)
+### S4 — Restore (+ rsync, GNU tar)
 
 | Test | Asserts |
 |---|---|
 | `test_browse_local_snapshot` | a local destination's snapshot lists the real tree |
-| `test_browse_remote_snapshot`, `test_restore_remote_file` | the sshfs mount lists the real tree and is unmounted afterwards (**xfail**, §11) |
+| `test_browse_remote_snapshot`, `test_restore_remote_file` | an SSH destination's snapshot is listed (`LIST`) and a single file fetched (`ARCHIVE`) through the receiver; nothing is mounted |
+| `test_restore_remote_preserves_metadata` | the same metadata as `test_restore_preserves_metadata`, and holes, survive the tar stream from the receiver |
+| `test_remote_file_access_cannot_leave_the_snapshot` | a symlink out of the backed-up tree, or `..`, cannot make the real receiver list or send the backup host's files; the link itself restores as a link |
 | `test_restore_preserves_metadata` | ownership, mode, setuid, ACLs (also default ACLs), xattrs, hardlinks and absolute symlinks survive a file restore |
 | `test_restore_sparse_file` | sparseness is preserved, by send/receive and by the file restore |
 | `test_restore_does_not_overwrite_without_consent` | the default target is a new `Restored …` directory; the live file is untouched; an existing file is kept without `overwrite` |
@@ -361,7 +363,7 @@ and a test-only polkit rule would defeat the test.
 | `test_bootstrap_into_fresh_filesystem`, `test_bootstrap_cli_over_ssh` | bare-metal bootstrap onto an empty loopback Btrfs reconstructs the tree; a writable copy can be made |
 | `test_traversal_blocked_for_real` | `../../etc/passwd`-style paths and a symlink out of the snapshot cannot be read or written |
 | `test_restore_cli` | `btrfs-remote-backup restore` |
-| `test_restore_through_the_daemon_into_a_home_directory` | `RestorePaths` into a folder below `/home`, as the restore browser does (**xfail**, §11) |
+| `test_restore_through_the_daemon_into_a_home_directory` | `RestorePaths` into a folder below `/home`, as the restore browser does (`ProtectHome=no` and `ReadWritePaths=-/home` under `ProtectSystem=strict`) |
 
 ### S5 — GUI (+ Xvfb, Plasma)
 
@@ -568,7 +570,5 @@ once it is fixed:
 | Test | Defect | Options |
 |---|---|---|
 | `test_unconfigured_daemon_reports_setup_required` | without `config.toml` the daemon exits; systemd restarts it every 10 s and clients find nothing on the bus | start with an empty "setup required" state and load the config when it appears |
-| `test_browse_remote_snapshot`, `test_restore_remote_file` | file restore from an SSH destination mounts the snapshot with sshfs as the backup account, whose forced key starts only the receiver (no SFTP) and which cannot traverse the root-only backup root | receive the snapshot with `SEND` into a local staging subvolume, browse and copy from there, delete it afterwards |
-| `test_restore_through_the_daemon_into_a_home_directory` | the daemon unit has `ProtectHome=read-only`, so `RestorePaths` into a folder below `/home` fails with EROFS | `ReadWritePaths=/home` for the daemon, or restore as the user (pkexec helper) |
 | `test_dolphin_service_menu_opens_the_restore_browser` | the service menu runs `btrfs-remote-backup-tray --restore %f`, an option the tray does not have | implement `--restore PATH`: map the path to its source, open the browser there |
 

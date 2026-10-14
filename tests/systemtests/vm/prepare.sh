@@ -23,7 +23,7 @@ apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 log "installing packages"
 apt_get update -qq
 packages=(
-    btrfs-progs zstd pv sshfs fuse3 rsync acl attr
+    btrfs-progs zstd pv rsync tar acl attr
     openssh-server openssh-client sudo
     dbus polkitd pkexec libnotify-bin
     python3 python3-pip python3-venv

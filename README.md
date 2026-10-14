@@ -25,8 +25,8 @@ and an English and German interface (see [Language](#language)).
 ## Installation
 
 Requires Python 3.11+ and `btrfs-progs`. Optional: `zstd` (compressed transfer),
-`pv` (bandwidth limiting), `sshfs` (browsing remote snapshots), `rsync`
-(permission-preserving restores).
+`pv` (bandwidth limiting), `rsync` (permission-preserving restores). Restoring
+single files from an SSH destination needs GNU `tar` on both machines.
 
 ```bash
 sudo ./install.sh
@@ -219,6 +219,14 @@ and holes in sparse files are kept. `restore-subvolume` creates
 `<snapshot>-restored` next to the local snapshots, also while the local
 snapshot of that name still exists. Most people will use the GUI browser or Dolphin service menu instead.
 
+On an SSH destination, browsing and file restores go through the receiver:
+each directory is listed on the backup host, and only the selected files or
+folders are transferred (as a tar stream), never the whole snapshot. This needs
+receiver 1.3.0 or newer; with an older one, run the remote setup again. A
+whole subvolume is still restored with `btrfs send`. Through the daemon (GUI,
+Dolphin), the default `Restored <snapshot>` folder is created in the calling
+user's home and owned by them.
+
 ### Scheduling
 
 The systemd timer does the scheduling:
@@ -399,7 +407,9 @@ rule, a forced SSH key, and the destination prune timer. Normal backup sessions
 run `/usr/local/libexec/btrfs-remote-backup-receiver --stdio` with no remote
 shell command. The receiver speaks the versioned `BRB/1` protocol and constructs
 every destination path below the configured root; the client cannot select a
-root, invoke Btrfs, or delete an arbitrary path. The sudoers rule keeps
+root, invoke Btrfs, or delete an arbitrary path. For file restores it may name a
+path inside a finished, read-only snapshot, which the receiver only reads, and
+never through a symlink that leads out of the snapshot. The sudoers rule keeps
 `SSH_ORIGINAL_COMMAND`, so a remote command requested with the backup key is
 seen and refused instead of being silently ignored. The receiver's prune, and
 the daily prune timer on the backup host, never delete a source's newest
@@ -422,7 +432,8 @@ an outdated helper only produces a warning, while a helper below
 `MINIMUM_HELPER_VERSION` (set in `core/remote.py` for critical or breaking
 changes) stops the backup. In both cases run the remote setup again to update it.
 This release requires receiver 1.2.2: older receivers could prune the newest
-snapshot. Run the remote setup again once after updating.
+snapshot. Run the remote setup again once after updating. Receiver 1.3.0 adds
+browsing and restoring single files; older receivers still back up.
 
 Setup also leaves `UNINSTALL.txt` and `uninstall-btrfs-remote-backup.sh` in the
 home directory of the `btrfs-backup` account. Run the script with `sudo` to

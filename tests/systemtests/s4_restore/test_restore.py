@@ -11,14 +11,6 @@ from systemtest_lib import BackupEnv, run, tree_digest, uuid_of, write_random
 
 pytestmark = pytest.mark.systemtest
 
-SSHFS_GAP = pytest.mark.xfail(
-    strict=True,
-    reason="file restore from an SSH destination mounts the snapshot with sshfs as the "
-    "backup account, but that account's forced key only starts the receiver (no SFTP) "
-    "and it cannot traverse the root-only backup root",
-)
-
-
 def service(env: BackupEnv):
     from btrfs_remote_backup.restore import RestoreService
 
@@ -38,10 +30,9 @@ def metadata(path: Path) -> dict[str, object]:
     }
 
 
-@pytest.fixture
-def rich_env(local_env):
-    """A source whose files carry ACLs, xattrs, hardlinks, owners and holes."""
-    tree = local_env.live / "rich"
+def add_rich_tree(env: BackupEnv) -> None:
+    """Files carrying ACLs, xattrs, hardlinks, owners and holes."""
+    tree = env.live / "rich"
     tree.mkdir()
     (tree / "acl.txt").write_text("acl\n")
     run(["setfacl", "-m", "u:bob:r--,g:adm:rw-", tree / "acl.txt"])
@@ -58,7 +49,26 @@ def rich_env(local_env):
         handle.seek(64 * 1024 * 1024)
         handle.write(b"end")
     os.utime(tree / "acl.txt", (1_600_000_000, 1_600_000_000))
+
+
+@pytest.fixture
+def rich_env(local_env):
+    add_rich_tree(local_env)
     return local_env
+
+
+@pytest.fixture
+def rich_remote_env(remote_env):
+    add_rich_tree(remote_env)
+    return remote_env
+
+
+def assert_metadata_restored(restored: Path, live: Path) -> None:
+    for entry in ("acl.txt", "xattr.txt", "owned", "hard-a", "abs-link", "."):
+        assert metadata(restored / entry) == metadata(live / entry), entry
+    assert (restored / "hard-a").stat().st_ino == (restored / "hard-b").stat().st_ino
+    assert os.readlink(restored / "abs-link") == "/etc/hostname"
+    assert tree_digest(restored) == tree_digest(live)
 
 
 def backed_up(env: BackupEnv) -> str:
@@ -78,13 +88,7 @@ def test_restore_preserves_metadata(rich_env, tmp_path):
     name = backed_up(rich_env)
     target = tmp_path / "restore-target"
     service(rich_env).restore_paths("live", name, ["rich"], target)
-    restored = target / "rich"
-    live = rich_env.live / "rich"
-    for entry in ("acl.txt", "xattr.txt", "owned", "hard-a", "abs-link", "."):
-        assert metadata(restored / entry) == metadata(live / entry), entry
-    assert (restored / "hard-a").stat().st_ino == (restored / "hard-b").stat().st_ino
-    assert os.readlink(restored / "abs-link") == "/etc/hostname"
-    assert tree_digest(restored) == tree_digest(live)
+    assert_metadata_restored(target / "rich", rich_env.live / "rich")
 
 
 def test_restore_sparse_file(rich_env, tmp_path):
@@ -184,31 +188,58 @@ def test_traversal_blocked_for_real(local_env, tmp_path, path):
     assert not (target / "passwd").exists() and not (target / "shadow").exists()
 
 
-@SSHFS_GAP
 def test_browse_remote_snapshot(remote_env):
-    # Browsing a remote snapshot mounts it read-only (sshfs) and unmounts it.
+    # The receiver lists the directory (LIST); nothing is mounted.
     env = remote_env
     name = backed_up(env)
     entries = service(env).browse(env.name, name, "docs")
     assert {e.name for e in entries} >= {"readme.txt", "hardlink.txt"}
-    mounts = Path("/proc/mounts").read_text()
-    assert "fuse.sshfs" not in mounts
+    assert all(e.path.startswith("docs/") for e in entries)
+    assert "fuse" not in Path("/proc/mounts").read_text()
 
 
-@SSHFS_GAP
 def test_restore_remote_file(remote_env, tmp_path):
     env = remote_env
     name = backed_up(env)
     target = tmp_path / "remote-restore"
     service(env).restore_paths(env.name, name, ["docs/readme.txt"], target)
     assert (target / "readme.txt").read_text() == "hello btrfs\n"
+    assert sorted(p.name for p in target.iterdir()) == ["readme.txt"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the daemon unit has ProtectHome=read-only, so RestorePaths into a folder "
-    "below /home (what the restore browser offers) fails with EROFS",
-)
+def test_restore_remote_preserves_metadata(rich_remote_env, tmp_path):
+    # ARCHIVE carries the tree as tar: ownership, setuid, ACLs (also default
+    # ACLs), xattrs, hardlinks, absolute symlinks and holes must all survive.
+    env = rich_remote_env
+    name = backed_up(env)
+    target = tmp_path / "remote-restore"
+    service(env).restore_paths(env.name, name, ["rich"], target)
+    restored = target / "rich"
+    assert_metadata_restored(restored, env.live / "rich")
+    assert restored.joinpath("sparse.img").stat().st_blocks * 512 < 1024 * 1024
+
+
+def test_remote_file_access_cannot_leave_the_snapshot(remote_env, tmp_path):
+    # Attack test against the real receiver: a symlink planted in the backed-up
+    # tree must not read the backup host's own files.
+    from btrfs_remote_backup.restore.service import RestoreError
+
+    env = remote_env
+    (env.live / "link-out").symlink_to("/etc")
+    name = backed_up(env)
+    target = tmp_path / "out"
+    for path in ("link-out/shadow", "link-out", "../../../etc/shadow"):
+        with pytest.raises(RestoreError):
+            service(env).browse(env.name, name, path)
+    for path in ("link-out/shadow", "../../../etc/shadow"):
+        with pytest.raises(RestoreError):
+            service(env).restore_paths(env.name, name, [path], target)
+    assert not (target / "shadow").exists()
+    # The link itself is restored as a link.
+    service(env).restore_paths(env.name, name, ["link-out"], target)
+    assert os.readlink(target / "link-out") == "/etc"
+
+
 def test_restore_through_the_daemon_into_a_home_directory(daemon_env):
     # The restore browser (and the Dolphin service menu) asks the daemon to
     # restore into a folder the user picked, normally below their home.

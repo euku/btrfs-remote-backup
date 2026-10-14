@@ -65,7 +65,10 @@ def test_install_sh_installed_everything():
 
 def test_daemon_starts_under_hardening(daemon_env):
     assert unit_property(DAEMON, "ProtectSystem") == "strict"
-    assert unit_property(DAEMON, "ProtectHome") == "read-only"
+    # /home is opened by ReadWritePaths= for file restores (see the unit).
+    assert unit_property(DAEMON, "ProtectHome") == "no"
+    assert "/home" in unit_property(DAEMON, "ReadWritePaths")
+    assert "/run/user" in unit_property(DAEMON, "ReadOnlyPaths")
     assert unit_property(DAEMON, "SystemCallFilter")  # resolved to a syscall allow-list
     assert unit_property(DAEMON, "NoNewPrivileges") == "yes"
     daemon_env.start(retention={"local": {"keep_snapshots": 1}})

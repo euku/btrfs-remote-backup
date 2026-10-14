@@ -29,7 +29,7 @@ MOUNT_BASE = Path("/mnt/brb-systemtest")
 #: tests prove nothing, so their absence is an error, not a skip.
 REQUIRED_TOOLS = (
     "btrfs", "mkfs.btrfs", "losetup", "mount", "umount", "pv", "zstd",
-    "ssh", "sshd", "sshfs", "rsync", "setfacl", "getfacl", "setfattr", "getfattr",
+    "ssh", "sshd", "tar", "rsync", "setfacl", "getfacl", "setfattr", "getfattr",
     "systemctl", "busctl", "journalctl",
 )
 

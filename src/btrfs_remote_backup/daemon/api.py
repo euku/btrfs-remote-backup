@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import pwd
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from ..config import Config, RetentionPolicy
@@ -236,22 +238,47 @@ class BackupApi:
     async def browse(self, source: str, name: str, subpath: str) -> list[dict[str, str]]:
         await self.authorizer.check(ACTION_RESTORE)
         self._refresh_config()
-        return [entry.as_dict() for entry in self.restore_service.browse(source, name, subpath)]
+        # In a thread: on an SSH destination this is a round trip to the
+        # backup host, and the event loop must keep serving the bus meanwhile.
+        entries = await asyncio.to_thread(self.restore_service.browse, source, name, subpath)
+        return [entry.as_dict() for entry in entries]
 
     async def restore_paths(
         self, source: str, name: str, paths: list[str], target: str, overwrite: bool
     ) -> str:
         await self.authorizer.check(ACTION_RESTORE)
         self._refresh_config()
-        result = self.restore_service.restore_paths(
-            source, name, list(paths), target or None, overwrite=overwrite
+        home: Path | None = None
+        owner: tuple[int, int] | None = None
+        if not target:
+            # The default "Restored <snapshot>" folder belongs in the caller's
+            # home, not in the daemon's (/root), and to the caller.
+            uid = await self.authorizer.caller_uid() if self.authorizer else None
+            if uid is not None:
+                try:
+                    account = pwd.getpwuid(uid)
+                except KeyError:
+                    account = None
+                if account is not None:
+                    home = Path(account.pw_dir)
+                    owner = (account.pw_uid, account.pw_gid)
+        result = await asyncio.to_thread(
+            self.restore_service.restore_paths,
+            source,
+            name,
+            list(paths),
+            target or None,
+            overwrite=overwrite,
+            home=home,
+            owner=owner,
         )
         return result.destination_str
 
     async def restore_subvolume(self, source: str, name: str) -> str:
         await self.authorizer.check(ACTION_RESTORE)
         self._refresh_config()
-        return str(self.restore_service.restore_subvolume(source, name))
+        restored = await asyncio.to_thread(self.restore_service.restore_subvolume, source, name)
+        return str(restored)
 
     # ---- configuration ---------------------------------------------------
 

@@ -121,3 +121,41 @@ async def test_async_method_task_sees_the_caller_recorded_before_dispatch():
     second = context.run(dispatch, ":1.11")
     await asyncio.gather(first, second)
     assert seen == [":1.10", ":1.11"]
+
+
+class UserBus:
+    def __init__(self, reply=None, error: Exception | None = None) -> None:
+        self.reply = reply
+        self.error = error
+        self.messages: list = []
+
+    async def call(self, message):
+        self.messages.append(message)
+        if self.error:
+            raise self.error
+        return self.reply
+
+
+async def caller_uid_as(authorizer: PolkitAuthorizer, caller: str | None):
+    token = CALLER.set(caller)
+    try:
+        return await authorizer.caller_uid()
+    finally:
+        CALLER.reset(token)
+
+
+async def test_caller_uid_asks_the_bus_about_the_caller():
+    bus = UserBus(SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[1000]))
+    assert await caller_uid_as(PolkitAuthorizer(bus=bus), ":1.42") == 1000
+    [sent] = bus.messages
+    assert sent.member == "GetConnectionUnixUser" and sent.body == [":1.42"]
+
+
+async def test_caller_uid_is_unknown_without_a_caller_or_on_errors():
+    ok = SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[1000])
+    assert await caller_uid_as(PolkitAuthorizer(bus=UserBus(ok)), None) is None
+    assert await caller_uid_as(PolkitAuthorizer(bus=None), ":1.1") is None
+    failed = SimpleNamespace(message_type=MessageType.ERROR, body=["gone"])
+    assert await caller_uid_as(PolkitAuthorizer(bus=UserBus(failed)), ":1.1") is None
+    broken = UserBus(error=RuntimeError("bus closed"))
+    assert await caller_uid_as(PolkitAuthorizer(bus=broken), ":1.1") is None

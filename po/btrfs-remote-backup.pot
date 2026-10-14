@@ -2823,16 +2823,31 @@ msgid "path escapes the snapshot: {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
-msgid "sshfs is required to browse snapshots on a remote destination; install it, or restore the whole subvolume instead"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
 msgid "no snapshot {name} for source {source}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "not a directory inside the snapshot: {path}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
 msgid "no paths selected for restore"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "select files or folders inside the snapshot; to get the whole snapshot back, restore the subvolume instead"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "cannot restore {path} from snapshot {name}: {detail}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "{path} does not exist in snapshot {name}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
@@ -2847,7 +2862,7 @@ msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
-msgid "not a directory inside the snapshot: {path}"
+msgid "cannot list {path} in snapshot {name}: {detail}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
@@ -2858,9 +2873,4 @@ msgstr ""
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
 msgid "snapshot path is outside destination: {path}"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
-#, python-brace-format
-msgid "{path} does not exist in snapshot {name}"
 msgstr ""

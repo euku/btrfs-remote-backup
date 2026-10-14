@@ -441,3 +441,37 @@ def test_status_follows_an_edited_destination(config, tmp_path):
     assert status["destination_check"] in {"pending", "reachable"}
     assert manager.config.destination.path == new_dest
     assert interface.restore_service.destination.describe().endswith(str(new_dest))
+
+
+async def test_default_restore_target_is_in_the_callers_home(config, tmp_path, monkeypatch):
+    # Regression (system test S4): the daemon's own home is /root, read-only
+    # under ProtectHome=, and a folder created there is out of the user's reach.
+    import os
+    import pwd
+    from types import SimpleNamespace
+
+    from btrfs_remote_backup.core.snapshots import format_timestamp
+
+    name = format_timestamp(NOW)
+    (config.destination.path / "home" / name).mkdir()
+    (config.destination.path / "home" / name / "file.txt").write_text("data")
+    home = tmp_path / "alice-home"
+    home.mkdir()
+    monkeypatch.setattr(
+        pwd, "getpwuid",
+        lambda uid: SimpleNamespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid()),
+    )
+
+    class CallerAuthorizer(RecordingAuthorizer):
+        async def caller_uid(self):
+            return 1000
+
+    interface = BackupApi(JobManager(config, clock=lambda: NOW), CallerAuthorizer())
+    where = await interface.restore_paths("home", name, ["file.txt"], "", False)
+    assert where == str(home / f"Restored {name}")
+    assert (home / f"Restored {name}" / "file.txt").read_text() == "data"
+    # An explicit target is used as given.
+    explicit = tmp_path / "picked"
+    assert await interface.restore_paths("home", name, ["file.txt"], str(explicit), False) == str(
+        explicit
+    )
