@@ -24,6 +24,11 @@ MEMORY=${BRB_VM_MEMORY:-4096}
 CPUS=${BRB_VM_CPUS:-4}
 TIMEOUT=${BRB_VM_TIMEOUT:-3600}
 DISK_SIZE=${BRB_VM_DISK:-24G}
+# Debian mirror for preparing the image, e.g. http://ftp.de.debian.org: only
+# where packages come from, not what goes in, so not part of the cache keys.
+MIRROR=${BRB_VM_DEBIAN_MIRROR:-}
+[[ -z "$MIRROR" || "$MIRROR" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] \
+    || { echo "run-vm.sh: invalid BRB_VM_DEBIAN_MIRROR: $MIRROR" >&2; exit 2; }
 
 die() { echo "run-vm.sh: $*" >&2; exit 2; }
 
@@ -98,10 +103,8 @@ fi
 # ---- prepared image ----------------------------------------------------------
 # Keyed on everything that goes into it, so a changed package list or base
 # image builds a new one, and CI can cache on the same files.
-variant=$([[ $gui == 1 ]] && echo gui || echo base)
-key=$( { cat "$HERE/vm/image.conf" "$HERE/vm/prepare.sh"; echo "$variant"; } \
-    | sha512sum | cut -c1-16)
-prepared_dir="$CACHE/prepared-$variant-$key"
+key=$(cat "$HERE/vm/image.conf" "$HERE/vm/prepare.sh" | sha512sum | cut -c1-16)
+prepared_dir="$CACHE/prepared-base-$key"
 prepared="$prepared_dir/disk.qcow2"
 
 qemu_common() {
@@ -113,7 +116,7 @@ qemu_common() {
 }
 
 if [[ ! -f "$prepared_dir/prepared" ]]; then
-    echo ">> preparing the $variant test image (once per configuration)"
+    echo ">> preparing the test image (once per configuration)"
     rm -rf "$prepared_dir"
     mkdir -p "$prepared_dir/out"
     qemu-img create -q -f qcow2 -F qcow2 -b "../$BASE_IMAGE_NAME" "$prepared" "$DISK_SIZE"
@@ -129,10 +132,11 @@ if [[ ! -f "$prepared_dir/prepared" ]]; then
 package_update: false
 package_upgrade: false
 runcmd:
+  - [sh, -c, "test -z '$MIRROR' || sed -i -E 's#https?://deb.debian.org#${MIRROR%/}#' /etc/apt/sources.list.d/debian.sources"]
   - [mkdir, -p, /srv/brb-src, /srv/brb-prepare]
   - [mount, -t, 9p, -o, "trans=virtio,version=9p2000.L,ro,msize=512000", brb-src, /srv/brb-src]
   - [mount, -t, 9p, -o, "trans=virtio,version=9p2000.L,msize=512000", brb-out, /srv/brb-prepare]
-  - [sh, -c, "BRB_PREPARE_GUI=$gui bash /srv/brb-src/tests/systemtests/vm/prepare.sh /srv/brb-prepare > /dev/console 2>&1; echo \$? > /srv/brb-prepare/prepare-exit; sync"]
+  - [sh, -c, "bash /srv/brb-src/tests/systemtests/vm/prepare.sh /srv/brb-prepare > /dev/console 2>&1; echo \$? > /srv/brb-prepare/prepare-exit; sync"]
   - [systemctl, poweroff]
 EOF
     truncate -s 4M "$seed"
@@ -156,6 +160,45 @@ EOF
     touch "$prepared_dir/prepared"
     rm -rf "$seed_dir" "$seed" "$prepared_dir/out"
 fi
+# Images of older configurations are of no further use (and are GBs).
+for stale in "$CACHE"/prepared-base-*; do
+    [[ "$stale" == "$prepared_dir" ]] || rm -rf "$stale"
+done
+
+kernel=(-kernel "$prepared_dir/vmlinuz" -initrd "$prepared_dir/initrd.img")
+base_append="$(cat "$prepared_dir/cmdline") brb.systemtest=1"
+
+# ---- GUI layer (S5) ----------------------------------------------------------
+# Plasma and Xvfb on top of the prepared image, so either can change without
+# rebuilding the other.
+if [[ $gui == 1 ]]; then
+    gui_key=$( { echo "$key"; cat "$HERE/vm/prepare-gui.sh"; } | sha512sum | cut -c1-16)
+    gui_dir="$CACHE/prepared-gui-$gui_key"
+    if [[ ! -f "$gui_dir/prepared" ]]; then
+        echo ">> preparing the GUI layer of the test image (once per configuration)"
+        rm -rf "$gui_dir"
+        mkdir -p "$gui_dir/out"
+        qemu-img create -q -f qcow2 -F qcow2 -b "../$(basename "$prepared_dir")/disk.qcow2" \
+            "$gui_dir/disk.qcow2"
+        mapfile -t common < <(qemu_common)
+        timeout --foreground 3600 qemu-system-x86_64 "${common[@]}" "${kernel[@]}" \
+            -append "$base_append brb.prepare=gui${MIRROR:+ brb.mirror=${MIRROR%/}}" \
+            -drive "file=$gui_dir/disk.qcow2,if=virtio,format=qcow2" \
+            -virtfs "local,path=$gui_dir/out,mount_tag=brb-results,security_model=none,id=out" \
+            -serial "file:$gui_dir/console.log" \
+            || die "preparing the GUI layer failed; see $gui_dir/console.log"
+        if [[ "$(cat "$gui_dir/out/prepare-exit" 2>/dev/null)" != 0 ]]; then
+            tail -n 40 "$gui_dir/console.log" >&2 || true
+            die "preparing the GUI layer failed; see $gui_dir/console.log"
+        fi
+        rm -rf "$gui_dir/out"
+        touch "$gui_dir/prepared"
+    fi
+    for stale in "$CACHE"/prepared-gui-*; do
+        [[ "$stale" == "$gui_dir" ]] || rm -rf "$stale"
+    done
+    prepared="$gui_dir/disk.qcow2"
+fi
 
 # ---- one run ---------------------------------------------------------------
 run_dir="$BUILD/run"
@@ -164,7 +207,7 @@ mkdir -p "$run_dir" "$RESULTS"
 overlay="$run_dir/disk.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$prepared" "$overlay"
 
-append="$(cat "$prepared_dir/cmdline") brb.systemtest=1"
+append="$base_append"
 append+=" brb.tiers=$(IFS=,; echo "${tiers[*]}")"
 if [[ ${#pytest_args[@]} -gt 0 ]]; then
     append+=" brb.pytest=$(printf '%s ' "${pytest_args[@]}" | base64 -w0)"
@@ -173,7 +216,7 @@ fi
 
 mapfile -t common < <(qemu_common)
 vm=(qemu-system-x86_64 "${common[@]}"
-    -kernel "$prepared_dir/vmlinuz" -initrd "$prepared_dir/initrd.img" -append "$append"
+    "${kernel[@]}" -append "$append"
     -drive "file=$overlay,if=virtio,format=qcow2"
     -virtfs "local,path=$RESULTS,mount_tag=brb-results,security_model=none,id=results")
 

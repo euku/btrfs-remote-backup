@@ -11,7 +11,6 @@
 set -euo pipefail
 
 OUT=$1
-GUI=${BRB_PREPARE_GUI:-0}
 
 log() { echo ">> prepare: $*"; }
 
@@ -30,10 +29,6 @@ packages=(
     python3 python3-pip python3-venv
     procps psmisc kmod util-linux e2fsprogs
 )
-if [[ "$GUI" == 1 ]]; then
-    # S5: a real StatusNotifierWatcher (plasmashell) on an Xvfb display.
-    packages+=(xvfb xauth plasma-workspace dbus-x11 x11-utils imagemagick)
-fi
 apt_get install -y -qq --no-install-recommends "${packages[@]}"
 
 log "installing Python dependencies"

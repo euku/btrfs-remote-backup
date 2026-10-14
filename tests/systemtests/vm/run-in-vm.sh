@@ -9,6 +9,8 @@
 #   brb.tiers=s1,s2     tiers to run (default: s1,s2,s3,s4)
 #   brb.pytest=<b64>    extra pytest arguments, base64 encoded (e.g. -k …)
 #   brb.shell=1         do nothing; the VM stays up for interactive debugging
+#   brb.prepare=gui     build the GUI layer of the image instead (run-vm.sh)
+#   brb.mirror=URL      Debian mirror for that (BRB_VM_DEBIAN_MIRROR)
 
 set -uo pipefail
 
@@ -30,6 +32,20 @@ finish() {
     systemctl --no-block poweroff
     exit 0
 }
+
+if [[ "$(cmdline_value brb.prepare)" == gui ]]; then
+    echo ">> building the GUI layer of the test image"
+    mirror=$(cmdline_value brb.mirror)
+    if [[ -n "$mirror" ]]; then
+        sed -i -E "s#https?://deb.debian.org#${mirror}#" /etc/apt/sources.list.d/debian.sources
+    fi
+    status=0
+    bash "$SRC/tests/systemtests/vm/prepare-gui.sh" || status=$?
+    echo "$status" > "$RESULTS/prepare-exit"
+    sync
+    systemctl --no-block poweroff
+    exit 0
+fi
 
 if [[ "$(cmdline_value brb.shell)" == 1 ]]; then
     echo ">> brb.shell=1: not running tests; log in on the serial console"
