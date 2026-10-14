@@ -34,6 +34,9 @@ log = logging.getLogger(__name__)
 APP_NAME = "btrfs-remote-backup"
 APP_DISPLAY_NAME = "Btrfs Remote Backup"
 FOLLOW_POLL_SECONDS = 2.0
+#: How often the tooltip and menu are re-rendered from the last status, so
+#: relative times ("Last backup: 5 minutes ago") age without a status signal.
+RERENDER_INTERVAL_MS = 30_000
 
 
 def name_application(app: object) -> None:
@@ -46,6 +49,7 @@ class TrayApplet:
     """Owns the tray icon and wires menu actions to the daemon."""
 
     def __init__(self, client: DBusBackupClient, app: object | None = None) -> None:
+        from PyQt6.QtCore import QTimer
         from PyQt6.QtGui import QIcon
         from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -73,6 +77,15 @@ class TrayApplet:
         # itself for transfer figures.
         client.on_status_changed(lambda _state: self.schedule_refresh())
 
+        # Relative times are computed at render time, so re-render from the
+        # cached status now and then (no D-Bus call), and always just before
+        # the menu opens.
+        self.menu.aboutToShow.connect(lambda: self._rebuild_menu())
+        self._clock = QTimer()
+        self._clock.setInterval(RERENDER_INTERVAL_MS)
+        self._clock.timeout.connect(self._on_clock)
+        self._clock.start()
+
     # ---- rendering -------------------------------------------------------
 
     def render(self, now: datetime | None = None) -> None:
@@ -80,6 +93,14 @@ class TrayApplet:
         self.tray.setIcon(self._QIcon.fromTheme(view.icon))
         self.tray.setToolTip(view.tooltip)
         self._rebuild_menu(now)
+
+    def _on_clock(self) -> None:
+        view = build_view(self._status)
+        self.tray.setIcon(self._QIcon.fromTheme(view.icon))
+        self.tray.setToolTip(view.tooltip)
+        # Clearing an open menu would close it; aboutToShow catches up.
+        if not self.menu.isVisible():
+            self._rebuild_menu()
 
     def _rebuild_menu(self, now: datetime | None = None) -> None:
         model = build_menu(self._status, now)
