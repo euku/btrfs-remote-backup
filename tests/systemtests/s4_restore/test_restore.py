@@ -195,7 +195,9 @@ def test_browse_remote_snapshot(remote_env):
     entries = service(env).browse(env.name, name, "docs")
     assert {e.name for e in entries} >= {"readme.txt", "hardlink.txt"}
     assert all(e.path.startswith("docs/") for e in entries)
-    assert "fuse" not in Path("/proc/mounts").read_text()
+    # fusectl (/sys/fs/fuse/connections) is always mounted; only an sshfs mount counts.
+    mount_types = [line.split()[2] for line in Path("/proc/mounts").read_text().splitlines()]
+    assert not any(t.startswith("fuse.") for t in mount_types), mount_types
 
 
 def test_restore_remote_file(remote_env, tmp_path):
