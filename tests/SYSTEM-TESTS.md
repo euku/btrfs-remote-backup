@@ -5,8 +5,9 @@ SSH, a **real** systemd/D-Bus/polkit stack and, where possible, a **real** KDE
 Plasma session — locally and on GitHub Actions — **without touching the machine
 that runs the tests**.
 
-Status: **design document**. Nothing below is implemented yet; this is the plan
-and the reasoning behind it.
+Status: **implemented** (S1–S5), run with `tests/systemtests/run-vm.sh`. This
+document keeps the reasoning; where the implementation deviates from the
+original plan, the text says so (§4 image, §11 open gaps).
 
 ---
 
@@ -37,12 +38,13 @@ What the real host does, and nothing more:
 | share the checkout **read-only** and one results directory **read-write** | the VM cannot change the source tree |
 | read JUnit XML, logs and screenshots from the results directory | — |
 
-`run-vm.sh` points mkosi's output, cache and workspace directories into
-`build/systemtest/` so nothing lands in `~/.cache` or elsewhere.
+`run-vm.sh` keeps the base image, the prepared test image, the throwaway
+overlay of each run and the results in `build/systemtest/`, so nothing lands in
+`~/.cache` or elsewhere.
 
-**Provisioning is separate from running.** Installing QEMU and mkosi, granting
-the user access to `/dev/kvm`, and (for unprivileged image builds) subordinate
-UID/GID ranges are one-time prerequisites done by the operator — or by the
+**Provisioning is separate from running.** Installing QEMU and the image tools
+(`qemu-utils`, `dosfstools`, `mtools`, `curl`) and granting the user access to
+`/dev/kvm` are one-time prerequisites done by the operator — or by the
 ephemeral CI runner's setup steps — just as `pip install -e '.[dev]'` is for
 the unit tests. The test run itself (`run-vm.sh` plus the suite) installs and
 modifies nothing on the host; it checks the prerequisites and stops with a
@@ -139,24 +141,48 @@ invisible. These all pass unit tests and can still be wrong:
 
 ### Image
 
-The image is declared in the repository (`tests/systemtests/vm/`) and built
-with [mkosi](https://github.com/systemd/mkosi), which builds without root and
-boots images in QEMU. Any tool with the same properties — a pinned cloud image
-plus a qcow2 overlay plus cloud-init — would do; the properties matter, not the
-tool:
+The image is declared in the repository (`tests/systemtests/vm/`): a pinned
+Debian cloud image plus cloud-init plus qcow2 overlays. The design first named
+[mkosi](https://github.com/systemd/mkosi); its unprivileged build needs user
+namespaces, which Ubuntu 24.04 restricts by default
+(`kernel.apparmor_restrict_unprivileged_userns=1`, also on GitHub's runners),
+and lifting that would modify the host. The cloud image needs nothing but QEMU
+and two FAT tools. The properties matter, not the tool:
 
-- a pinned distribution release (Debian stable first; Fedora as a second
-  target later) with systemd as PID 1, D-Bus, polkit, OpenSSH server,
-  `btrfs-progs`, `zstd`, `sshfs`, `rsync`, `acl`, `attr`, Python ≥ 3.11,
-  `dbus-fast`, `pytest`, `pytest-asyncio`; for S5 additionally Xvfb,
-  `plasma-workspace`, PyQt6 and `qasync`;
+- a pinned distribution release (`vm/image.conf`: a dated Debian 13 `generic`
+  build, verified by its SHA512 sum; Fedora as a second target later) with
+  systemd as PID 1, D-Bus, polkit, OpenSSH server, `btrfs-progs`, `zstd`, `pv`,
+  `sshfs`, `rsync`, `acl`, `attr`, Python ≥ 3.11, `dbus-fast`, PyQt6, `qasync`,
+  `pytest`, `pytest-asyncio`; for S5 additionally Xvfb, `plasma-workspace`,
+  `kded6` and an icon theme;
 - the guard marker `/etc/btrfs-remote-backup-systemtest`;
 - an **ephemeral** boot: writes go to an overlay that is thrown away, so every
   run starts from the same clean state;
-- the checkout shared **read-only** (virtiofs or 9p) and copied into the VM
-  before installing, so `install.sh` never writes into the host's tree;
-- one results directory shared read-write for JUnit XML, `journalctl` exports
-  and screenshots.
+- the checkout shared **read-only** (9p; virtiofsd's sandbox would need the
+  same user namespaces) and copied into the VM before installing, so
+  `install.sh` never writes into the host's tree;
+- one results directory shared read-write for JUnit XML, the pytest log,
+  `journalctl` exports, the serial console and screenshots.
+
+How the image is made (`run-vm.sh`):
+
+1. **Download** the pinned base image once and check its SHA512 sum.
+2. **Prepare** a qcow2 overlay on it, once per configuration: cloud-init (a
+   NoCloud seed on a FAT image labelled `CIDATA`, made with `mkfs.vfat` and
+   `mcopy`) runs `vm/prepare.sh`, which installs the packages, writes the
+   guard marker, creates the test users and the test-runner unit, and copies
+   the kernel, initrd and root command line out of the VM. The overlay is
+   cached under a key of `vm/image.conf` and `vm/prepare.sh`.
+3. **GUI layer** (only for S5): another overlay on the prepared image, where
+   `vm/prepare-gui.sh` adds Plasma and Xvfb, keyed on that script as well.
+4. **Run**: a throwaway overlay, booted with `-kernel`/`-initrd`, so the
+   launcher sets the kernel command line (`brb.systemtest=1`, the tiers,
+   extra pytest arguments) and the image's bootloader never carries the
+   guard flag. A unit gated on `brb.systemtest=1` runs `vm/run-in-vm.sh`:
+   copy the checkout, `install.sh`, pytest, journal export, power off.
+
+There is no SSH into the VM: results come back through the share, and the
+serial console streams to the launcher's terminal.
 
 `install.sh` and `remote/setup-remote.sh` run **for real** inside the VM. That
 is the point: the deployment path is exercised exactly as a user runs it.
@@ -238,13 +264,17 @@ whole backup transaction runs against the kernel.
 | `test_incremental_send_accepted` | second run sends with `-p` and the kernel accepts it |
 | `test_incremental_chain_of_five` | five successive runs stay incremental; no silent full send |
 | `test_only_changed_data_transferred` | the incremental stream is much smaller than the full one |
-| `test_parent_selected_by_uuid_not_name` | renaming a destination snapshot keeps it a parent; a same-named snapshot with a different UUID is not one |
+| `test_parent_selected_by_uuid_not_name` | renaming a destination snapshot keeps it a parent |
+| `test_same_name_with_other_uuid_is_not_a_parent` | a same-named local snapshot with a different UUID is not one |
 | `test_parent_missing_needs_full` | with no common parent and `allow_full_send = "never"`/`"ask"` the run reports `NEEDS_FULL` before any stream starts |
+| `test_explicit_full_send_succeeds_when_refused_otherwise` | `--full` overrides `never` |
 | `test_killed_send_rolls_back` | SIGKILL of `btrfs send` mid-stream: no final snapshot, local snapshot rolled back, failure recorded as the **send** stage |
 | `test_killed_receive_rolls_back` | the same for `btrfs receive`, recorded as the **receive** stage |
+| `test_retry_after_killed_send_is_clean` | the next run starts from a clean slate |
 | `test_retention_deletes_real_subvolumes` | pruned snapshots are gone from `btrfs subvolume list` after `btrfs subvolume sync`; the newest snapshot and the current parent survive |
+| `test_retention_never_deletes_the_next_parent` | a policy that keeps nothing still keeps the snapshot just sent; the next run is incremental |
 | `test_snapshots_are_readonly` | writes into a local or destination snapshot fail |
-| `test_nested_subvolumes` | a nested subvolume inside a source appears as an empty directory in the snapshot (README should state this once the test exists) |
+| `test_nested_subvolumes` | a nested subvolume is an empty directory in the local snapshot and absent from the backup (README says so) |
 
 `test_received_uuid_survives_finalize` is the single most valuable test in the
 project: it guards the one workaround whose failure is silent. Free space is
@@ -253,22 +283,36 @@ makes `filesystem usage` flaky.
 
 ### S2 — Remote receiver and transport (+ sshd, real deployment)
 
-`setup-remote.sh` runs for real in the VM; the daemon backs up over SSH to
-`localhost` using the root-owned key and known-hosts that setup created.
+The product's guided remote setup (`run_remote_setup`, as used by the CLI and
+the wizard) provisions the receiver through an administrator SSH account: it
+uploads and runs `setup-remote.sh` with `sudo`, pins the host key and checks
+the result. Backups then go over SSH to `localhost` with the root-owned key
+and known-hosts that setup created (in-process job manager here; through the
+hardened daemon in S3). Each test backs up its own source name. Attack tests
+on the forced key compare against the unrestricted administrator key as a
+positive control.
 
 | Test | Asserts |
 |---|---|
 | `test_setup_remote_creates_deployment` | account, forced key, sudoers rule, root-owned `receiver.conf`, receiver and prune timer exist with the documented owners and modes (`authorized_keys` 0640 in a 0750 dir) |
 | `test_backup_over_ssh` | full, then incremental round-trip through the real forced key → `sudo -n … --stdio` → receiver |
 | `test_received_uuid_survives_remote_finalize` | as in S1, but finalized by the receiver |
-| `test_forced_key_has_no_shell` | `ssh … /bin/sh`, `ssh -t`, port and agent forwarding all fail with the backup key |
-| `test_original_command_rejected` | any non-empty `SSH_ORIGINAL_COMMAND` is refused before reading the protocol |
-| `test_invalid_tokens_rejected` | `..`, `/`, `;`, whitespace and over-long fields in `BRB/1` requests are refused; a canary file under `tmp_path` is never created |
+| `test_backup_account_cannot_run_anything_else_with_sudo` | the sudoers rule allows exactly `<receiver> --stdio` |
+| `test_local_prune_timer_service_runs` | the backup host's prune service succeeds |
+| `test_forced_key_has_no_shell` | `ssh … /bin/sh`, `id`, `sudo`, `btrfs` with the backup key reach only the receiver, which refuses |
+| `test_original_command_rejected_before_reading_the_protocol` | any non-empty `SSH_ORIGINAL_COMMAND` is refused before reading the protocol |
+| `test_no_tty`, `test_no_port_forwarding`, `test_no_agent_forwarding` | `-tt`, `-L`, `-R` and `-A` give nothing (each with a positive control) |
+| `test_invalid_tokens_rejected` | `..`, `/`, `;`, `$(…)`, whitespace, unknown operations and over-long frames are refused with an ERROR frame; no canary file, no new directory |
 | `test_receiver_refuses_unsafe_config` | a `receiver.conf` that is not root-owned or is group/other-writable stops the receiver |
+| `test_receiver_root_comes_only_from_its_config` | environment sent with `SetEnv` cannot move the root |
 | `test_prune_accepts_no_path` | `PRUNE` only applies the stored policy within the source namespace; it cannot delete an arbitrary snapshot |
+| `test_send_serves_only_final_snapshots` | `SEND` cannot read `incoming/`, a missing snapshot or a file |
+| `test_first_backup_refuses_without_full_send_consent` | `ask` refuses, `--full` sends |
+| `test_remote_retention_keeps_the_newest_snapshot`, `test_remote_retention_follows_the_policy` | the receiver's own prune applies the policy and never deletes the newest snapshot |
 | `test_retry_after_lost_response` | dropping the connection after a successful receive, then retrying, yields `ALREADY_COMPLETE` and no duplicate |
 | `test_connection_drop_mid_transfer` | killing the SSH session mid-stream fails cleanly; the next run's `RECOVER` removes the stale `incoming/` transaction |
-| `test_compressed_transfer` | `compression = "zstd"` and `"auto"` produce identical data; with `zstd` missing on the receiver, `auto` falls back visibly |
+| `test_compressed_transfer` | `compression = "zstd"` and `"auto"` produce identical data through a zstd stage |
+| `test_auto_compression_falls_back_visibly_without_receiver_zstd` | with `zstd` missing on the receiver only, `HELLO` stops advertising it and `auto` falls back with a note |
 | `test_helper_version_mismatch` | a receiver below `MINIMUM_HELPER_VERSION` makes the client refuse to back up, with a clear message |
 | `test_changed_host_key_stops_backup` | regenerating the VM's sshd host key fails the preflight before any snapshot is taken |
 | `test_bandwidth_limit_and_port` | a non-default SSH port and a bandwidth limit both work end-to-end |
@@ -285,14 +329,21 @@ and a test-only polkit rule would defeat the test.
 | Test | Asserts |
 |---|---|
 | `test_units_verify` | `systemd-analyze verify` accepts every shipped unit |
+| `test_install_sh_installed_everything` | units, D-Bus and polkit policy, desktop files, translations, remote assets; `ExecStart` exists |
 | `test_daemon_starts_under_hardening` | the hardened daemon unit can snapshot, send and prune with its `ReadWritePaths`, capabilities and `SystemCallFilter` |
-| `test_unconfigured_daemon_stays_idle` | with no config the daemon reports "setup required" and takes no snapshot |
-| `test_dbus_methods_reachable` | `busctl call org.btrfs.RemoteBackup1 … GetStatus` from an unprivileged user |
+| `test_daemon_backs_up_over_ssh_under_hardening` | the same over SSH to the S2 deployment |
+| `test_config_changes_work_under_hardening` | `SetRetention` and `SetSchedule` write the config and the timer drop-in |
+| `test_unconfigured_daemon_takes_no_snapshot` | with the example config `install.sh` ships, the daemon stays idle and reports the unreachable destination |
+| `test_unconfigured_daemon_reports_setup_required` | with no config the daemon stays on the bus and reports "setup required" (**xfail**, §11) |
+| `test_dbus_methods_reachable_for_unprivileged_users` | `GetStatus`/`ListRuns` from a user without a session |
 | `test_timer_triggers_backup` | a drop-in `OnCalendar=*:*:0/10` makes the timer → `--trigger` → daemon create a snapshot |
-| `test_persistent_catchup` | a missed timer window is caught up after restart (`Persistent=true`) |
-| `test_trigger_and_manual_share_lock` | a timer run and a D-Bus `StartBackup` during it result in one job, not two |
+| `test_persistent_catchup` | a missed timer window is caught up after restart; `Persistent=true` comes from the shipped unit |
+| `test_trigger_and_manual_share_lock` | a timer run and a D-Bus `StartBackup` during a manual run result in one job, not two |
+| `test_scheduled_run_honors_pause` | a paused daemon ignores the timer |
+| `test_alice_has_an_active_local_session` | positive control: `pkcheck` from alice's tty1 session |
 | `test_polkit_allows_backup_for_active_session` | `StartBackup` succeeds for the active-session user |
-| `test_polkit_denies_configuration` | a non-admin caller cannot `SetSchedule`, `SetRetention` or restore |
+| `test_polkit_denies_backup_without_active_session` | a user without a local session cannot start, cancel or pause |
+| `test_polkit_denies_configuration_and_restore` | a non-admin caller cannot `SetSchedule`, `SetRetention`, `RestorePaths`, `RestoreSubvolume` or `BrowseSnapshot` |
 | `test_cancel_during_transfer` | `CancelBackup` stops a real transfer and rolls back |
 | `test_bus_loss_restarts_daemon` | killing the daemon's bus connection makes it exit non-zero and systemd restart it |
 | `test_journal_identifiers` | daemon, trigger and CLI log under their documented `SYSLOG_IDENTIFIER`s; user actions carry the audit `MESSAGE_ID` |
@@ -301,33 +352,44 @@ and a test-only polkit rule would defeat the test.
 
 | Test | Asserts |
 |---|---|
-| `test_browse_remote_snapshot` | the sshfs mount lists the real tree and is unmounted afterwards |
-| `test_restore_preserves_metadata` | ownership, mode, ACLs, xattrs and hardlinks survive a file restore |
-| `test_restore_sparse_file` | sparseness is preserved |
-| `test_restore_does_not_overwrite_without_consent` | the default target is a new `Restored …` directory; the live file is untouched |
-| `test_restore_subvolume_roundtrip` | reverse send produces a subvolume identical to the snapshot |
-| `test_bootstrap_into_fresh_filesystem` | bare-metal bootstrap onto an empty loopback Btrfs reconstructs every source's tree |
-| `test_traversal_blocked_for_real` | `../../etc/passwd`-style paths cannot be read or written through a real mount |
+| `test_browse_local_snapshot` | a local destination's snapshot lists the real tree |
+| `test_browse_remote_snapshot`, `test_restore_remote_file` | the sshfs mount lists the real tree and is unmounted afterwards (**xfail**, §11) |
+| `test_restore_preserves_metadata` | ownership, mode, setuid, ACLs (also default ACLs), xattrs, hardlinks and absolute symlinks survive a file restore |
+| `test_restore_sparse_file` | sparseness is preserved, by send/receive and by the file restore |
+| `test_restore_does_not_overwrite_without_consent` | the default target is a new `Restored …` directory; the live file is untouched; an existing file is kept without `overwrite` |
+| `test_restore_subvolume_roundtrip`, `test_restore_subvolume_over_ssh` | reverse send produces a subvolume identical to the snapshot, beside the local snapshot of the same name |
+| `test_bootstrap_into_fresh_filesystem`, `test_bootstrap_cli_over_ssh` | bare-metal bootstrap onto an empty loopback Btrfs reconstructs the tree; a writable copy can be made |
+| `test_traversal_blocked_for_real` | `../../etc/passwd`-style paths and a symlink out of the snapshot cannot be read or written |
+| `test_restore_cli` | `btrfs-remote-backup restore` |
+| `test_restore_through_the_daemon_into_a_home_directory` | `RestorePaths` into a folder below `/home`, as the restore browser does (**xfail**, §11) |
 
 ### S5 — GUI (+ Xvfb, Plasma)
 
-GUI tests run **inside the VM**, on an Xvfb display and a private session bus
-from `dbus-run-session`. They never touch the developer's display, session
-bus or Plasma shell.
+GUI tests run **inside the VM**, on an Xvfb display and a private session bus.
+They never touch the developer's display, session bus or Plasma shell. Every
+GUI process runs as alice inside her active seat session (S3), so the tray's
+calls reach polkit like a real desktop's; probes of the session bus run as
+alice too.
 
-1. **Offscreen Qt** (`QT_QPA_PLATFORM=offscreen`): instantiate windows and
-   dialogs, drive them with `QTest`, assert they call the daemon. No tray.
-   Good for the setup wizard, settings, status, history and restore browser.
-2. **Xvfb + `plasmashell`** in the VM: a real
-   `org.kde.StatusNotifierWatcher` makes tray testing meaningful.
+1. **Offscreen Qt** (`QT_QPA_PLATFORM=offscreen`, `test_offscreen.py`): the
+   tray applet opens the status, history, restore and settings windows
+   against the real daemon, and its Back Up Now action starts a run.
+2. **Xvfb + `kded6` + `plasmashell`** (`test_tray.py`, the `--gui` image
+   layer): a real `org.kde.StatusNotifierWatcher` makes tray testing
+   meaningful. The session sets what Plasma sets (`XDG_CURRENT_DESKTOP=KDE`,
+   `KDE_SESSION_VERSION=6`; without the latter Qt's built-in KDE theme is
+   off, the icon theme is `hicolor` and the tray has no icon at all). kded6
+   loads the watcher module only on demand, so the fixture loads it, as a
+   Plasma session start would; kded6 and plasmashell run with Qt's generic
+   platform theme, the tray (under test) with the KDE one.
 
 | Test | How |
 |---|---|
 | tray item registers | `RegisteredStatusNotifierItems` on the watcher contains our item |
 | icon reflects state | read the item's `IconName`/`Status` properties over D-Bus, drive the daemon, assert they change |
 | menu actions work | send `com.canonical.dbusmenu` `Event` to the item's menu; assert the daemon received `StartBackup` |
-| notifications appear | monitor `org.freedesktop.Notifications` on the session bus and assert on the payload |
-| Dolphin service menu | invoking the service-menu command opens the restore browser for the given path |
+| notifications appear | monitor `org.freedesktop.Notifications` on the session bus and assert on the payload (Back Up Now while the daemon is down) |
+| Dolphin service menu | invoking the service-menu command opens the restore browser for the given path (**xfail**, §11) |
 
 **Assert over D-Bus, not over pixels**: icon name, status and menu structure
 are D-Bus properties, so tests avoid theme, font and scaling flakiness.
@@ -370,82 +432,61 @@ tiers above.
 ### Locally
 
 ```bash
-tests/systemtests/run-vm.sh            # build/refresh the image, boot it, run S1–S4
-tests/systemtests/run-vm.sh s1 s2      # selected tiers
-tests/systemtests/run-vm.sh --gui      # include S5 (larger image)
-tests/systemtests/run-vm.sh --shell    # boot the VM interactively for debugging
+tests/systemtests/run-vm.sh              # build/refresh the image, boot it, run S1–S4
+tests/systemtests/run-vm.sh s1 s2        # selected tiers
+tests/systemtests/run-vm.sh -k uuid s1   # extra pytest selection (-k, -x, --lf, -vv, --tb=…)
+tests/systemtests/run-vm.sh --gui        # include S5 (adds the GUI layer to the image)
+tests/systemtests/run-vm.sh --shell      # boot the VM interactively (root on the serial console)
+tests/systemtests/run-vm.sh --tcg        # no KVM: emulate (very slow), explicit opt-in only
 ```
 
 `run-vm.sh` runs as the invoking user and never calls `sudo`. It checks that
-QEMU, mkosi and `/dev/kvm` are usable and stops with a hint otherwise. The
-image cache and results live in `build/systemtest/` (git-ignored). Inside the
-VM, pytest is invoked as `pytest tests/systemtests -m systemtest
---junit-xml=/results/junit.xml`; the guard of §1 makes that the only place it
-can run.
+QEMU, the image tools and `/dev/kvm` are usable and stops with a hint
+otherwise. The first run downloads the base image (~420 MB) and prepares the
+test image (a few minutes, mostly package downloads); later runs reuse both
+and take about four minutes for S1–S4. `BRB_VM_MEMORY`, `BRB_VM_CPUS`,
+`BRB_VM_TIMEOUT` and `BRB_VM_DISK` override the VM's size and the time limit;
+`BRB_VM_DEBIAN_MIRROR=http://ftp.de.debian.org` (for example) picks the Debian
+mirror the image is prepared from, which does not change the cached image.
+
+Everything lives in `build/systemtest/` (git-ignored): `cache/` holds the base
+image and the prepared images, `results/` the outcome of the last run
+(`junit.xml`, `pytest.log`, `install.log`, `journal.txt`, `journal.export`,
+`console.log`, S5 failure screenshots). The launcher exits with pytest's exit
+code.
+
+Inside the VM, pytest runs as `python3 -m pytest -m systemtest
+--basetemp=/var/tmp/brb-systemtest --junit-xml=… <tier directories>`: Debian 13
+mounts `/tmp` as a tmpfs, and loopback images there would live in RAM. The
+guard of §1 makes the VM the only place the tests can run. Fixture
+filesystems are mounted below `/mnt/brb-systemtest/`, which the hardened daemon
+can write (`ReadWritePaths=/mnt`) and see (pytest's temporary directories are
+hidden from it by `PrivateTmp`).
 
 Running `pytest` at the repository root never collects system tests:
 `testpaths` is `tests/unit-tests`, and every system test also carries
-`@pytest.mark.systemtest` (already registered in `pyproject.toml`).
+`@pytest.mark.systemtest` (an unmarked one is a collection error, since
+`-m systemtest` would silently deselect it).
 
 ### GitHub Actions
 
-Standard `ubuntu-latest` runners are VMs that expose `/dev/kvm`, so the same
-launcher runs in CI. The workflow grants the runner user access to `/dev/kvm`
-(a udev rule on the ephemeral runner) and then calls `run-vm.sh` — the tests
-themselves still run only inside the nested VM. The sketch is unverified:
-when implementing, check how upstream recommends installing a current mkosi
-(the PyPI release may lag) and which extra host tools it needs on the runner.
-
-```yaml
-name: System tests
-
-on:
-  schedule: [{ cron: "0 3 * * *" }]     # nightly
-  workflow_dispatch:
-    inputs:
-      tiers: { description: "s1 s2 s3 s4 s5", default: "s1 s2 s3 s4" }
-
-jobs:
-  system:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Allow the runner user to use KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-
-      - name: Install QEMU and mkosi
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 ovmf
-          pipx install mkosi
-
-      - uses: actions/cache@v4
-        with:
-          path: build/systemtest/cache
-          key: systemtest-image-${{ hashFiles('tests/systemtests/vm/**') }}
-
-      - name: Run system tests in the VM
-        run: tests/systemtests/run-vm.sh ${{ inputs.tiers || 's1 s2 s3 s4' }}
-
-      - name: Upload results
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: systemtest-results
-          path: build/systemtest/results/
-```
+`.github/workflows/system-tests.yml` runs the same launcher nightly and on
+demand (`workflow_dispatch` with a `tiers` input). Standard `ubuntu-latest`
+runners are VMs that expose `/dev/kvm`; the workflow grants the runner user
+access with a udev rule, installs `qemu-system-x86 qemu-utils dosfstools mtools
+curl`, caches `build/systemtest/cache` keyed on the files the image is built
+from, uploads `build/systemtest/results/` and opens an issue when a nightly
+run fails. The tests themselves still run only inside the nested VM. The
+workflow has not run on GitHub yet; the same steps were verified on an
+Ubuntu 24.04 host.
 
 - System tests run nightly and on demand, never on every push: they are slow,
   and a flaky VM boot must not turn the fast suite red. Do not gate PRs on them
   until they have been stable for a while.
 - The results directory always includes a `journalctl` export from the VM, so
   a failure is debuggable without rerunning it.
-- A nightly failure opens an issue automatically.
+- `run-vm.sh` and `vm/*.sh` are linted with the other shell scripts on every
+  push (`unit-tests.yml`).
 
 ---
 
@@ -454,22 +495,34 @@ jobs:
 ```text
 tests/
 ├── unit-tests/              fast, hermetic, no privileges
+│   └── test_systemtest_guard.py   the guard refuses to run outside the VM
 ├── SYSTEM-TESTS.md          this file
 └── systemtests/
     ├── README.md
-    ├── run-vm.sh            host-side launcher: build image, boot VM, collect results (no sudo)
-    ├── vm/                  mkosi configuration for the test image (+ guard marker)
-    ├── conftest.py          guard, btrfs_fs, deployed_remote, daemon, plasma_session fixtures
+    ├── run-vm.sh            host-side launcher: image, boot, results (no sudo)
+    ├── vm/
+    │   ├── image.conf       pinned base image (URL + SHA512)
+    │   ├── prepare.sh       turns it into the test image (in the VM, once)
+    │   ├── prepare-gui.sh   the GUI layer for S5 (in the VM, once)
+    │   └── run-in-vm.sh     test runner inside the VM
+    ├── conftest.py          guard; btrfs_factory, local_env, deployed_remote,
+    │                        remote_env, daemon_env, alice, preserve fixtures
+    ├── systemtest_lib.py    loopback Btrfs, BackupEnv (product config into fixtures), trees
+    ├── remote_deploy.py     the S2 deployment: admin account, forced-key client
+    ├── service_lib.py       busctl client, journal, alice's session agent
+    ├── daemon_env.py        BackupEnv that writes the daemon's real config
     ├── s1_btrfs/            send/receive, received_uuid, parents, rollback, retention
-    ├── s2_remote/           setup-remote.sh, forced key, receiver boundary, transport
-    ├── s3_service/          systemd, D-Bus, polkit, journal
-    ├── s4_restore/          sshfs, rsync, subvolume restore, bootstrap
-    └── s5_gui/              offscreen widgets + Plasma tray on Xvfb
+    ├── s2_remote/           remote setup, forced key, receiver boundary, transport
+    ├── s3_service/          systemd, D-Bus, polkit, timer, journal
+    ├── s4_restore/          file/subvolume restore, bootstrap, traversal
+    └── s5_gui/              offscreen windows + Plasma tray on Xvfb
 ```
 
 ---
 
 ## 9. Implementation order
+
+All of 1–8 are done; the two-VM topology (9) is not.
 
 1. VM image, `run-vm.sh`, the guard, and the `btrfs_fs` fixture — with a
    self-test that the guard refuses to run on the host.
@@ -496,3 +549,23 @@ tests/
 | Image drift between local runs and CI | image built from the repository configuration with a pinned release; CI cache keyed on that configuration |
 | `plasmashell` startup races | wait for `StatusNotifierWatcher` on the bus instead of sleeping |
 | Nightly flakiness ignored | a failure opens an issue; flaky tests are fixed or quarantined, not retried silently |
+| The host restricts unprivileged user namespaces (Ubuntu ≥ 23.10, GitHub runners) | no tool that needs them: cloud image + cloud-init instead of mkosi, 9p instead of virtiofsd |
+| The pinned image is removed from cloud.debian.org | `vm/image.conf` documents how to move to a newer dated build |
+| A test changes shared VM state (sshd keys, ports, the receiver) and fails half-way | such tests restore the state in `finally` (`preserve` fixture); one VM run is still disposable |
+
+---
+
+## 11. Open gaps (strict xfail)
+
+The first full runs found defects; most were fixed together with the tests
+(see the git history of this directory). These remain, each pinned by a test
+marked `xfail(strict=True)` that asserts the correct behavior and turns red
+once it is fixed:
+
+| Test | Defect | Options |
+|---|---|---|
+| `test_unconfigured_daemon_reports_setup_required` | without `config.toml` the daemon exits; systemd restarts it every 10 s and clients find nothing on the bus | start with an empty "setup required" state and load the config when it appears |
+| `test_browse_remote_snapshot`, `test_restore_remote_file` | file restore from an SSH destination mounts the snapshot with sshfs as the backup account, whose forced key starts only the receiver (no SFTP) and which cannot traverse the root-only backup root | receive the snapshot with `SEND` into a local staging subvolume, browse and copy from there, delete it afterwards |
+| `test_restore_through_the_daemon_into_a_home_directory` | the daemon unit has `ProtectHome=read-only`, so `RestorePaths` into a folder below `/home` fails with EROFS | `ReadWritePaths=/home` for the daemon, or restore as the user (pkexec helper) |
+| `test_dolphin_service_menu_opens_the_restore_browser` | the service menu runs `btrfs-remote-backup-tray --restore %f`, an option the tray does not have | implement `--restore PATH`: map the path to its source, open the browser there |
+

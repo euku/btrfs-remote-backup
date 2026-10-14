@@ -527,13 +527,22 @@ testable without a display; the Qt classes are thin views over them. Likewise
 the daemon's logic lives in `daemon/api.py`, since dbus-fast replaces decorated
 method bodies and they cannot be called in-process.
 
-- [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) — design for end-to-end tests
-  against real Btrfs, real SSH and a real Plasma session, run inside a
-  disposable VM so the host is never modified; also says what belongs in which
-  suite
+The system tests run the product for real — Btrfs on loop devices, SSH to a
+receiver installed by the remote setup, the hardened daemon under systemd with
+polkit, restore and the Plasma tray — inside a disposable QEMU/KVM guest, so
+the host is never modified. They need QEMU, `qemu-utils`, `dosfstools`,
+`mtools` and access to `/dev/kvm`, but no `sudo`:
+
+```bash
+tests/systemtests/run-vm.sh            # tiers S1–S4, about 4 minutes once the image is cached
+tests/systemtests/run-vm.sh --gui      # also S5, the tray on Plasma/Xvfb
+```
+
+[`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) describes the tiers, the VM
+and what belongs in which suite.
 
 CI runs the unit suite on Python 3.12–3.14 plus ruff and shell linting on every
-push.
+push, and the system tests nightly.
 
 ## Licence
 

@@ -1,8 +1,9 @@
 # AGENTS.md
 
 Guidance for coding agents working in this repository. Read this first, then
-`README.md` (user-facing behaviour). `tests/SYSTEM-TESTS.md` designs the
-end-to-end suite and says what belongs there rather than in the unit tests.
+`README.md` (user-facing behaviour). `tests/SYSTEM-TESTS.md` describes the
+end-to-end suite (run in a disposable VM) and says what belongs there rather
+than in the unit tests.
 
 ## What this project is
 
@@ -42,7 +43,14 @@ pip install -e '.[dev]'          # or '.[dev,gui]'
 bash -n remote/btrfs-remote-backup-helper install.sh
 shellcheck -S warning remote/btrfs-remote-backup-helper install.sh   # may not be installed locally
 python -m btrfs_remote_backup.cli --help                             # run the CLI from source
+tests/systemtests/run-vm.sh [s1 s2 s3 s4] [--gui] [-k EXPR]          # system tests, in a QEMU VM
 ```
+
+The system tests need QEMU, `qemu-utils`, `dosfstools`, `mtools` and access to
+`/dev/kvm` on the host; `run-vm.sh` never uses `sudo` and the tests refuse to
+run outside the VM. A run of S1–S4 takes about four minutes once the image is
+cached (`build/systemtest/`). Run them when you change anything that talks to
+the kernel, btrfs-progs, OpenSSH, systemd, D-Bus or polkit.
 
 CI (`.github/workflows/unit-tests.yml`, every push on every branch) runs the
 unit tests, `ruff check .`, and `bash -n` + `shellcheck -S warning` on the
@@ -102,7 +110,7 @@ po/                       gettext catalogue (.pot, de.po, compiled de .mo), extr
 packaging/build-package.sh  .deb/.rpm via fpm
 install.sh                source install / --uninstall (root)
 tests/unit-tests/         hermetic unit tests (the only implemented suite)
-tests/systemtests/        designed only (see tests/SYSTEM-TESTS.md), not implemented
+tests/systemtests/        end-to-end tiers S1–S5 run in a disposable VM (tests/SYSTEM-TESTS.md)
 docs/bare-metal-restore.md
 ```
 
@@ -147,7 +155,9 @@ The repo file `remote/btrfs-remote-backup-helper` is installed under the
    instead of reading the clock.
 10. **Polkit is the local authorization boundary**: backup for active
     sessions; restore and configuration changes need admin. New D-Bus methods
-    must go through `daemon/authz.py`.
+    must go through `daemon/authz.py`, which asks polkit about the *caller*
+    (its unique bus name, recorded per call by `dbus_service.remember_caller`)
+    -- never about the daemon itself, which is root.
 
 ## Remote protocol (`BRB/1`)
 
@@ -203,8 +213,11 @@ mode token.
 whenever the policy changes. The receiver's prune (`PRUNE`, and the
 `btrfs-remote-backup-prune` timer running `--prune` on the backup host) is a
 deliberately conservative bash version of the policy. It considers only
-timestamp-named snapshot directories below the fixed root and never touches
-`incoming/`. The daemon still plans and reports retention with
+timestamp-named snapshot directories below the fixed root, never touches
+`incoming/` and never deletes a source's newest snapshot (the latest backup
+and the next send parent), whatever the policy and however old it is.
+`SET_RETENTION` goes out in each job's preflight, after `HELLO`, so an
+unreachable destination fails that job and is recorded. The daemon still plans and reports retention with
 `core/retention.py`.
 
 **Versioning.** `HELLO` reports `HELPER_VERSION`; the client compares it with
@@ -224,7 +237,7 @@ response kind is a protocol change on both sides.
   and must still work with sources on separate filesystems and nested
   subvolumes.
 - Users never get a setuid binary. Daemon operations are D-Bus calls checked by
-  polkit (rule 11): backup and status for active sessions; restore and
+  polkit (rule 10): backup and status for active sessions; restore and
   configuration changes need an administrator. Privileged GUI work goes through
   the pkexec `auth_helper` with its fixed verb allow-list.
 - The SSH key and known-hosts file are root-owned under
@@ -239,12 +252,15 @@ response kind is a protocol change on both sides.
 **Backup host** (set up by `remote/setup-remote.sh`):
 
 - A dedicated `btrfs-backup` account whose `authorized_keys` entry is
-  `command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",restrict`:
+  `command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc`:
   no shell, TTY, port/agent/X11 forwarding or user rc files.
   `authorized_keys` is root-owned and group-readable by the account
   (0750 dir, 0640 file), so the account cannot replace its own key.
 - The sudoers rule (`/etc/sudoers.d/btrfs-remote-backup`, checked with
-  `visudo -c`) allows exactly `<receiver> --stdio` as root, nothing else.
+  `visudo -c`) allows exactly `<receiver> --stdio` as root, nothing else. It
+  keeps `SSH_ORIGINAL_COMMAND` (`Defaults!<receiver> env_keep`), because
+  sudo's environment reset would otherwise hide a requested remote command
+  from the receiver's check.
 - The account neither owns nor can traverse the backup data (root, 0700). Only
   the receiver, running as root, reaches it.
 - The receiver refuses to run unless it is root, `SSH_ORIGINAL_COMMAND` is
@@ -253,7 +269,9 @@ response kind is a protocol change on both sides.
   other-writable. The backup root comes only from that file: never from the
   environment, a rewritten script, or the client.
 - Every path is built by the receiver from the fixed root plus validated
-  tokens. The client cannot name a path, a btrfs verb, or a deletion target, so
+  tokens. All frame fields are validated in the main shell before dispatch (a
+  check inside `$(…)` only ends the subshell and loses the ERROR frame);
+  frames are at most 64 KiB, tokens at most 255 bytes. The client cannot name a path, a btrfs verb, or a deletion target, so
   the backup key cannot delete an arbitrary completed snapshot.
 - `setup-remote.sh` installs the receiver, its config and sudoers as
   `root:root` and not group/other-writable. Only the receiver checks its config
@@ -278,6 +296,10 @@ and, for the receiver, a version bump (rule 4).
   the process kept running.
 - If the daemon loses its bus connection it must exit non-zero so systemd
   restarts it.
+- **dbus-fast does not pass the calling message to a method.** The bus message
+  handler `dbus_service.remember_caller` records each call's sender in the
+  `authz.CALLER` context variable before dispatch (an async method's task
+  copies it). `PolkitAuthorizer` refuses when it is unset or polkit fails.
 - The timer's service uses `--trigger` (ask the running daemon over D-Bus);
   `--oneshot` runs a standalone single backup in-process.
 - **Qt-free presenters.** GUI logic that can be tested belongs in
@@ -406,11 +428,18 @@ component writes a log file. On the machine where the components run:
   a rollback test; every security boundary (remote helper, restore paths,
   remote command construction, D-Bus authorization) gets an attack test.
   Regressions get a test in the same change as the fix.
-- System tests requiring real Btrfs/SSH are marked `@pytest.mark.systemtest`
-  and are not implemented yet; do not add root-requiring tests to
-  `tests/unit-tests/`. They must never modify the host either: they run as
-  root only inside a disposable VM and refuse to run anywhere else
-  (`tests/SYSTEM-TESTS.md` §1).
+- System tests live in `tests/systemtests/` (tiers S1–S5), carry
+  `@pytest.mark.systemtest` and run as root only inside the disposable VM of
+  `tests/systemtests/run-vm.sh`; `conftest.py` refuses to run anywhere else
+  (`tests/SYSTEM-TESTS.md` §1). Never add root-requiring tests to
+  `tests/unit-tests/`. A bug found by a system test still gets its regression
+  test at the cheapest scope (usually a unit test) in the same change.
+- In system tests, point the product at fixtures through the configuration,
+  never by patching code; mount fixture filesystems below
+  `/mnt/brb-systemtest/` (the daemon can write `/mnt`, not pytest's tmp dir);
+  restore shared VM state (sshd keys, the receiver, config files) in
+  `finally`. Known product gaps are `xfail(strict=True)` with a reason that
+  names the defect, never assertions of the broken behavior.
 
 ## Style and commits
 
