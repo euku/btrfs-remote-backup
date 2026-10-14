@@ -260,6 +260,11 @@ unless they use `sudo` or the policy allows inactive sessions. If polkit cannot
 answer, the request is refused; on a system without polkit start the daemon
 with `--no-polkit` instead.
 
+The daemon also starts before setup has run. Without
+`/etc/btrfs-remote-backup/config.toml` it stays on the bus, reports the state
+`setup-required` (the tray shows "Setup required") and refuses to back up. It
+picks up the configuration as soon as setup writes it, with no restart needed.
+
 The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
 Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
 is more than two days old.

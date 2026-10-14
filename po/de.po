@@ -1392,6 +1392,14 @@ msgid "Backups paused"
 msgstr "Sicherungen pausiert"
 
 #: src/btrfs_remote_backup/gui/presenter.py
+msgid "Setup required"
+msgstr "Einrichtung erforderlich"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backups are not set up yet. Run the setup wizard to configure them."
+msgstr "Sicherungen sind noch nicht eingerichtet. Starten Sie den Einrichtungsassistenten, um sie zu konfigurieren."
+
+#: src/btrfs_remote_backup/gui/presenter.py
 msgid "Backup out of date"
 msgstr "Sicherung veraltet"
 

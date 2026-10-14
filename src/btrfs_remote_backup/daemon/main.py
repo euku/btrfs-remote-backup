@@ -103,6 +103,9 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
     async def expire_pauses() -> None:
         while not stop.is_set():
             manager.clear_expired_pause()
+            # Clients reload on every call; this covers a daemon nobody asks,
+            # e.g. one waiting for its first configuration.
+            manager.reload_config_if_changed()
             try:
                 await asyncio.wait_for(stop.wait(), timeout=60)
             except TimeoutError:
@@ -190,8 +193,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.trigger:
             return asyncio.run(trigger_daemon(args))
+        config_path = args.config or DEFAULT_CONFIG_PATH
+        if not args.oneshot and not config_path.exists():
+            # Before setup: stay on the bus and report "setup required".
+            # Exiting would only make systemd restart us every few seconds,
+            # and clients would find nobody to ask.  The configuration is
+            # adopted as soon as setup writes it.
+            log.warning("no configuration at %s; waiting for setup", config_path)
+            return asyncio.run(serve(args, JobManager.unconfigured(config_path)))
         config = load_config(args.config)
-        manager = JobManager(config, config_path=args.config or DEFAULT_CONFIG_PATH)
+        manager = JobManager(config, config_path=config_path)
         if args.oneshot:
             return run_oneshot(args, manager)
         manager.interrupt_stale_runs()

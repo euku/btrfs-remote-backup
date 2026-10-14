@@ -1526,6 +1526,14 @@ msgid "{count} days ago"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/presenter.py
+msgid "Setup required"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backups are not set up yet. Run the setup wizard to configure them."
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/presenter.py
 msgid "Backup paused"
 msgstr ""
 

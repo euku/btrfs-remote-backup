@@ -51,6 +51,8 @@ class TrayView:
     needs_full_send: bool = False
     #: When needs_full_send is True, a human-readable explanation.
     full_send_reason: str = ""
+    #: The daemon has no configuration yet: nothing to back up or pause.
+    needs_setup: bool = False
 
     def as_dict(self) -> dict[str, str]:
         return {"icon": self.icon, "status": self.status, "tooltip": self.tooltip}
@@ -140,6 +142,16 @@ def _build_view(status: dict[str, str], now: datetime) -> TrayView:
     last_success = _parse(status.get("last_success", ""))
     paused_until = _parse(status.get("paused_until", ""))
     last_error = status.get("last_error", "")
+
+    if state == "setup-required":
+        return TrayView(
+            icon=ICON_WARNING,
+            status=SNI_NEEDS_ATTENTION,
+            title=_("Setup required"),
+            tooltip=_("Backups are not set up yet. Run the setup wizard to configure them."),
+            can_backup=False,
+            needs_setup=True,
+        )
 
     if state == "running":
         source = status.get("source", "")
@@ -249,6 +261,8 @@ class MenuModel:
     can_cancel: bool
     is_paused: bool
     needs_full_send: bool = False
+    #: No configuration yet: there is nothing to restore, list or pause.
+    needs_setup: bool = False
     pause_options: tuple[tuple[str, int], ...] = field(
         default=(
             (N_("For 1 hour"), 60),
@@ -268,14 +282,14 @@ class MenuModel:
         if self.can_cancel:
             items.append(("cancel", _("Cancel Backup"), True))
         items += [
-            ("restore", _("Restore Files…"), not self.can_cancel),
-            ("history", _("Snapshot History…"), True),
+            ("restore", _("Restore Files…"), not self.can_cancel and not self.needs_setup),
+            ("history", _("Snapshot History…"), not self.needs_setup),
             ("settings", _("Settings…"), True),
         ]
         if self.is_paused:
             items.append(("resume", _("Resume Automatic Backups"), True))
         else:
-            items.append(("pause", _("Pause Automatic Backups"), True))
+            items.append(("pause", _("Pause Automatic Backups"), not self.needs_setup))
         items.append(("quit", _("Quit"), True))
         return items
 
@@ -303,7 +317,7 @@ def status_buttons(view: TrayView, reachable: bool = True) -> StatusButtons:
     While a backup runs, "pause" means the transfer itself; otherwise it
     means the schedule.  Nothing is offered while the service is unreachable.
     """
-    if not reachable:
+    if not reachable or view.needs_setup:
         return StatusButtons()
     running = view.can_cancel
     return StatusButtons(
@@ -335,6 +349,7 @@ def build_menu(status: dict[str, str], now: datetime | None = None) -> MenuModel
         can_cancel=view.can_cancel,
         is_paused=view.is_paused,
         needs_full_send=view.needs_full_send,
+        needs_setup=view.needs_setup,
     )
 
 

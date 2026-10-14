@@ -183,3 +183,21 @@ def test_parser_accepts_expected_flags():
         ["--oneshot", "--no-polkit", "--session-bus", "-v"]
     )
     assert args.oneshot and args.no_polkit and args.session_bus and args.verbose
+
+
+def test_service_without_config_waits_for_setup(tmp_path, monkeypatch):
+    # Regression: the daemon exited, so systemd restarted it every 10 s and
+    # no client could reach it to learn that setup is needed.
+    served: list[JobManager] = []
+
+    async def fake_serve(_args, manager):
+        served.append(manager)
+        return 0
+
+    monkeypatch.setattr(daemon_main, "serve", fake_serve)
+    absent = tmp_path / "absent.toml"
+    assert daemon_main.main(["--session-bus", "-c", str(absent)]) == 0
+    [manager] = served
+    assert manager.configured is False
+    assert manager.config_path == absent
+    assert manager.status.state.value == "setup-required"

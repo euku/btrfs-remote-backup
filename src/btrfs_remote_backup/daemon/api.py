@@ -121,6 +121,8 @@ class BackupApi:
 
     def sources(self) -> list[str]:
         self._refresh_config()
+        if not self.manager.configured:
+            return []
         return [source.name for source in self.manager.config.sources]
 
     # ---- control ---------------------------------------------------------
@@ -141,6 +143,9 @@ class BackupApi:
         """
         await self.authorizer.check(ACTION_BACKUP)
         self._refresh_config()
+        if not self.manager.configured:
+            log.info("scheduled backup skipped: not configured yet")
+            return False
         if self.manager.is_paused:
             log.info("scheduled backup skipped: backups are paused")
             return False
@@ -184,6 +189,8 @@ class BackupApi:
 
     def list_snapshots(self, source: str) -> list[dict[str, str]]:
         self._refresh_config()
+        if not self.manager.configured:
+            return []
         return [
             {
                 "source": s.source,
@@ -204,6 +211,8 @@ class BackupApi:
         """
         await self.authorizer.check(ACTION_BACKUP)
         self._refresh_config()
+        if not self.manager.configured:
+            return []
         from ..core.btrfs import Btrfs
         from ..core.remote import make_destination
         from ..core.runner import Runner
@@ -219,6 +228,9 @@ class BackupApi:
 
     def list_runs(self, limit: int) -> list[dict[str, str]]:
         self._refresh_config()
+        # The placeholder's default state path may hold an old history.
+        if not self.manager.configured:
+            return []
         return [
             {
                 "source": run.source,
@@ -319,7 +331,7 @@ class BackupApi:
         the user just saved.
         """
         path = self.manager.config_path
-        if path is not None:
+        if path is not None and (self.manager.configured or path.exists()):
             from ..config import load_config
 
             try:

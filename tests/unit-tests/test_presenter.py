@@ -15,6 +15,7 @@ from btrfs_remote_backup.gui.presenter import (
     SNI_ACTIVE,
     SNI_NEEDS_ATTENTION,
     SNI_PASSIVE,
+    StatusButtons,
     build_menu,
     build_view,
     destination_info,
@@ -22,6 +23,7 @@ from btrfs_remote_backup.gui.presenter import (
     humanize_age,
     humanize_bytes,
     humanize_duration,
+    status_buttons,
 )
 
 NOW = datetime(2026, 9, 5, 12, 0, 0)
@@ -299,3 +301,18 @@ def test_build_view_keeps_tooltip_clean_when_reachable():
     )
     assert view.destination_info == "Destination: reachable"
     assert "Destination" not in view.tooltip
+
+
+def test_setup_required_offers_no_backup():
+    view = build_view({"state": "setup-required"}, NOW)
+    assert view.title == "Setup required"
+    assert view.status == SNI_NEEDS_ATTENTION
+    assert view.can_backup is False
+    assert status_buttons(view) == StatusButtons()
+    menu = build_menu({"state": "setup-required"}, NOW)
+    enabled = {action_id: on for action_id, _label, on in menu.entries()}
+    assert enabled["backup"] is False
+    assert enabled["restore"] is False
+    assert enabled["history"] is False
+    assert enabled["pause"] is False
+    assert enabled["settings"] is True

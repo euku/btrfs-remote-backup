@@ -334,7 +334,7 @@ and a test-only polkit rule would defeat the test.
 | `test_daemon_backs_up_over_ssh_under_hardening` | the same over SSH to the S2 deployment |
 | `test_config_changes_work_under_hardening` | `SetRetention` and `SetSchedule` write the config and the timer drop-in |
 | `test_unconfigured_daemon_takes_no_snapshot` | with the example config `install.sh` ships, the daemon stays idle and reports the unreachable destination |
-| `test_unconfigured_daemon_reports_setup_required` | with no config the daemon stays on the bus and reports "setup required" (**xfail**, §11) |
+| `test_unconfigured_daemon_reports_setup_required` | with no config the daemon stays on the bus and reports "setup required" |
 | `test_dbus_methods_reachable_for_unprivileged_users` | `GetStatus`/`ListRuns` from a user without a session |
 | `test_timer_triggers_backup` | a drop-in `OnCalendar=*:*:0/10` makes the timer → `--trigger` → daemon create a snapshot |
 | `test_persistent_catchup` | a missed timer window is caught up after restart; `Persistent=true` comes from the shipped unit |
@@ -569,6 +569,5 @@ once it is fixed:
 
 | Test | Defect | Options |
 |---|---|---|
-| `test_unconfigured_daemon_reports_setup_required` | without `config.toml` the daemon exits; systemd restarts it every 10 s and clients find nothing on the bus | start with an empty "setup required" state and load the config when it appears |
 | `test_dolphin_service_menu_opens_the_restore_browser` | the service menu runs `btrfs-remote-backup-tray --restore %f`, an option the tray does not have | implement `--restore PATH`: map the path to its source, open the browser there |
 

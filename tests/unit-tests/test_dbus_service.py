@@ -475,3 +475,60 @@ async def test_default_restore_target_is_in_the_callers_home(config, tmp_path, m
     assert await interface.restore_paths("home", name, ["file.txt"], str(explicit), False) == str(
         explicit
     )
+
+
+# ---- before setup -----------------------------------------------------------
+
+
+@pytest.fixture
+def unconfigured_api(tmp_path):
+    manager = JobManager.unconfigured(tmp_path / "config.toml", clock=lambda: NOW)
+    manager.start_destination_check = lambda: None
+    return BackupApi(manager, RecordingAuthorizer()), manager
+
+
+async def test_unconfigured_daemon_answers_without_a_config(unconfigured_api, caplog):
+    api, manager = unconfigured_api
+    assert api.get_status()["state"] == "setup-required"
+    assert api.sources() == []
+    assert api.list_runs(10) == []
+    assert api.list_snapshots("home") == []
+    assert await api.list_all_snapshots() == []
+    assert await api.get_config_file() == ""
+    with caplog.at_level("WARNING"):
+        api.get_config()
+    assert "cannot reload" not in caplog.text
+
+
+async def test_unconfigured_daemon_starts_no_backup(unconfigured_api):
+    from btrfs_remote_backup.errors import ConfigError
+
+    api, manager = unconfigured_api
+    assert await api.start_scheduled_backup(ignore_conditions=True) is False
+    with pytest.raises(ConfigError):
+        await api.start_backup([], False)
+    assert not manager.is_running
+    assert manager.status.state == DaemonState.SETUP_REQUIRED
+
+
+async def test_unconfigured_daemon_picks_up_the_config_on_the_next_call(
+    unconfigured_api, config
+):
+    from btrfs_remote_backup.core.setup import config_to_dict, save_config_toml
+
+    api, manager = unconfigured_api
+    save_config_toml(config_to_dict(config), manager.config_path)
+    assert api.get_status()["state"] == "idle"
+    assert api.sources() == ["home", "root"]
+
+
+def test_interface_can_be_built_over_the_placeholder_config(tmp_path):
+    # serve() exports the interface before any configuration exists.
+    from btrfs_remote_backup.daemon.dbus_service import RemoteBackupInterface
+
+    manager = JobManager.unconfigured(tmp_path / "config.toml", clock=lambda: NOW)
+    api = RemoteBackupInterface(manager, RecordingAuthorizer()).api
+    assert api.get_status()["state"] == "setup-required"
+    assert api.sources() == []
+    assert api.list_runs(5) == []
+    assert api.get_config()["language"] == "auto"

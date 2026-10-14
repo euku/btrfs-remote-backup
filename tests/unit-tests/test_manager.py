@@ -603,3 +603,72 @@ def test_stale_runs_are_left_alone_while_another_process_holds_the_lock(manager,
         manager.interrupt_stale_runs()
     with StateStore(config.state_path) as state:
         assert state.recent_runs()[0].status == "running"
+
+
+# ---- before setup ---------------------------------------------------------
+
+
+@pytest.fixture
+def unconfigured(tmp_path) -> JobManager:
+    return JobManager.unconfigured(tmp_path / "config.toml", clock=lambda: NOW)
+
+
+def test_unconfigured_manager_reports_setup_required(unconfigured):
+    assert unconfigured.status.state == DaemonState.SETUP_REQUIRED
+    assert unconfigured.status.as_dict()["state"] == "setup-required"
+    assert unconfigured.configured is False
+    assert unconfigured.reload_config_if_changed() is False
+
+
+def test_unconfigured_manager_refuses_to_run(unconfigured, monkeypatch):
+    from btrfs_remote_backup.errors import ConfigError
+
+    def no_job(self):  # pragma: no cover - must not be reached
+        raise AssertionError("a job ran against the placeholder configuration")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", no_job)
+    with pytest.raises(ConfigError, match="no configuration file"):
+        unconfigured.start([])
+    assert not unconfigured.is_running
+    assert unconfigured.status.state == DaemonState.SETUP_REQUIRED
+
+
+def test_unconfigured_manager_adopts_the_first_config(unconfigured, config):
+    seen: list[str] = []
+    published: list[DaemonState] = []
+    unconfigured.start_destination_check = lambda: seen.append("check")
+    unconfigured.add_listener(lambda status: published.append(status.state))
+
+    _write_config(config, unconfigured.config_path)
+
+    assert unconfigured.reload_config_if_changed() is True
+    assert unconfigured.configured is True
+    assert unconfigured.config.sources[0].name == "home"
+    assert unconfigured.status.state == DaemonState.IDLE
+    # The new destination is checked even though no check ran before.
+    assert seen == ["check"]
+    assert published[-1] == DaemonState.IDLE
+    assert unconfigured.reload_config_if_changed() is False
+
+
+def test_unconfigured_manager_can_start_once_the_config_appears(
+    unconfigured, config, monkeypatch
+):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.manager.BackupJob.run",
+        lambda self: JobResult(source=self.source.name, status="success"),
+    )
+    unconfigured.start_destination_check = lambda: None
+    _write_config(config, unconfigured.config_path)
+
+    assert unconfigured.start(["home"])
+    unconfigured._thread.join(timeout=5)
+    assert unconfigured.status.state == DaemonState.IDLE
+    assert unconfigured.status.last_success == NOW
+
+
+def test_broken_first_config_keeps_setup_required(unconfigured):
+    unconfigured.config_path.write_text("this is = = not toml", encoding="utf-8")
+    assert unconfigured.reload_config_if_changed() is False
+    assert unconfigured.configured is False
+    assert unconfigured.status.state == DaemonState.SETUP_REQUIRED

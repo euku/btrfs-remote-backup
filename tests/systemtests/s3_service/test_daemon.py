@@ -131,12 +131,6 @@ def test_unconfigured_daemon_takes_no_snapshot(daemon_env):
     assert runs() == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the daemon exits when config.toml is missing (load_config raises in main), so "
-    "systemd restarts it every 10 s and clients find nothing on the bus; there is no "
-    "'setup required' state yet",
-)
 def test_unconfigured_daemon_reports_setup_required(daemon_env):
     del daemon_env
     CONFIG.unlink()
