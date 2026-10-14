@@ -2764,3 +2764,15 @@ msgstr "{path} kann nicht aus Snapshot {name} wiederhergestellt werden: {detail}
 #: src/btrfs_remote_backup/restore/service.py
 msgid "cannot list {path} in snapshot {name}: {detail}"
 msgstr "{path} in Snapshot {name} kann nicht aufgelistet werden: {detail}"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Cannot reach the backup service: {error}"
+msgstr "Der Sicherungsdienst ist nicht erreichbar: {error}"
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Backups are not set up yet."
+msgstr "Sicherungen sind noch nicht eingerichtet."
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "{path} is not in a folder that is backed up."
+msgstr "{path} liegt in keinem gesicherten Ordner."

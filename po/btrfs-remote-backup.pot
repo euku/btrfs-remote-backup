@@ -1833,7 +1833,7 @@ msgstr ""
 msgid "%-d %b %Y, %H:%M"
 msgstr ""
 
-#: src/btrfs_remote_backup/gui/restore_browser.py
+#: src/btrfs_remote_backup/gui/restore_browser.py src/btrfs_remote_backup/gui/tray.py
 msgid "Restore Files"
 msgstr ""
 
@@ -2541,6 +2541,15 @@ msgid "PyQt6 is required for the tray applet"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/tray.py
+#, python-brace-format
+msgid "Cannot reach the backup service: {error}"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Backups are not set up yet."
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/tray.py
 msgid "The btrfs-remote-backup daemon is not running or not reachable."
 msgstr ""
 
@@ -2568,6 +2577,11 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/tray.py
 #, python-brace-format
 msgid "(could not collect diagnostics: {error})"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/tray.py
+#, python-brace-format
+msgid "{path} is not in a folder that is backed up."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/wizard.py

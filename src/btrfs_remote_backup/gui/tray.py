@@ -21,6 +21,7 @@ import asyncio
 import logging
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from ..config import DEFAULT_CONFIG_PATH
 from ..i18n import _, language_from_config_file, localized, setup_i18n
@@ -35,6 +36,12 @@ APP_DISPLAY_NAME = "Btrfs Remote Backup"
 FOLLOW_POLL_SECONDS = 2.0
 
 
+def name_application(app: object) -> None:
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_DISPLAY_NAME)
+    app.setDesktopFileName("org.btrfs.RemoteBackup")
+
+
 class TrayApplet:
     """Owns the tray icon and wires menu actions to the daemon."""
 
@@ -47,9 +54,7 @@ class TrayApplet:
 
         self.client = client
         self.app = app or QApplication.instance() or QApplication(sys.argv)
-        self.app.setApplicationName(APP_NAME)
-        self.app.setApplicationDisplayName(APP_DISPLAY_NAME)
-        self.app.setDesktopFileName("org.btrfs.RemoteBackup")
+        name_application(self.app)
         self.app.setQuitOnLastWindowClosed(False)
 
         self.tray = QSystemTrayIcon()
@@ -391,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="btrfs-remote-backup-tray")
     parser.add_argument("--session-bus", action="store_true")
     parser.add_argument("-v", "--verbose", action="store_true")
+    # The Dolphin service menu: open only the restore browser at PATH.
+    parser.add_argument("--restore", metavar="PATH")
     args = parser.parse_args(argv)
     # Started from the desktop, stderr is usually discarded; the journal keeps
     # the tray's log: journalctl -t btrfs-remote-backup-tray
@@ -416,6 +423,9 @@ def main(argv: list[str] | None = None) -> int:
         import qasync
     except ImportError:
         qasync = None
+
+    if args.restore is not None:
+        return _run_restore(app, client, args.restore, qasync)
 
     if qasync is not None:
         loop = qasync.QEventLoop(app)
@@ -444,21 +454,106 @@ def main(argv: list[str] | None = None) -> int:
     return app.exec()
 
 
-async def _startup(client: DBusBackupClient, applet: TrayApplet) -> None:
+async def _connect(client: DBusBackupClient) -> Exception | None:
+    """Connect and adopt the configured language; the error, if any."""
     try:
         await client.connect()
     except Exception as exc:  # noqa: BLE001
         log.error("cannot reach the backup service: %s", exc)
+        return exc
+    try:
+        language = (await client.get_config()).get("language")
+    except Exception as exc:  # noqa: BLE001 - keep the language chosen so far
+        log.warning("could not read the language setting: %s", exc)
     else:
-        try:
-            language = (await client.get_config()).get("language")
-        except Exception as exc:  # noqa: BLE001 - keep the language chosen so far
-            log.warning("could not read the language setting: %s", exc)
-        else:
-            if language:
-                setup_i18n(language)
+        if language:
+            setup_i18n(language)
+    return None
+
+
+async def _startup(client: DBusBackupClient, applet: TrayApplet) -> None:
+    await _connect(client)
     applet.show()
     await applet.refresh()
+
+
+def _run_restore(app: object, client: DBusBackupClient, path: str, qasync: object) -> int:
+    """Run as a plain restore browser window, without a tray icon.
+
+    The tray autostarts on its own; a second icon per Dolphin click would be
+    wrong.  The process ends with the window.
+    """
+    name_application(app)
+    app.setQuitOnLastWindowClosed(True)
+    windows: list[object] = []
+    if qasync is not None:
+        loop = qasync.QEventLoop(app)
+        asyncio.set_event_loop(loop)
+        with loop:
+            loop.create_task(_open_restore(client, path, windows))
+            loop.run_forever()
+        return 0
+
+    from PyQt6.QtCore import QTimer
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    loop.run_until_complete(_open_restore(client, path, windows))
+    timer = QTimer()
+    timer.timeout.connect(lambda: loop.run_until_complete(asyncio.sleep(0)))
+    timer.start(50)
+    return app.exec()
+
+
+async def _open_restore(client: DBusBackupClient, path: str, windows: list[object]) -> None:
+    """Open the restore browser at the backed-up copy of ``path``.
+
+    The window always opens, whatever went wrong, and any problem is shown
+    on top of it: a message box shown first would be the last window when
+    it closes, and end the process before the browser appeared.
+    """
+    from PyQt6.QtWidgets import QMessageBox
+
+    from .config_source import load_current_config
+    from .restore_browser import RestoreBrowser, restore_location
+
+    problem = ""
+    location: tuple[str, str, str] | None = None
+    error = await _connect(client)
+    if error is not None:
+        problem = _("Cannot reach the backup service: {error}").format(error=localized(error))
+    else:
+        try:
+            config = await load_current_config(client)
+        except FileNotFoundError:
+            problem = _("Backups are not set up yet.")
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.warning("could not read the configuration: %s", exc)
+            problem = localized(exc)
+        else:
+            try:
+                location = restore_location(
+                    Path(path), [(source.name, source.subvolume) for source in config.sources]
+                )
+            except OSError as exc:  # unreadable folder, symlink loop
+                log.warning("cannot locate %s: %s", path, exc)
+                problem = str(exc)
+            else:
+                if location is None:
+                    problem = _("{path} is not in a folder that is backed up.").format(
+                        path=path
+                    )
+    browser = RestoreBrowser(client, *(location or ()))
+    windows.append(browser)
+    browser.show()
+    browser.raise_()
+    if problem:
+        # Not exec(): a nested event loop inside this task would stall the
+        # browser's own loading tasks until the box is closed.
+        box = QMessageBox(QMessageBox.Icon.Information, _("Restore Files"), problem,
+                          QMessageBox.StandardButton.Ok, browser.widget)
+        windows.append(box)
+        box.open()
 
 
 if __name__ == "__main__":  # pragma: no cover

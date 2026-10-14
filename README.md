@@ -227,6 +227,13 @@ whole subvolume is still restored with `btrfs send`. Through the daemon (GUI,
 Dolphin), the default `Restored <snapshot>` folder is created in the calling
 user's home and owned by them.
 
+In Dolphin, right-click a file or folder and choose **Restore previous
+versions…** (it runs `btrfs-remote-backup-tray --restore PATH`). The restore
+browser opens on its own, without a second tray icon, at the source that backs
+the path up: a folder shows its content, a file is selected in its folder. When
+that folder is not in the snapshot you pick (it is newer), the browser shows
+the nearest folder above it that is.
+
 ### Scheduling
 
 The systemd timer does the scheduling:

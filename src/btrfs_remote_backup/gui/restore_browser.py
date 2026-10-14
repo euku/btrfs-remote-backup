@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
+from pathlib import Path, PurePosixPath
 
 from ..i18n import _, localized
 from .client import DBusBackupClient
@@ -59,10 +60,84 @@ def parent_path(path: str) -> str:
     return path.rsplit("/", 1)[0]
 
 
+# How the daemon reports a folder that is not in the snapshot: locally
+# (restore/service.py) and from the receiver (LIST).  Daemon errors stay
+# English, so matching them is stable.
+_MISSING_FOLDER_ERRORS = ("not a directory inside the snapshot", "path not found in snapshot")
+
+
+def is_missing_folder(error: object) -> bool:
+    """Whether a browse error means only that the folder does not exist there.
+
+    Anything else -- a refused or cancelled authorization, a lost connection
+    -- would fail again for every folder above it.
+    """
+    message = str(error)
+    return any(marker in message for marker in _MISSING_FOLDER_ERRORS)
+
+
+def locate_in_sources(
+    path: str, sources: list[tuple[str, str]]
+) -> tuple[str, str] | None:
+    """``(source, snapshot-relative path)`` of a live ``path``, or None.
+
+    ``sources`` are ``(name, subvolume)`` pairs; both sides should already be
+    resolved.  Paths are compared by component, so ``/home/al`` does not
+    claim ``/home/alice``, and the deepest subvolume wins: a nested
+    subvolume is not part of its parent's snapshots, so when it is a source
+    of its own, that is where its history is.
+    """
+    target = PurePosixPath(path)
+    best: tuple[int, str, str] | None = None
+    for name, subvolume in sources:
+        root = PurePosixPath(subvolume)
+        if not target.is_relative_to(root):
+            continue
+        depth = len(root.parts)
+        if best is None or depth > best[0]:
+            relative = target.relative_to(root).as_posix()
+            best = (depth, name, "" if relative == "." else relative)
+    return None if best is None else (best[1], best[2])
+
+
+def restore_location(
+    path: Path, sources: list[tuple[str, Path]]
+) -> tuple[str, str, str] | None:
+    """Where to open the browser for a live ``path`` (the Dolphin menu).
+
+    Returns ``(source, folder, entry)``: a folder opens on its own content
+    (``entry`` is ""), a file opens its folder with the file selected.  The
+    parent is resolved but not the last component, so a symlink is found as
+    the link that was backed up rather than as its target.  None when the
+    path is outside every source.
+    """
+    path = Path(path).absolute()
+    if path.name:
+        path = path.parent.resolve() / path.name
+    is_folder = path.is_dir() and not path.is_symlink()
+    located = locate_in_sources(
+        str(path), [(name, str(Path(subvolume).resolve())) for name, subvolume in sources]
+    )
+    if located is None:
+        return None
+    source, relative = located
+    if is_folder or not relative:
+        return source, relative, ""
+    return source, parent_path(relative), PurePosixPath(relative).name
+
+
 class RestoreBrowser:  # pragma: no cover - requires a display
     """Two-pane restore window."""
 
-    def __init__(self, client: DBusBackupClient) -> None:
+    def __init__(
+        self,
+        client: DBusBackupClient,
+        source: str = "",
+        path: str = "",
+        select: str = "",
+    ) -> None:
+        """``source``/``path`` open the browser at a folder (e.g. from
+        Dolphin); ``select`` names an entry there to select."""
         from PyQt6.QtWidgets import (
             QComboBox,
             QHBoxLayout,
@@ -111,7 +186,9 @@ class RestoreBrowser:  # pragma: no cover - requires a display
 
         self.current_source = ""
         self.current_snapshot = ""
-        self.current_path = ""
+        self.current_path = path.strip("/")
+        self._initial_source = source
+        self._select = select
 
         self.source_box.currentTextChanged.connect(self._on_source_changed)
         self.snapshot_list.currentRowChanged.connect(self._on_snapshot_changed)
@@ -140,15 +217,40 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         except Exception as exc:  # noqa: BLE001
             log.error("could not list sources: %s", exc)
             return
+        # Filled silently and then selected once: every index change would
+        # start its own snapshot load for a different source.
+        self.source_box.blockSignals(True)
         self.source_box.addItems(sources)
+        if self._initial_source in sources:
+            self.source_box.setCurrentText(self._initial_source)
+        else:  # the path belongs to a source the daemon does not list
+            self.current_path = ""
+            self._select = ""
+        self.source_box.blockSignals(False)
+        if sources:
+            self._load_source(self.source_box.currentText())
 
     def _on_source_changed(self, source: str) -> None:
+        self.current_path = ""
+        self._select = ""
+        self._load_source(source)
+
+    def _load_source(self, source: str) -> None:
         self.current_source = source
         asyncio.get_event_loop().create_task(self._load_snapshots())
 
     async def _load_snapshots(self) -> None:
+        source = self.current_source
         self.snapshot_list.clear()
-        self._snapshots = await self.client.list_snapshots(self.current_source)
+        try:
+            snapshots = await self.client.list_snapshots(source)
+        except Exception as exc:  # noqa: BLE001
+            log.error("could not list snapshots of %s: %s", source, exc)
+            return
+        if source != self.current_source:
+            return  # another source was picked meanwhile
+        self.snapshot_list.clear()
+        self._snapshots = snapshots
         for snapshot in self._snapshots:
             self.snapshot_list.addItem(format_snapshot_label(snapshot["created"]))
         if self._snapshots:
@@ -162,30 +264,50 @@ class RestoreBrowser:  # pragma: no cover - requires a display
     async def _load_tree(self) -> None:
         from PyQt6.QtWidgets import QTreeWidgetItem
 
+        source, snapshot = self.current_source, self.current_snapshot
         self.tree.clear()
-        self.path_label.setText("/" + self.current_path)
-        try:
-            entries = await self.client.browse(
-                self.current_source, self.current_snapshot, self.current_path
-            )
-        except Exception as exc:  # noqa: BLE001
-            log.error("browse failed: %s", exc)
-            return
+        while True:
+            path = self.current_path
+            self.path_label.setText("/" + path)
+            try:
+                entries = await self.client.browse(source, snapshot, path)
+            except Exception as exc:  # noqa: BLE001
+                log.error("browse failed: %s", exc)
+                if not path or not is_missing_folder(exc) or (source, snapshot, path) != (
+                    self.current_source, self.current_snapshot, self.current_path
+                ):
+                    return
+                # The folder is newer than this snapshot (or was removed
+                # since): show the nearest one that exists instead.
+                self.current_path = parent_path(path)
+                self._select = ""
+                continue
+            break
+        if (source, snapshot, path) != (
+            self.current_source, self.current_snapshot, self.current_path
+        ):
+            return  # the user moved on meanwhile
+        self.tree.clear()
         for entry in sort_entries(entries):
             item = QTreeWidgetItem(
                 [entry["name"], format_entry_size(entry), entry.get("modified", "")]
             )
             item.setData(0, 0x0100, entry)
             self.tree.addTopLevelItem(item)
+            if self._select and entry["name"] == self._select:
+                item.setSelected(True)
+                self.tree.scrollToItem(item)
 
     def _on_open(self, item: object) -> None:
         entry = item.data(0, 0x0100)
         if entry and entry.get("type") == "dir":
             self.current_path = entry["path"]
+            self._select = ""
             asyncio.get_event_loop().create_task(self._load_tree())
 
     def _on_up(self) -> None:
         self.current_path = parent_path(self.current_path)
+        self._select = ""
         asyncio.get_event_loop().create_task(self._load_tree())
 
     def _on_selection(self) -> None:

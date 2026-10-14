@@ -81,11 +81,6 @@ def test_notification_when_the_service_is_unreachable(desktop, tray):
         desktop.shell("pkill -u $(id -u) dbus-monitor; true")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the Dolphin service menu runs 'btrfs-remote-backup-tray --restore %f', but the "
-    "tray has no --restore option (argparse exits with status 2)",
-)
 def test_dolphin_service_menu_opens_the_restore_browser(desktop, daemon_env):
     from pathlib import Path
 

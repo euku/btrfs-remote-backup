@@ -391,7 +391,7 @@ alice too.
 | icon reflects state | read the item's `IconName`/`Status` properties over D-Bus, drive the daemon, assert they change |
 | menu actions work | send `com.canonical.dbusmenu` `Event` to the item's menu; assert the daemon received `StartBackup` |
 | notifications appear | monitor `org.freedesktop.Notifications` on the session bus and assert on the payload (Back Up Now while the daemon is down) |
-| Dolphin service menu | invoking the service-menu command opens the restore browser for the given path (**xfail**, §11) |
+| Dolphin service menu | invoking the service-menu command opens the restore browser for the given path |
 
 **Assert over D-Bus, not over pixels**: icon name, status and menu structure
 are D-Bus properties, so tests avoid theme, font and scaling flakiness.
@@ -562,12 +562,9 @@ All of 1–8 are done; the two-VM topology (9) is not.
 
 ## 11. Open gaps (strict xfail)
 
-The first full runs found defects; most were fixed together with the tests
-(see the git history of this directory). These remain, each pinned by a test
-marked `xfail(strict=True)` that asserts the correct behavior and turns red
-once it is fixed:
-
-| Test | Defect | Options |
-|---|---|---|
-| `test_dolphin_service_menu_opens_the_restore_browser` | the service menu runs `btrfs-remote-backup-tray --restore %f`, an option the tray does not have | implement `--restore PATH`: map the path to its source, open the browser there |
+The first full runs found defects; they were fixed together with the tests
+(see the git history of this directory). None remain open. A defect found
+later and not fixed at once is pinned by a test marked `xfail(strict=True)`
+that asserts the correct behavior and turns red once it is fixed, and is
+listed here in a table of test, defect and options.
 

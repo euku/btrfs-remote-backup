@@ -11,7 +11,10 @@ from btrfs_remote_backup.gui.history import format_run, status_icon
 from btrfs_remote_backup.gui.restore_browser import (
     format_entry_size,
     format_snapshot_label,
+    is_missing_folder,
+    locate_in_sources,
     parent_path,
+    restore_location,
     sort_entries,
 )
 from btrfs_remote_backup.gui.settings import describe_config, schedule_index
@@ -80,6 +83,81 @@ def test_bad_size_is_blank():
 )
 def test_parent_path(path, expected):
     assert parent_path(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/home/alice/docs/a.txt", ("home", "alice/docs/a.txt")),
+        ("/home", ("home", "")),
+        ("/srv/data", ("data", "")),
+        ("/srv/data/x/y", ("data", "x/y")),
+        # The nested subvolume is a source of its own and wins.
+        ("/home/alice/vm/disk.img", ("vm", "disk.img")),
+        # Compared by component: /srv/data is no prefix of /srv/database.
+        ("/srv/database/x", None),
+        ("/etc/fstab", None),
+    ],
+)
+def test_locate_in_sources(path, expected):
+    sources = [("home", "/home"), ("vm", "/home/alice/vm"), ("data", "/srv/data")]
+    assert locate_in_sources(path, sources) == expected
+
+
+@pytest.mark.parametrize(
+    "message, missing",
+    [
+        ("not a directory inside the snapshot: docs/new", True),
+        ("cannot list docs/new in snapshot 2026-09-05_12-00-00: path not found in snapshot",
+         True),
+        # Walking up would ask polkit (or wait for SSH) once per folder.
+        ("Not authorized", False),
+        ("cannot list docs in snapshot 2026-09-05_12-00-00: ssh: connect timed out", False),
+        ("path escapes the snapshot: ../x", False),
+    ],
+)
+def test_is_missing_folder(message, missing):
+    assert is_missing_folder(Exception(message)) is missing
+
+
+def test_restore_location_of_a_file_selects_it_in_its_folder(tmp_path):
+    (tmp_path / "live" / "docs").mkdir(parents=True)
+    (tmp_path / "live" / "docs" / "a.txt").write_text("x")
+    sources = [("live", tmp_path / "live")]
+    assert restore_location(tmp_path / "live" / "docs" / "a.txt", sources) == (
+        "live", "docs", "a.txt"
+    )
+    assert restore_location(tmp_path / "live" / "a.txt", sources) == ("live", "", "a.txt")
+
+
+def test_restore_location_of_a_folder_opens_it(tmp_path):
+    (tmp_path / "live" / "docs").mkdir(parents=True)
+    sources = [("live", tmp_path / "live")]
+    assert restore_location(tmp_path / "live" / "docs", sources) == ("live", "docs", "")
+    assert restore_location(tmp_path / "live", sources) == ("live", "", "")
+
+
+def test_restore_location_resolves_symlinked_folders_but_not_the_entry(tmp_path):
+    live = tmp_path / "live"
+    (live / "docs").mkdir(parents=True)
+    (live / "docs" / "a.txt").write_text("x")
+    (tmp_path / "shortcut").symlink_to(live / "docs")
+    (live / "link").symlink_to(tmp_path / "elsewhere")
+    # The source itself configured through a symlink.
+    (tmp_path / "alias").symlink_to(live)
+    sources = [("live", tmp_path / "alias")]
+    assert restore_location(tmp_path / "shortcut" / "a.txt", sources) == (
+        "live", "docs", "a.txt"
+    )
+    # A symlink is backed up as a link: it is selected, not followed.
+    assert restore_location(live / "link", sources) == ("live", "", "link")
+
+
+def test_restore_location_outside_every_source(tmp_path):
+    (tmp_path / "live").mkdir()
+    (tmp_path / "other").mkdir()
+    assert restore_location(tmp_path / "other", [("live", tmp_path / "live")]) is None
+    assert restore_location(tmp_path / "live-2", [("live", tmp_path / "live")]) is None
 
 
 # ---- history ------------------------------------------------------------
