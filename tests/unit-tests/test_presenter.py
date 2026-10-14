@@ -23,6 +23,7 @@ from btrfs_remote_backup.gui.presenter import (
     humanize_age,
     humanize_bytes,
     humanize_duration,
+    schedule_warning,
     status_buttons,
 )
 
@@ -316,3 +317,15 @@ def test_setup_required_offers_no_backup():
     assert enabled["history"] is False
     assert enabled["pause"] is False
     assert enabled["settings"] is True
+
+
+def test_schedule_warning_appears_in_the_tooltip():
+    status = {
+        "state": "idle",
+        "last_success": (NOW - timedelta(minutes=5)).isoformat(),
+        "schedule_error": "systemctl enable --now btrfs-remote-backup.timer failed\nmore",
+    }
+    warning = "Automatic backups are off: systemctl enable --now btrfs-remote-backup.timer failed"
+    assert schedule_warning(status) == warning
+    assert build_view(status, NOW).tooltip.endswith(warning)
+    assert schedule_warning({"state": "idle"}) == ""

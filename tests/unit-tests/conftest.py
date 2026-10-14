@@ -139,6 +139,7 @@ def isolated_systemd(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(scheduler, "OVERRIDE_DIR", override_dir)
     monkeypatch.setattr(scheduler, "OVERRIDE_FILE", override_dir / "override.conf")
     monkeypatch.setattr(scheduler, "systemctl", fake_systemctl)
+    monkeypatch.setattr(scheduler, "timer_state", lambda: None)
     monkeypatch.setattr(scheduler, "active_networks", lambda: None)
     monkeypatch.setattr(scheduler, "network_is_metered", lambda: False)
     return SimpleNamespace(override_file=override_dir / "override.conf", systemctl=calls)

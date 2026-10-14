@@ -238,17 +238,27 @@ are listed as links, never followed.
 
 ### Scheduling
 
-The systemd timer does the scheduling:
+The `[schedule]` section of the config decides when backups run; the systemd
+timer only carries it out. The daemon brings the timer in line with it when it
+starts, when setup writes the first configuration, and whenever the schedule
+changes (from the GUI or by editing the file): it writes the timer's
+`OnCalendar` drop-in, then enables the timer, or disables it for
+`mode = "manual"`. You do not enable the timer yourself. To check it:
 
 ```bash
-sudo systemctl enable --now btrfs-remote-backup.timer
 systemctl list-timers btrfs-remote-backup.timer
+btrfs-remote-backup check     # fails when a schedule is set but the timer is off
 ```
+
+If the daemon cannot update the timer, the status window and the tray tooltip
+show "Automatic backups are off" with the reason, and the daemon journal has
+the details. Restarting the daemon tries again.
 
 It defaults to hourly with `Persistent=true`, so a run missed while the machine
 was off happens at the next boot. Change the frequency from the GUI, or with
 `[schedule]` in the config file. Runs are skipped on battery or on a metered
-connection unless you turn those conditions off.
+connection unless you turn those conditions off. Pausing backups does not
+disable the timer; the daemon skips the runs.
 
 ### Background service and tray applet
 

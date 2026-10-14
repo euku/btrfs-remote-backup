@@ -55,19 +55,62 @@ def render_override(schedule: Schedule) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_timer_override(mode: str, custom: str | None = None) -> Path:
-    """Write and activate the timer drop-in for ``mode``."""
-    schedule = Schedule(mode=mode, custom=custom)
-    schedule.validate()
-    OVERRIDE_DIR.mkdir(parents=True, exist_ok=True)
-    OVERRIDE_FILE.write_text(render_override(schedule))
-    reload_systemd()
+def sync_timer(schedule: Schedule) -> str:
+    """Make the timer match ``schedule``: "" on success, else what failed.
+
+    The configuration is the only place a schedule is chosen, so the daemon
+    calls this whenever it adopts one.  Before, only the settings window's
+    SetSchedule ever enabled the timer: after setup or a failed save it stayed
+    disabled and no automatic backup ever ran, without any error.  The
+    drop-in is rewritten (and systemd reloaded) only when it differs, so a
+    daemon start does not reload systemd for nothing.  ``--no-block`` keeps
+    the daemon from waiting for the timer's start job, which is ordered after
+    ``time-sync.target`` early in boot.  Pausing is not a timer state: the
+    daemon skips the scheduled run instead.
+    """
+    try:
+        text = render_override(schedule)
+        try:
+            current = OVERRIDE_FILE.read_text()
+        except FileNotFoundError:
+            current = None
+        if current != text:
+            OVERRIDE_DIR.mkdir(parents=True, exist_ok=True)
+            OVERRIDE_FILE.write_text(text)
+            if not reload_systemd():
+                return "systemctl daemon-reload failed"
+    except (OSError, ConfigError) as exc:
+        return f"cannot write {OVERRIDE_FILE}: {exc}"
     if schedule.mode == "manual":
-        systemctl("stop", TIMER_UNIT)
-        systemctl("disable", TIMER_UNIT)
+        verb = "disable"
     else:
-        systemctl("enable", "--now", TIMER_UNIT)
-    return OVERRIDE_FILE
+        verb = "enable"
+    if not systemctl(verb, "--now", "--no-block", TIMER_UNIT):
+        return f"systemctl {verb} --now {TIMER_UNIT} failed"
+    return ""
+
+
+def timer_state() -> tuple[bool, bool] | None:
+    """``(enabled, active)`` of the timer, or ``None`` when systemd is unknown.
+
+    For diagnostics only (``check``); works without root.
+    """
+    states = []
+    for verb in ("is-enabled", "is-active"):
+        try:
+            result = subprocess.run(  # noqa: S603
+                ["systemctl", verb, TIMER_UNIT], capture_output=True, text=True, timeout=10
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        answer = result.stdout.strip()
+        if not answer or "Failed to connect" in result.stderr:
+            return None
+        states.append(answer)
+    enabled, active = states
+    if enabled == "not-found":
+        return None
+    return enabled in ("enabled", "enabled-runtime"), active == "active"
 
 
 def systemctl(*args: str) -> bool:
@@ -77,7 +120,8 @@ def systemctl(*args: str) -> bool:
         )
         return True
     except (OSError, subprocess.CalledProcessError) as exc:
-        log.warning("systemctl %s failed: %s", " ".join(args), exc)
+        detail = getattr(exc, "stderr", "") or exc
+        log.warning("systemctl %s failed: %s", " ".join(args), str(detail).strip())
         return False
 
 

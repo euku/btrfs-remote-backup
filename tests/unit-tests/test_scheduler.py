@@ -20,6 +20,7 @@ from btrfs_remote_backup.daemon.scheduler import (
     on_ac_power,
     render_override,
     should_run_now,
+    sync_timer,
 )
 from btrfs_remote_backup.errors import ConfigError
 
@@ -138,3 +139,53 @@ def test_metered_check_survives_missing_nmcli(monkeypatch):
 
     monkeypatch.setattr("subprocess.run", boom)
     assert network_is_metered() is False
+
+
+# ---- keeping the timer in line with the configuration -------------------------
+
+TIMER = "btrfs-remote-backup.timer"
+
+
+def test_sync_enables_the_timer_for_a_schedule(isolated_systemd):
+    assert sync_timer(Schedule(mode="hourly")) == ""
+    assert "OnCalendar=hourly" in isolated_systemd.override_file.read_text()
+    assert isolated_systemd.systemctl == [
+        ("daemon-reload",),
+        ("enable", "--now", "--no-block", TIMER),
+    ]
+
+
+def test_sync_disables_the_timer_for_manual(isolated_systemd):
+    assert sync_timer(Schedule(mode="manual")) == ""
+    assert isolated_systemd.systemctl[-1] == ("disable", "--now", "--no-block", TIMER)
+
+
+def test_sync_reloads_systemd_only_when_the_drop_in_changes(isolated_systemd):
+    """Every daemon start syncs; an unchanged drop-in needs no daemon-reload."""
+    sync_timer(Schedule(mode="daily"))
+    isolated_systemd.systemctl.clear()
+    assert sync_timer(Schedule(mode="daily")) == ""
+    assert isolated_systemd.systemctl == [("enable", "--now", "--no-block", TIMER)]
+
+
+def test_sync_reports_an_unwritable_drop_in(isolated_systemd, monkeypatch):
+    # The daemon unit once lacked ReadWritePaths for its config: the timer
+    # stayed disabled and nobody was told.
+    from btrfs_remote_backup.daemon import scheduler
+
+    def read_only(self, text):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(type(scheduler.OVERRIDE_FILE), "write_text", read_only)
+    error = sync_timer(Schedule(mode="hourly"))
+    assert "Read-only file system" in error
+    assert not any(call[0] == "enable" for call in isolated_systemd.systemctl)
+
+
+def test_sync_reports_a_failed_enable(monkeypatch):
+    from btrfs_remote_backup.daemon import scheduler
+
+    monkeypatch.setattr(scheduler, "systemctl", lambda *args: args[0] != "enable")
+    assert sync_timer(Schedule(mode="hourly")) == (
+        f"systemctl enable --now {TIMER} failed"
+    )

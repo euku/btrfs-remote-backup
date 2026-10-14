@@ -13,6 +13,7 @@ from service_lib import (
     AUDIT_MESSAGE_ID,
     CONFIG,
     DAEMON,
+    TIMER,
     call,
     daemon_reachable,
     journal,
@@ -112,7 +113,40 @@ def test_config_changes_work_under_hardening(daemon_env):
     assert 'mode = "custom"' in CONFIG.read_text()
     dropin = Path("/etc/systemd/system/btrfs-remote-backup.timer.d/override.conf")
     assert "OnCalendar=*-*-* 03:00:00" in dropin.read_text()
-    assert unit_property("btrfs-remote-backup.timer", "ActiveState") == "active"
+    # Started with --no-block, so the daemon does not wait for it.
+    wait_for(lambda: unit_property(TIMER, "ActiveState") == "active", timeout=30,
+             what="the timer to start")
+
+
+def test_daemon_start_applies_the_schedule(daemon_env):
+    # Regression: only SetSchedule ever enabled the timer, so a configured
+    # machine never ran an automatic backup.  This is also the only proof
+    # that the hardened daemon can enable and disable the timer itself.
+    dropin = Path("/etc/systemd/system/btrfs-remote-backup.timer.d/override.conf")
+    run(["systemctl", "disable", "--now", TIMER])
+    daemon_env.start(schedule={"mode": "daily"})
+    assert "OnCalendar=daily" in dropin.read_text()
+    assert unit_property(TIMER, "UnitFileState") == "enabled"
+    wait_for(lambda: unit_property(TIMER, "ActiveState") == "active", timeout=30,
+             what="the timer to start")
+    assert status()["schedule_error"] == ""
+
+    daemon_env.start()  # mode = "manual"
+    assert unit_property(TIMER, "UnitFileState") == "disabled"
+    wait_for(lambda: unit_property(TIMER, "ActiveState") == "inactive", timeout=30,
+             what="the timer to stop")
+
+
+def test_first_configuration_enables_the_timer(daemon_env):
+    run(["systemctl", "disable", "--now", TIMER])
+    CONFIG.unlink()
+    run(["systemctl", "restart", DAEMON], check=False)
+    wait_for(daemon_reachable, timeout=30, what="the daemon on the bus")
+    assert unit_property(TIMER, "UnitFileState") == "disabled"  # placeholder: untouched
+    daemon_env.write_config(schedule={"mode": "hourly"})
+    status()  # clients make the daemon adopt the new file
+    wait_for(lambda: unit_property(TIMER, "UnitFileState") == "enabled", timeout=60,
+             what="the daemon to enable the timer after setup")
 
 
 def test_unconfigured_daemon_takes_no_snapshot(daemon_env):

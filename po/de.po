@@ -2776,3 +2776,27 @@ msgstr "Sicherungen sind noch nicht eingerichtet."
 #: src/btrfs_remote_backup/gui/tray.py
 msgid "{path} is not in a folder that is backed up."
 msgstr "{path} liegt in keinem gesicherten Ordner."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "  the daemon enables it when it starts: sudo systemctl restart btrfs-remote-backup-daemon"
+msgstr "  der Dienst schaltet ihn beim Start ein: sudo systemctl restart btrfs-remote-backup-daemon"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "schedule manual: no automatic backups"
+msgstr "Zeitplan manuell: keine automatischen Sicherungen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "schedule {mode}: timer NOT ACTIVE, no automatic backups run"
+msgstr "Zeitplan {mode}: Timer NICHT AKTIV, es laufen keine automatischen Sicherungen"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "schedule {mode}: timer active"
+msgstr "Zeitplan {mode}: Timer aktiv"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Automatic backups are off: {error}"
+msgstr "Automatische Sicherungen sind aus: {error}"
+
+#: src/btrfs_remote_backup/gui/status.py
+msgid "No automatic backups"
+msgstr "Keine automatischen Sicherungen"

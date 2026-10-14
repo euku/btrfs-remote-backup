@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QTextEdit
 from ..i18n import N_, _, localized
 from .client import DBusBackupClient
 from .history import format_run, status_icon
-from .presenter import build_view, status_buttons
+from .presenter import build_view, schedule_warning, status_buttons
 from .progress import (
     CHART_SECONDS,
     TransferMonitor,
@@ -219,6 +219,7 @@ RELOAD_KEYS = (
     "paused_until",
     "destination_check",
     "destination_error",
+    "schedule_error",
     "transfer_paused",
     "source",
 )
@@ -611,6 +612,12 @@ class StatusWindow:  # pragma: no cover - requires a display
                     + _html_escape(dest_err.splitlines()[0])
                 )
                 self._maybe_auto_setup_wizard(dest_err)
+            elif schedule_warning(status):
+                has_error = True
+                self._set_warning_html(
+                    "<b>" + _html_escape(_("No automatic backups")) + "</b><br>"
+                    + _html_escape(schedule_warning(status))
+                )
             else:
                 self.lbl_daemon_warning.setVisible(False)
 

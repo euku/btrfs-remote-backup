@@ -209,6 +209,9 @@ def main(argv: list[str] | None = None) -> int:
         # Publish destination health so the tray/status window can show setup
         # problems even before the first backup run.
         manager.start_destination_check()
+        # The configuration decides the schedule; the timer is only its
+        # mechanism and is (re-)enabled here, not by installation or setup.
+        manager.start_schedule_sync()
         return asyncio.run(serve(args, manager))
     except BtrfsRemoteBackupError as exc:
         log.error("%s", exc)

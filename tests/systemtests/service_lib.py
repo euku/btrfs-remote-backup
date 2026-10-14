@@ -102,6 +102,25 @@ def restart_daemon() -> None:
     wait_for(daemon_reachable, timeout=60, what="the daemon on the system bus")
 
 
+def wait_for_schedule_sync(timeout: float = 60) -> None:
+    """Wait until the running daemon has applied its schedule to the timer.
+
+    The daemon does that in the background after it starts.  A test that
+    starts or stops the timer itself must not race with it: a late
+    ``disable --now`` would stop the timer the test just started.
+    """
+    invocation = unit_property(DAEMON, "InvocationID")
+
+    def synced() -> bool:
+        return any(
+            "schedule applied" in str(entry.get("MESSAGE", ""))
+            or "automatic backups are not scheduled" in str(entry.get("MESSAGE", ""))
+            for entry in journal(f"_SYSTEMD_INVOCATION_ID={invocation}")
+        )
+
+    wait_for(synced, timeout=timeout, what="the daemon to apply its schedule")
+
+
 def unit_property(unit: str, name: str) -> str:
     return run(["systemctl", "show", "-P", name, unit]).stdout.strip()
 

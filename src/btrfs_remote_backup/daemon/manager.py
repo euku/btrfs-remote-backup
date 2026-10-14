@@ -91,6 +91,9 @@ class Status:
     #: "" (not checked yet), "pending", "reachable" or "failed"
     destination_check: str = ""
     destination_error: str = ""
+    #: Why the systemd timer does not follow the configured schedule ("" when
+    #: it does): automatic backups are then off.
+    schedule_error: str = ""
     #: True while the running transfer is held by the user (PauseTransfer).
     transfer_paused: bool = False
     #: Measures a local destination disk during a run; None otherwise.
@@ -124,6 +127,7 @@ class Status:
             "ever_ran": "true" if self.ever_ran else "false",
             "destination_check": self.destination_check,
             "destination_error": self.destination_error,
+            "schedule_error": self.schedule_error,
         }
 
 
@@ -158,6 +162,8 @@ class JobManager:
         self._destination_check_enabled = False
         self._check_generation = 0
         self._first_config = False
+        self._schedule_lock = threading.Lock()
+        self._schedule_thread: threading.Thread | None = None
         self._config_stamp = self._stat_config()
         if configured:
             self._load_last_success()
@@ -252,6 +258,47 @@ class JobManager:
         self.status.destination_error = error
         self._publish()
 
+    # ---- schedule ----------------------------------------------------------
+
+    def apply_schedule(self) -> str:
+        """Bring the systemd timer in line with the configured schedule.
+
+        Returns "" or the reason it failed, which is also published as
+        :attr:`Status.schedule_error`.  A placeholder configuration is never
+        applied: its default schedule would enable the timer before setup.
+        """
+        if not self.configured:
+            return ""
+        from .scheduler import sync_timer
+
+        with self._schedule_lock:
+            schedule = self.config.schedule
+            try:
+                error = sync_timer(schedule)
+            except Exception as exc:  # noqa: BLE001 - must not take the daemon down
+                error = f"{type(exc).__name__}: {exc}"
+            if error:
+                log.error("automatic backups are not scheduled (%s): %s", schedule.mode, error)
+            else:
+                log.info("schedule applied: %s", schedule.mode)
+            if error != self.status.schedule_error:
+                self.status.schedule_error = error
+                self._publish()
+        return error
+
+    def start_schedule_sync(self) -> None:
+        """:meth:`apply_schedule` off the caller's thread.
+
+        Called at startup and from configuration reloads on the event loop;
+        ``systemctl`` must not hold up the bus.
+        """
+        if not self.configured:
+            return
+        self._schedule_thread = threading.Thread(
+            target=self.apply_schedule, name="schedule-sync", daemon=True
+        )
+        self._schedule_thread.start()
+
     # ---- configuration -----------------------------------------------------
 
     def _stat_config(self) -> tuple[int, int, int] | None:
@@ -309,8 +356,12 @@ class JobManager:
             self._load_last_success()
             self.status.destination_error = ""
             self.start_destination_check()
+            self.start_schedule_sync()
             self._publish()
             return True
+        if old.schedule != self.config.schedule:
+            # E.g. the settings window wrote the file but SetSchedule failed.
+            self.start_schedule_sync()
         if old.destination != self.config.destination and self._destination_check_enabled:
             # The published result belongs to the old destination.
             self.status.destination_error = ""

@@ -1240,7 +1240,34 @@ def cmd_check(args: argparse.Namespace, config: Config) -> int:
     except Exception as exc:  # noqa: BLE001
         print(_("daemon: could not query ({error})").format(error=exc))
     problems += 1 if daemon_state == "failed" else 0
+    problems += _check_schedule(config)
     return 1 if problems else 0
+
+
+def _check_schedule(config: Config) -> int:
+    """Report whether the systemd timer follows the schedule; 1 if it does not.
+
+    A configured schedule with a disabled timer runs no backup at all and
+    says nothing about it, so it counts as a problem.  Without systemd or an
+    installed timer there is nothing to compare.
+    """
+    from ..daemon import scheduler
+
+    state = scheduler.timer_state()
+    if state is None:
+        return 0
+    mode = config.schedule.mode
+    if mode == "manual":
+        print(_("schedule manual: no automatic backups"))
+        return 0
+    enabled, active = state
+    if enabled and active:
+        print(_("schedule {mode}: timer active").format(mode=mode))
+        return 0
+    print(_("schedule {mode}: timer NOT ACTIVE, no automatic backups run").format(mode=mode))
+    print(_("  the daemon enables it when it starts: "
+            "sudo systemctl restart btrfs-remote-backup-daemon"))
+    return 1
 
 
 def cmd_config(args: argparse.Namespace, config: Config) -> int:

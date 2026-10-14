@@ -5,7 +5,7 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from service_lib import CONFIG, restart_daemon
+from service_lib import CONFIG, restart_daemon, wait_for_schedule_sync
 from systemtest_lib import BackupEnv
 
 TIMER_DROPIN_DIR = Path("/etc/systemd/system/btrfs-remote-backup.timer.d")
@@ -32,3 +32,4 @@ class DaemonEnv(BackupEnv):
     def start(self, **overrides) -> None:
         self.write_config(**overrides)
         restart_daemon()
+        wait_for_schedule_sync()

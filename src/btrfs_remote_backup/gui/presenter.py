@@ -75,6 +75,14 @@ def destination_info(status: dict[str, str]) -> str:
     return ""
 
 
+def schedule_warning(status: dict[str, str]) -> str:
+    """Why automatic backups are off although a schedule is set ("" if not)."""
+    error = status.get("schedule_error", "")
+    if not error:
+        return ""
+    return _("Automatic backups are off: {error}").format(error=error.splitlines()[0])
+
+
 def humanize_age(moment: datetime | None, now: datetime) -> str:
     """'42 minutes ago', 'Yesterday, 14:05', 'Never'."""
     if moment is None:
@@ -128,12 +136,13 @@ def humanize_duration(seconds: float) -> str:
 def build_view(status: dict[str, str], now: datetime | None = None) -> TrayView:
     """Map a ``GetStatus`` dictionary onto tray presentation."""
     view = _build_view(status, now or datetime.now())
-    info = destination_info(status)
-    if not info:
-        return view
     tooltip = view.tooltip
-    if status.get("destination_check") == "failed" and info not in tooltip:
+    info = destination_info(status)
+    if status.get("destination_check") == "failed" and info and info not in tooltip:
         tooltip = f"{tooltip}\n{info}"
+    warning = schedule_warning(status)
+    if warning and warning not in tooltip:
+        tooltip = f"{tooltip}\n{warning}"
     return replace(view, tooltip=tooltip, destination_info=info)
 
 

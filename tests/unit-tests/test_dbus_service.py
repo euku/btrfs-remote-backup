@@ -400,7 +400,9 @@ async def test_schedule_change_keeps_what_settings_wrote_to_the_file(
     assert load_config(path).schedule.mode == "daily"
     assert manager.config.destination.path == tmp_path / "new"
     assert "OnCalendar=daily" in isolated_systemd.override_file.read_text()
-    assert ("enable", "--now", "btrfs-remote-backup.timer") in isolated_systemd.systemctl
+    assert ("enable", "--now", "--no-block", "btrfs-remote-backup.timer") in (
+        isolated_systemd.systemctl
+    )
 
     assert await interface.set_retention(1, 2, 3, 4, 5, 6, 7)
     assert load_config(path).destination.path == tmp_path / "new"

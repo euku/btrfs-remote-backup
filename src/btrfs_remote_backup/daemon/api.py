@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Config, RetentionPolicy
+from ..errors import ConfigError
 from ..restore import RestoreService
 from .authz import ACTION_BACKUP, ACTION_CONFIGURE, ACTION_RESTORE, PolkitAuthorizer
 from .manager import JobManager
@@ -391,11 +392,11 @@ class BackupApi:
 
     async def set_schedule(self, mode: str, custom: str) -> bool:
         await self.authorizer.check(ACTION_CONFIGURE)
-        from .scheduler import write_timer_override
-
         current = self._current_config()
         schedule = replace(current.schedule, mode=mode, custom=custom or None)
         schedule.validate()
         self.manager.update_config(replace(current, schedule=schedule))
-        write_timer_override(mode, custom or None)
+        error = self.manager.apply_schedule()
+        if error:
+            raise ConfigError(f"the schedule was saved, but the timer was not updated: {error}")
         return True

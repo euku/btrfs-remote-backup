@@ -182,9 +182,9 @@ Next steps:
      or use the tray applet: Settings -> Destination -> Run Remote Setup Wizard)
   2. btrfs-remote-backup check
   3. sudo btrfs-remote-backup backup --full        # first, full transfer
-  4. sudo systemctl enable --now btrfs-remote-backup.timer
-  5. sudo systemctl enable --now btrfs-remote-backup-daemon.service
-  6. Log out and back in to start the tray applet (or run
+  4. sudo systemctl enable --now btrfs-remote-backup-daemon.service
+     (the daemon enables btrfs-remote-backup.timer for the configured schedule)
+  5. Log out and back in to start the tray applet (or run
      btrfs-remote-backup-tray manually).
 
 For a remote destination the setup wizard provisions the receiver on the
