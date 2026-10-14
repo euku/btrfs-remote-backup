@@ -92,7 +92,7 @@ tests/systemtests` on a workstation therefore does nothing.
 | **Network** | none | real SSH within the VM |
 | **Host modification** | none | none (§1) |
 | **Runtime** | ~2 s | minutes |
-| **Runs on** | every push, 3 Python versions | nightly + on demand |
+| **Runs on** | every push, 3 Python versions | every push (own workflow), nightly, on demand |
 
 The guiding rule: **a bug should be caught by the cheapest scope that can catch
 it.** Retention arithmetic does not need a real filesystem; whether `btrfs send
@@ -470,8 +470,10 @@ Running `pytest` at the repository root never collects system tests:
 
 ### GitHub Actions
 
-`.github/workflows/system-tests.yml` runs the same launcher nightly and on
-demand (`workflow_dispatch` with a `tiers` input). Standard `ubuntu-latest`
+`.github/workflows/system-tests.yml` runs the same launcher with all tiers
+(S1–S5, including the Plasma layer) on every push to any branch, nightly, and
+on demand (`workflow_dispatch` with a `tiers` input). A newer push cancels the
+running push build of the same branch. Standard `ubuntu-latest`
 runners are VMs that expose `/dev/kvm`; the workflow grants the runner user
 access with a udev rule, installs `qemu-system-x86 qemu-utils dosfstools mtools
 curl`, caches `build/systemtest/cache` keyed on the files the image is built
@@ -480,9 +482,10 @@ run fails. The tests themselves still run only inside the nested VM. The
 workflow has not run on GitHub yet; the same steps were verified on an
 Ubuntu 24.04 host.
 
-- System tests run nightly and on demand, never on every push: they are slow,
-  and a flaky VM boot must not turn the fast suite red. Do not gate PRs on them
-  until they have been stable for a while.
+- System tests run in their own workflow, so a slow or flaky VM boot never
+  turns the fast unit suite red. Do not make them a required check until they
+  have been stable for a while. The first run on a cache miss also builds the
+  Plasma layer, hence the 120-minute job timeout.
 - The results directory always includes a `journalctl` export from the VM, so
   a failure is debuggable without rerunning it.
 - `run-vm.sh` and `vm/*.sh` are linted with the other shell scripts on every

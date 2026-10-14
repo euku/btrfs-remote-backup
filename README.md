@@ -542,7 +542,8 @@ tests/systemtests/run-vm.sh --gui      # also S5, the tray on Plasma/Xvfb
 and what belongs in which suite.
 
 CI runs the unit suite on Python 3.12–3.14 plus ruff and shell linting on every
-push, and the system tests nightly.
+push. A separate workflow runs all system tests (S1–S5) in the VM on every
+push and nightly.
 
 ## Licence
 

@@ -3,21 +3,25 @@ name: System tests
 # End-to-end tests against real Btrfs, SSH, systemd, D-Bus and polkit
 # (tests/SYSTEM-TESTS.md).  They run inside a disposable QEMU/KVM guest that
 # tests/systemtests/run-vm.sh boots; the runner only provides KVM and QEMU.
-# Nightly and on demand, never per push: they take minutes and a flaky VM
-# boot must not turn the fast suite red.
+# All tiers (S1-S5) on every push, nightly and on demand.  This is a separate
+# workflow from the unit tests, so a flaky VM boot never turns the fast suite
+# red.
 
 on:
+  push:
+    branches: ["**"]
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       tiers:
         description: "Tiers to run (s1 s2 s3 s4 s5)"
-        default: "s1 s2 s3 s4"
+        default: "s1 s2 s3 s4 s5"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # A newer push supersedes a running one; a nightly run is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: read
@@ -26,7 +30,11 @@ permissions:
 jobs:
   system:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    env:
+      # Push and schedule have no inputs: run every tier.
+      TIERS: ${{ inputs.tiers || 's1 s2 s3 s4 s5' }}
+    # The first run also builds the Plasma image layer.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
 
@@ -54,7 +62,7 @@ jobs:
         run: >-
           echo "key=systemtest-image-${{ hashFiles('tests/systemtests/vm/image.conf',
           'tests/systemtests/vm/prepare.sh', 'tests/systemtests/vm/prepare-gui.sh')
-          }}-${{ contains(inputs.tiers, 's5') && 'gui' || 'base' }}" >> "$GITHUB_OUTPUT"
+          }}-${{ contains(env.TIERS, 's5') && 'gui' || 'base' }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the image cache
         id: image-cache
@@ -64,7 +72,8 @@ jobs:
           key: ${{ steps.image-key.outputs.key }}
 
       - name: Run the system tests in the VM
-        run: tests/systemtests/run-vm.sh ${{ inputs.tiers || 's1 s2 s3 s4' }}
+        # Word splitting of TIERS is intended: one argument per tier.
+        run: tests/systemtests/run-vm.sh $TIERS
 
       - name: Save the image cache
         if: always() && steps.image-cache.outputs.cache-hit != 'true'
