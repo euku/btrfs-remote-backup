@@ -2800,3 +2800,23 @@ msgstr "Automatische Sicherungen sind aus: {error}"
 #: src/btrfs_remote_backup/gui/status.py
 msgid "No automatic backups"
 msgstr "Keine automatischen Sicherungen"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Loading…"
+msgstr "Lade …"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Preview"
+msgstr "Vorschau"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "The copy {path} cannot be read: it belongs to another user."
+msgstr "Die Kopie {path} ist nicht lesbar: Sie gehört einem anderen Benutzer."
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Preview failed"
+msgstr "Vorschau fehlgeschlagen"
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "No application could open {path}."
+msgstr "Keine Anwendung konnte {path} öffnen."

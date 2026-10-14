@@ -1861,11 +1861,28 @@ msgid "Restore Files"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Loading…"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
 msgid "Up"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Preview"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
 msgid "Restore…"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+#, python-brace-format
+msgid "The copy {path} cannot be read: it belongs to another user."
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Preview failed"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
@@ -1899,6 +1916,11 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
 msgid "Snapshots"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+#, python-brace-format
+msgid "No application could open {path}."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py

@@ -10,13 +10,21 @@ Standard QtWidgets only, no stylesheets: it inherits Breeze like any KDE app.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from datetime import datetime
+import os
+import shutil
+import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from ..i18n import _, localized
 from .client import DBusBackupClient
 from .presenter import humanize_bytes
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 log = logging.getLogger(__name__)
 
@@ -36,11 +44,114 @@ def format_snapshot_label(created: str, now: datetime | None = None) -> str:
     return moment.strftime(_("%-d %b %Y, %H:%M"))
 
 
-def sort_entries(entries: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Directories first, then case-insensitive by name -- Dolphin's order."""
-    return sorted(
-        entries, key=lambda e: (e.get("type") != "dir", e.get("name", "").lower())
+# Columns of the file list, in display order.
+COLUMN_NAME, COLUMN_SIZE, COLUMN_MODIFIED = 0, 1, 2
+
+# The user's sort: (column, descending), or None for the default order.
+SortState = tuple[int, bool] | None
+
+
+def _entry_size(entry: dict[str, str]) -> int:
+    if entry.get("type") == "dir":
+        return 0  # shown blank; folders then fall back to their names
+    try:
+        return int(entry.get("size", "0"))
+    except ValueError:
+        return 0
+
+
+def _entry_mtime(entry: dict[str, str]) -> float:
+    try:
+        return datetime.fromisoformat(entry.get("modified", "")).timestamp()
+    except ValueError:
+        return float("-inf")
+
+
+def sort_entries(
+    entries: list[dict[str, str]], sort: SortState = None
+) -> list[dict[str, str]]:
+    """Directories first, then by the chosen column -- Dolphin's order.
+
+    The default (``sort`` None) is case-insensitive by name.  Size and
+    modification time compare as numbers, not as the text shown for them
+    ("900 B" vs "1.5 KB", "Today" vs a date); equal values keep name order.
+    Folders stay above files in both directions, as in Dolphin.
+    """
+    column, descending = sort if sort is not None else (COLUMN_NAME, False)
+
+    def key(entry: dict[str, str]) -> tuple:
+        name = entry.get("name", "").lower()
+        if column == COLUMN_SIZE:
+            return (_entry_size(entry), name)
+        if column == COLUMN_MODIFIED:
+            return (_entry_mtime(entry), name)
+        return (name,)
+
+    folders = [e for e in entries if e.get("type") == "dir"]
+    others = [e for e in entries if e.get("type") != "dir"]
+    return sorted(folders, key=key, reverse=descending) + sorted(
+        others, key=key, reverse=descending
     )
+
+
+def next_sort(state: SortState, column: int) -> SortState:
+    """The sort after a click on ``column``'s header.
+
+    A column cycles ascending, descending, then back to the default order;
+    clicking another column starts it ascending.
+    """
+    if state is None or state[0] != column:
+        return (column, False)
+    if not state[1]:
+        return (column, True)
+    return None
+
+
+def can_preview(entries: list[dict[str, str]]) -> bool:
+    """Whether the selection can be previewed: exactly one regular file."""
+    return len(entries) == 1 and entries[0].get("type") == "file"
+
+
+# Previews older than this are removed when the next one is made: the viewer
+# opens the copy asynchronously, so it cannot be deleted right away.
+PREVIEW_MAX_AGE = timedelta(days=1)
+
+
+def preview_root() -> Path:
+    """``$XDG_CACHE_HOME/btrfs-remote-backup/preview``.
+
+    Not below /tmp: the daemon, which writes the copy, has a private /tmp
+    and may write only below /home (see its unit's ReadWritePaths).
+    """
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "btrfs-remote-backup" / "preview"
+
+
+def new_preview_dir(root: Path | None = None) -> Path:
+    """A fresh private (0700) folder below ``root`` for one preview copy."""
+    root = root or preview_root()
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=root))
+
+
+def prune_previews(
+    root: Path | None = None,
+    now: datetime | None = None,
+    max_age: timedelta = PREVIEW_MAX_AGE,
+) -> None:
+    """Remove preview folders older than ``max_age``."""
+    root = root or preview_root()
+    cutoff = (now or datetime.now()).timestamp() - max_age.total_seconds()
+    try:
+        folders = list(root.iterdir())
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            if folder.is_dir() and folder.stat().st_mtime < cutoff:
+                shutil.rmtree(folder)
+        except OSError as exc:
+            log.debug("cannot remove old preview %s: %s", folder, exc)
 
 
 def format_entry_size(entry: dict[str, str]) -> str:
@@ -180,7 +291,13 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         )
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.path_label = QLabel("/")
+        # Shown while an answer from the daemon (and the backup host behind
+        # it) is awaited: listing a remote folder can take a moment.
+        self.loading_label = QLabel(_("Loading…"))
+        self.loading_label.setVisible(False)
         self.up_button = QPushButton(_("Up"))
+        self.preview_button = QPushButton(_("Preview"))
+        self.preview_button.setEnabled(False)
         self.restore_button = QPushButton(_("Restore…"))
         self.restore_button.setEnabled(False)
 
@@ -192,9 +309,13 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         nav = QHBoxLayout()
         nav.addWidget(self.up_button)
         nav.addWidget(self.path_label, 1)
+        nav.addWidget(self.loading_label)
         left.addLayout(nav)
         left.addWidget(self.tree, 1)
-        left.addWidget(self.restore_button)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.preview_button)
+        buttons.addWidget(self.restore_button, 1)
+        left.addLayout(buttons)
 
         right = QVBoxLayout()
         right.addWidget(QLabel(_("Snapshots")))
@@ -218,13 +339,24 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         self.tree.itemDoubleClicked.connect(self._on_open)
         self.tree.itemSelectionChanged.connect(self._on_selection)
         self.up_button.clicked.connect(self._on_up)
+        self.preview_button.clicked.connect(self._on_preview)
         self.restore_button.clicked.connect(self._on_restore)
 
         self._snapshots: list[dict[str, str]] = []
+        self._entries: list[dict[str, str]] = []
+        self._sort: SortState = None
+        self._pending = 0  # daemon requests awaited, for the loading hint
 
         from .window_state import remember_window
 
-        remember_window(self.widget, "restore", headers={"files": self.tree.header()})
+        header = self.tree.header()
+        remember_window(self.widget, "restore", headers={"files": header})
+        # Sorted here rather than by Qt, which would compare the displayed
+        # text; the indicator is set after the saved header state is
+        # restored so that it matches the (default) order.
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._on_header_clicked)
+        self._show_sort_indicator()
         asyncio.get_event_loop().create_task(self._load_sources())
 
     def show(self) -> None:
@@ -266,7 +398,8 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         source = self.current_source
         self.snapshot_list.clear()
         try:
-            snapshots = await self.client.list_snapshots(source)
+            async with self._loading():
+                snapshots = await self.client.list_snapshots(source)
         except Exception as exc:  # noqa: BLE001
             log.error("could not list snapshots of %s: %s", source, exc)
             return
@@ -285,18 +418,31 @@ class RestoreBrowser:  # pragma: no cover - requires a display
             self.current_path = self.wanted_path
             asyncio.get_event_loop().create_task(self._load_tree())
 
-    async def _load_tree(self) -> None:
-        from PyQt6.QtCore import Qt
-        from PyQt6.QtGui import QIcon
-        from PyQt6.QtWidgets import QStyle, QTreeWidgetItem
+    @contextlib.asynccontextmanager
+    async def _loading(self) -> AsyncIterator[None]:
+        """Show the loading hint while a daemon request is awaited.
 
+        Counted, so that a request the user has moved on from does not hide
+        the hint of a newer one still running.
+        """
+        self._pending += 1
+        self.loading_label.setVisible(True)
+        try:
+            yield
+        finally:
+            self._pending -= 1
+            self.loading_label.setVisible(self._pending > 0)
+
+    async def _load_tree(self) -> None:
         source, snapshot = self.current_source, self.current_snapshot
+        self._entries = []
         self.tree.clear()
         while True:
             path = self.current_path
             self.path_label.setText("/" + path)
             try:
-                entries = await self.client.browse(source, snapshot, path)
+                async with self._loading():
+                    entries = await self.client.browse(source, snapshot, path)
             except Exception as exc:  # noqa: BLE001
                 log.error("browse failed: %s", exc)
                 if not path or not is_missing_folder(exc) or (source, snapshot, path) != (
@@ -313,13 +459,26 @@ class RestoreBrowser:  # pragma: no cover - requires a display
             self.current_source, self.current_snapshot, self.current_path
         ):
             return  # the user moved on meanwhile
+        self._entries = entries
+        self._fill_tree()
+
+    def _fill_tree(self) -> None:
+        """Show ``_entries`` in the current sort, keeping the selection."""
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QIcon
+        from PyQt6.QtWidgets import QStyle, QTreeWidgetItem
+
+        selected = {item.data(0, 0x0100)["name"] for item in self.tree.selectedItems()}
+        if self._select:
+            selected = {self._select}
         self.tree.clear()
         style = self.widget.style()
         fallbacks = {
             "folder": style.standardIcon(QStyle.StandardPixmap.SP_DirIcon),
             "inode-symlink": style.standardIcon(QStyle.StandardPixmap.SP_FileLinkIcon),
         }
-        for entry in sort_entries(entries):
+        first_selected = None
+        for entry in sort_entries(self._entries, self._sort):
             item = QTreeWidgetItem(
                 [entry["name"], format_entry_size(entry), format_entry_modified(entry)]
             )
@@ -331,9 +490,35 @@ class RestoreBrowser:  # pragma: no cover - requires a display
                 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             self.tree.addTopLevelItem(item)
-            if self._select and entry["name"] == self._select:
+            if entry["name"] in selected:
                 item.setSelected(True)
-                self.tree.scrollToItem(item)
+                first_selected = first_selected or item
+        if first_selected is not None:
+            self.tree.scrollToItem(first_selected)
+
+    def _on_header_clicked(self, column: int) -> None:
+        self._sort = next_sort(self._sort, column)
+        self._show_sort_indicator()
+        self._select = ""
+        self._fill_tree()
+
+    def _show_sort_indicator(self) -> None:
+        from PyQt6.QtCore import QTimer
+
+        # Deferred: the header flips its own indicator on a click.
+        QTimer.singleShot(0, self._apply_sort_indicator)
+
+    def _apply_sort_indicator(self) -> None:
+        from PyQt6.QtCore import Qt
+
+        header = self.tree.header()
+        if self._sort is None:
+            header.setSortIndicatorShown(False)
+            return
+        column, descending = self._sort
+        order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(column, order)
 
     def _on_open(self, item: object) -> None:
         entry = item.data(0, 0x0100)
@@ -348,7 +533,46 @@ class RestoreBrowser:  # pragma: no cover - requires a display
         asyncio.get_event_loop().create_task(self._load_tree())
 
     def _on_selection(self) -> None:
-        self.restore_button.setEnabled(bool(self.tree.selectedItems()))
+        entries = [item.data(0, 0x0100) for item in self.tree.selectedItems()]
+        self.restore_button.setEnabled(bool(entries))
+        self.preview_button.setEnabled(can_preview(entries))
+
+    def _on_preview(self) -> None:
+        entries = [item.data(0, 0x0100) for item in self.tree.selectedItems()]
+        if can_preview(entries):
+            asyncio.get_event_loop().create_task(self._preview(entries[0]["path"]))
+
+    async def _preview(self, path: str) -> None:
+        """Copy one file to a private temporary folder and open it there.
+
+        The copy is made by the daemon like any restore (the GUI cannot read
+        the snapshots), into a folder the user owns; the system's default
+        application for the file type then opens it.
+        """
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        from PyQt6.QtWidgets import QMessageBox
+
+        prune_previews()
+        try:
+            folder = new_preview_dir()
+            async with self._loading():
+                await self.client.restore_paths(
+                    self.current_source, self.current_snapshot, [path], str(folder), False
+                )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self.widget, _("Preview failed"), localized(exc))
+            return
+        # Restored as it was backed up: another user's private file stays
+        # unreadable for this one.
+        copy = folder / PurePosixPath(path).name
+        if not os.access(copy, os.R_OK):
+            problem = _("The copy {path} cannot be read: it belongs to another user.")
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(copy))):
+            problem = _("No application could open {path}.")
+        else:
+            return
+        QMessageBox.critical(self.widget, _("Preview failed"), problem.format(path=copy))
 
     def _on_restore(self) -> None:
         from PyQt6.QtWidgets import QFileDialog

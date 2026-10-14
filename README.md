@@ -236,6 +236,16 @@ in the snapshot you pick (it is newer), the browser shows the nearest folder
 above it that is, and returns to it in the next snapshot that has it. Symlinks
 are listed as links, never followed.
 
+In the restore browser, a click on a column header sorts by that column
+(sizes and dates by value), a second click reverses it, and a third returns to
+the default order; folders stay above files, as in Dolphin. A "Loading…" hint
+shows while a folder or snapshot list is fetched. With exactly one file
+selected, **Preview** restores a copy into a private folder below
+`~/.cache/btrfs-remote-backup/preview/` (not `/tmp`, which the daemon cannot
+share) and opens it with the default application. Like any restore it needs
+administrator authorization; previews older than a day are removed when the
+next one is made.
+
 ### Scheduling
 
 The `[schedule]` section of the config decides when backups run; the systemd

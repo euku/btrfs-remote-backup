@@ -9,13 +9,21 @@ import pytest
 
 from btrfs_remote_backup.gui.history import format_run, status_icon, status_severity
 from btrfs_remote_backup.gui.restore_browser import (
+    COLUMN_MODIFIED,
+    COLUMN_NAME,
+    COLUMN_SIZE,
+    can_preview,
     entry_icon_name,
     format_entry_modified,
     format_entry_size,
     format_snapshot_label,
     is_missing_folder,
     locate_in_sources,
+    new_preview_dir,
+    next_sort,
     parent_path,
+    preview_root,
+    prune_previews,
     restore_location,
     sort_entries,
 )
@@ -79,6 +87,105 @@ def test_entries_sort_directories_first_then_case_insensitively():
         "banana.txt",
         "zebra.txt",
     ]
+
+
+_LISTING = [
+    {"name": "b.txt", "type": "file", "size": "900", "modified": "2026-09-05T12:00:00"},
+    {"name": "A.txt", "type": "file", "size": "1536", "modified": "2026-09-01T08:00:00"},
+    {"name": "c.txt", "type": "file", "size": "20", "modified": "2026-09-07T09:30:00"},
+    {"name": "zdir", "type": "dir", "size": "4096", "modified": "2026-09-02T00:00:00"},
+    {"name": "Adir", "type": "dir", "size": "4096", "modified": "2026-09-08T00:00:00"},
+]
+
+
+@pytest.mark.parametrize(
+    "sort,names",
+    [
+        (None, ["Adir", "zdir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_NAME, False), ["Adir", "zdir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_NAME, True), ["zdir", "Adir", "c.txt", "b.txt", "A.txt"]),
+        # By number, not by the shown text ("1.5 KB" < "900 B" as strings).
+        ((COLUMN_SIZE, False), ["Adir", "zdir", "c.txt", "b.txt", "A.txt"]),
+        ((COLUMN_SIZE, True), ["zdir", "Adir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_MODIFIED, False), ["zdir", "Adir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_MODIFIED, True), ["Adir", "zdir", "c.txt", "b.txt", "A.txt"]),
+    ],
+)
+def test_entries_sort_by_column_with_folders_first(sort, names):
+    assert [e["name"] for e in sort_entries(_LISTING, sort)] == names
+
+
+def test_entries_with_bad_size_or_time_still_sort():
+    entries = [
+        {"name": "b", "type": "file", "size": "x", "modified": "never"},
+        {"name": "a", "type": "file", "size": "5", "modified": "2026-09-01T00:00:00"},
+    ]
+    assert [e["name"] for e in sort_entries(entries, (COLUMN_SIZE, False))] == ["b", "a"]
+    assert [e["name"] for e in sort_entries(entries, (COLUMN_MODIFIED, False))] == ["b", "a"]
+
+
+def test_header_clicks_cycle_ascending_descending_default():
+    state = next_sort(None, COLUMN_SIZE)
+    assert state == (COLUMN_SIZE, False)
+    state = next_sort(state, COLUMN_SIZE)
+    assert state == (COLUMN_SIZE, True)
+    assert next_sort(state, COLUMN_SIZE) is None
+
+
+def test_header_click_on_another_column_starts_ascending():
+    assert next_sort((COLUMN_SIZE, True), COLUMN_NAME) == (COLUMN_NAME, False)
+    assert next_sort((COLUMN_SIZE, False), COLUMN_MODIFIED) == (COLUMN_MODIFIED, False)
+
+
+@pytest.mark.parametrize(
+    "selection,allowed",
+    [
+        ([], False),
+        ([{"type": "file"}], True),
+        ([{"type": "dir"}], False),
+        ([{"type": "link"}], False),
+        ([{"type": "file"}, {"type": "file"}], False),
+    ],
+)
+def test_preview_needs_exactly_one_file(selection, allowed):
+    assert can_preview(selection) is allowed
+
+
+def test_preview_root_follows_xdg_cache_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert preview_root() == tmp_path / "cache" / "btrfs-remote-backup" / "preview"
+
+
+def test_preview_root_is_not_below_tmp(monkeypatch):
+    # The daemon writes the copy and has a private /tmp.
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    assert preview_root() == Path.home() / ".cache" / "btrfs-remote-backup" / "preview"
+
+
+def test_preview_dirs_are_fresh_and_private(tmp_path):
+    first = new_preview_dir(tmp_path / "preview")
+    second = new_preview_dir(tmp_path / "preview")
+    assert first != second
+    assert first.parent == tmp_path / "preview"
+    assert first.stat().st_mode & 0o777 == 0o700
+
+
+def test_old_previews_are_pruned_and_recent_ones_kept(tmp_path):
+    import os
+
+    root = tmp_path / "preview"
+    old, recent = new_preview_dir(root), new_preview_dir(root)
+    (old / "report.txt").write_text("old")
+    now = datetime(2026, 9, 10, 12, 0)
+    os.utime(old, (now.timestamp() - 2 * 86400,) * 2)
+    os.utime(recent, (now.timestamp() - 3600,) * 2)
+    prune_previews(root, now=now)
+    assert not old.exists()
+    assert recent.exists()
+
+
+def test_pruning_a_missing_preview_root_does_nothing(tmp_path):
+    prune_previews(tmp_path / "absent")
 
 
 def test_directory_size_is_blank():
