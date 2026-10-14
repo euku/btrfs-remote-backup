@@ -25,8 +25,8 @@ and an English and German interface (see [Language](#language)).
 ## Installation
 
 Requires Python 3.11+ and `btrfs-progs`. Optional: `zstd` (compressed transfer),
-`pv` (bandwidth limiting), `sshfs` (browsing remote snapshots), `rsync`
-(permission-preserving restores).
+`pv` (bandwidth limiting), `rsync` (permission-preserving restores). Restoring
+single files from an SSH destination needs GNU `tar` on both machines.
 
 ```bash
 sudo ./install.sh
@@ -76,6 +76,10 @@ The example file documents every option. The essentials are the `[[source]]`
 entries (which subvolumes to protect) and the `[destination]` block (where they
 go). [`data/config/config.example.toml`](data/config/config.example.toml) is the
 full schema.
+
+A snapshot never includes nested subvolumes. In the local snapshot a nested
+subvolume appears as an empty directory, and the backup does not contain it at
+all. To back up a nested subvolume, add it as a `[[source]]` of its own.
 
 The daemon picks up an edited file without a restart: the next status poll,
 backup or restore request reloads it while no backup is running, and a changed
@@ -210,21 +214,61 @@ sudo btrfs-remote-backup bootstrap /mnt/new-root      # bare metal, from a live 
 
 By default `restore` copies into `~/Restored <snapshot>/` rather than
 overwriting the originals; pass `--target` to choose a location or `--overwrite`
-to restore in place. Most people will use the GUI browser or Dolphin service menu instead.
+to restore in place. Owners, permissions, ACLs, extended attributes, hardlinks
+and holes in sparse files are kept. `restore-subvolume` creates
+`<snapshot>-restored` next to the local snapshots, also while the local
+snapshot of that name still exists. Most people will use the GUI browser or Dolphin service menu instead.
+
+On an SSH destination, browsing and file restores go through the receiver:
+each directory is listed on the backup host, and only the selected files or
+folders are transferred (as a tar stream), never the whole snapshot. This needs
+receiver 1.3.0 or newer; with an older one, run the remote setup again. A
+whole subvolume is still restored with `btrfs send`. Through the daemon (GUI,
+Dolphin), the default `Restored <snapshot>` folder is created in the calling
+user's home and owned by them.
+
+In Dolphin, right-click a file or folder and choose **Restore previous
+versions…** (it runs `btrfs-remote-backup-tray --restore PATH`). The restore
+browser opens on its own, without a second tray icon, at the source that backs
+the path up: a folder shows its content, a file is selected in its folder.
+Picking another snapshot keeps the folder you are in. When that folder is not
+in the snapshot you pick (it is newer), the browser shows the nearest folder
+above it that is, and returns to it in the next snapshot that has it. Symlinks
+are listed as links, never followed.
+
+In the restore browser, a click on a column header sorts by that column
+(sizes and dates by value), a second click reverses it, and a third returns to
+the default order; folders stay above files, as in Dolphin. A "Loading…" hint
+shows while a folder or snapshot list is fetched. With exactly one file
+selected, **Preview** restores a copy into a private folder below
+`~/.cache/btrfs-remote-backup/preview/` (not `/tmp`, which the daemon cannot
+share) and opens it with the default application. Like any restore it needs
+administrator authorization; previews older than a day are removed when the
+next one is made.
 
 ### Scheduling
 
-The systemd timer does the scheduling:
+The `[schedule]` section of the config decides when backups run; the systemd
+timer only carries it out. The daemon brings the timer in line with it when it
+starts, when setup writes the first configuration, and whenever the schedule
+changes (from the GUI or by editing the file): it writes the timer's
+`OnCalendar` drop-in, then enables the timer, or disables it for
+`mode = "manual"`. You do not enable the timer yourself. To check it:
 
 ```bash
-sudo systemctl enable --now btrfs-remote-backup.timer
 systemctl list-timers btrfs-remote-backup.timer
+btrfs-remote-backup check     # fails when a schedule is set but the timer is off
 ```
+
+If the daemon cannot update the timer, the status window and the tray tooltip
+show "Automatic backups are off" with the reason, and the daemon journal has
+the details. Restarting the daemon tries again.
 
 It defaults to hourly with `Persistent=true`, so a run missed while the machine
 was off happens at the next boot. Change the frequency from the GUI, or with
 `[schedule]` in the config file. Runs are skipped on battery or on a metered
-connection unless you turn those conditions off.
+connection unless you turn those conditions off. Pausing backups does not
+disable the timer; the daemon skips the runs.
 
 ### Background service and tray applet
 
@@ -238,6 +282,17 @@ a client. Actions are authorised with polkit: starting a backup is allowed for
 any active session, restoring requires admin authentication, and changing
 settings requires admin. Adjust
 `/usr/share/polkit-1/actions/org.btrfs.remotebackup.policy` to taste.
+
+polkit is asked about the calling client (its bus name), so the rules apply to
+whoever calls: a user logged in over SSH has no active session and is refused
+unless they use `sudo` or the policy allows inactive sessions. If polkit cannot
+answer, the request is refused; on a system without polkit start the daemon
+with `--no-polkit` instead.
+
+The daemon also starts before setup has run. Without
+`/etc/btrfs-remote-backup/config.toml` it stays on the bus, reports the state
+`setup-required` (the tray shows "Setup required") and refuses to back up. It
+picks up the configuration as soon as setup writes it, with no restart needed.
 
 The tray icon shows idle/running/warning/error, offers Back Up Now, Cancel,
 Restore, History, Setup Wizard, Settings and Pause, and warns when the last successful backup
@@ -386,7 +441,14 @@ rule, a forced SSH key, and the destination prune timer. Normal backup sessions
 run `/usr/local/libexec/btrfs-remote-backup-receiver --stdio` with no remote
 shell command. The receiver speaks the versioned `BRB/1` protocol and constructs
 every destination path below the configured root; the client cannot select a
-root, invoke Btrfs, or delete an arbitrary path.
+root, invoke Btrfs, or delete an arbitrary path. For file restores it may name a
+path inside a finished, read-only snapshot, which the receiver only reads, and
+never through a symlink that leads out of the snapshot. The sudoers rule keeps
+`SSH_ORIGINAL_COMMAND`, so a remote command requested with the backup key is
+seen and refused instead of being silently ignored. The receiver's prune, and
+the daily prune timer on the backup host, never delete a source's newest
+snapshot: it is the latest backup and the parent of the next incremental send,
+even when the client has been offline longer than the policy covers.
 
 For a source checkout, the same installer can be run by an administrator with
 an explicitly supplied public key and receiver asset:
@@ -403,6 +465,9 @@ the start of each backup the application reads it from the `HELLO` response:
 an outdated helper only produces a warning, while a helper below
 `MINIMUM_HELPER_VERSION` (set in `core/remote.py` for critical or breaking
 changes) stops the backup. In both cases run the remote setup again to update it.
+This release requires receiver 1.2.2: older receivers could prune the newest
+snapshot. Run the remote setup again once after updating. Receiver 1.3.0 adds
+browsing and restoring single files; older receivers still back up.
 
 Setup also leaves `UNINSTALL.txt` and `uninstall-btrfs-remote-backup.sh` in the
 home directory of the `btrfs-backup` account. Run the script with `sudo` to
@@ -427,7 +492,9 @@ A few behaviours are deliberate and worth knowing about:
   inventory, with tiers from hourly to yearly. Deleting is always the last step,
   and the snapshot just created is never a candidate.
 - **Send and receive are checked independently**, so a failing sender is
-  distinguishable from a failing receiver in the logs.
+  distinguishable from a failing receiver in the logs. The stage that failed
+  first is named first: a killed sender leaves the receiver with a truncated
+  stream, and that is not reported as a receive error.
 - **`flock` guards concurrent runs**, so the lock disappears with the process —
   no stale lock files and no PID reuse.
 - **A full send is never implicit.** `allow_full_send` decides whether one may
@@ -505,13 +572,23 @@ testable without a display; the Qt classes are thin views over them. Likewise
 the daemon's logic lives in `daemon/api.py`, since dbus-fast replaces decorated
 method bodies and they cannot be called in-process.
 
-- [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) — design for end-to-end tests
-  against real Btrfs, real SSH and a real Plasma session, run inside a
-  disposable VM so the host is never modified; also says what belongs in which
-  suite
+The system tests run the product for real — Btrfs on loop devices, SSH to a
+receiver installed by the remote setup, the hardened daemon under systemd with
+polkit, restore and the Plasma tray — inside a disposable QEMU/KVM guest, so
+the host is never modified. They need QEMU, `qemu-utils`, `dosfstools`,
+`mtools` and access to `/dev/kvm`, but no `sudo`:
+
+```bash
+tests/systemtests/run-vm.sh            # tiers S1–S4, about 4 minutes once the image is cached
+tests/systemtests/run-vm.sh --gui      # also S5, the tray on Plasma/Xvfb
+```
+
+[`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md) describes the tiers, the VM
+and what belongs in which suite.
 
 CI runs the unit suite on Python 3.12–3.14 plus ruff and shell linting on every
-push.
+push. A separate workflow runs all system tests (S1–S5) in the VM on every
+push and nightly.
 
 ## Licence
 

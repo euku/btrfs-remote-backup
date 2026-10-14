@@ -78,6 +78,9 @@ jobs:
         run: |
           bash -n remote/btrfs-remote-backup-helper
           bash -n install.sh
+          bash -n tests/systemtests/run-vm.sh tests/systemtests/vm/*.sh
 
       - name: shellcheck
-        run: shellcheck -S warning remote/btrfs-remote-backup-helper install.sh
+        run: |
+          shellcheck -S warning remote/btrfs-remote-backup-helper install.sh
+          shellcheck -S warning tests/systemtests/run-vm.sh tests/systemtests/vm/*.sh

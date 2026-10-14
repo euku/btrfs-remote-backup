@@ -81,10 +81,13 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
     from dbus_fast.aio import MessageBus
 
     from .authz import PolkitAuthorizer
-    from .dbus_service import BUS_NAME, OBJECT_PATH, RemoteBackupInterface
+    from .dbus_service import BUS_NAME, OBJECT_PATH, RemoteBackupInterface, remember_caller
 
     bus_type = BusType.SESSION if args.session_bus else BusType.SYSTEM
     bus = await MessageBus(bus_type=bus_type).connect()
+    # Before anything is exported: every call must reach polkit with its
+    # caller, never with the daemon itself (see authz.py).
+    bus.add_message_handler(remember_caller)
 
     authorizer = PolkitAuthorizer(bus=bus, enabled=not args.no_polkit)
     interface = RemoteBackupInterface(manager, authorizer)
@@ -100,6 +103,9 @@ async def serve(args: argparse.Namespace, manager: JobManager) -> int:
     async def expire_pauses() -> None:
         while not stop.is_set():
             manager.clear_expired_pause()
+            # Clients reload on every call; this covers a daemon nobody asks,
+            # e.g. one waiting for its first configuration.
+            manager.reload_config_if_changed()
             try:
                 await asyncio.wait_for(stop.wait(), timeout=60)
             except TimeoutError:
@@ -187,14 +193,25 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.trigger:
             return asyncio.run(trigger_daemon(args))
+        config_path = args.config or DEFAULT_CONFIG_PATH
+        if not args.oneshot and not config_path.exists():
+            # Before setup: stay on the bus and report "setup required".
+            # Exiting would only make systemd restart us every few seconds,
+            # and clients would find nobody to ask.  The configuration is
+            # adopted as soon as setup writes it.
+            log.warning("no configuration at %s; waiting for setup", config_path)
+            return asyncio.run(serve(args, JobManager.unconfigured(config_path)))
         config = load_config(args.config)
-        manager = JobManager(config, config_path=args.config or DEFAULT_CONFIG_PATH)
+        manager = JobManager(config, config_path=config_path)
         if args.oneshot:
             return run_oneshot(args, manager)
         manager.interrupt_stale_runs()
         # Publish destination health so the tray/status window can show setup
         # problems even before the first backup run.
         manager.start_destination_check()
+        # The configuration decides the schedule; the timer is only its
+        # mechanism and is (re-)enabled here, not by installation or setup.
+        manager.start_schedule_sync()
         return asyncio.run(serve(args, manager))
     except BtrfsRemoteBackupError as exc:
         log.error("%s", exc)

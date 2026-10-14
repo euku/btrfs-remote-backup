@@ -90,6 +90,10 @@ msgid "=== Backup run finished ==="
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
+msgid "  the daemon enables it when it starts: sudo systemctl restart btrfs-remote-backup-daemon"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
 #, python-format
 msgid "restored %d item(s) to %s"
 msgstr ""
@@ -380,6 +384,10 @@ msgid "disabled"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
+msgid "schedule manual: no automatic backups"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
 msgid "This is a read-only received subvolume. To use it, take a writable snapshot of it and update /etc/fstab or the default subvolume."
 msgstr ""
 
@@ -459,6 +467,11 @@ msgstr ""
 #: src/btrfs_remote_backup/cli/main.py
 #, python-brace-format
 msgid "config version {version}: OK"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
+#, python-brace-format
+msgid "schedule {mode}: timer NOT ACTIVE, no automatic backups run"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
@@ -603,6 +616,11 @@ msgstr ""
 #: src/btrfs_remote_backup/cli/main.py
 #, python-brace-format
 msgid "destination {destination}: reachable"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
+#, python-brace-format
+msgid "schedule {mode}: timer active"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
@@ -1461,6 +1479,11 @@ msgid "unknown error"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/presenter.py
+#, python-brace-format
+msgid "Automatic backups are off: {error}"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/presenter.py
 msgid "1 minute ago"
 msgstr ""
 
@@ -1523,6 +1546,14 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/presenter.py
 #, python-brace-format
 msgid "{count} days ago"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Setup required"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backups are not set up yet. Run the setup wizard to configure them."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/presenter.py
@@ -1825,8 +1856,12 @@ msgstr ""
 msgid "%-d %b %Y, %H:%M"
 msgstr ""
 
-#: src/btrfs_remote_backup/gui/restore_browser.py
+#: src/btrfs_remote_backup/gui/restore_browser.py src/btrfs_remote_backup/gui/tray.py
 msgid "Restore Files"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Loading…"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
@@ -1834,7 +1869,20 @@ msgid "Up"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Preview"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
 msgid "Restore…"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+#, python-brace-format
+msgid "The copy {path} cannot be read: it belongs to another user."
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+msgid "Preview failed"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
@@ -1868,6 +1916,11 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
 msgid "Snapshots"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/restore_browser.py
+#, python-brace-format
+msgid "No application could open {path}."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/restore_browser.py
@@ -2513,6 +2566,10 @@ msgstr ""
 msgid "Destination check failed"
 msgstr ""
 
+#: src/btrfs_remote_backup/gui/status.py
+msgid "No automatic backups"
+msgstr ""
+
 #: src/btrfs_remote_backup/gui/tray.py
 msgid ""
 "There is no common snapshot to send incrementally from, so the entire subvolume must be sent. This can take a long time and use a lot of network bandwidth.\n"
@@ -2530,6 +2587,15 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/tray.py
 msgid "PyQt6 is required for the tray applet"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/tray.py
+#, python-brace-format
+msgid "Cannot reach the backup service: {error}"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/tray.py
+msgid "Backups are not set up yet."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/tray.py
@@ -2560,6 +2626,11 @@ msgstr ""
 #: src/btrfs_remote_backup/gui/tray.py
 #, python-brace-format
 msgid "(could not collect diagnostics: {error})"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/tray.py
+#, python-brace-format
+msgid "{path} is not in a folder that is backed up."
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/wizard.py
@@ -2823,16 +2894,31 @@ msgid "path escapes the snapshot: {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
-msgid "sshfs is required to browse snapshots on a remote destination; install it, or restore the whole subvolume instead"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
 msgid "no snapshot {name} for source {source}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "not a directory inside the snapshot: {path}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
 msgid "no paths selected for restore"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+msgid "select files or folders inside the snapshot; to get the whole snapshot back, restore the subvolume instead"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "cannot restore {path} from snapshot {name}: {detail}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "{path} does not exist in snapshot {name}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
@@ -2842,25 +2928,20 @@ msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
-msgid "restore failed: send={send} receive={receive} {detail}"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
-#, python-brace-format
 msgid "invalid snapshot path: {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
-msgid "not a directory inside the snapshot: {path}"
+msgid "cannot list {path} in snapshot {name}: {detail}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "restore failed: send={send} receive={receive} {detail}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
 msgid "snapshot path is outside destination: {path}"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
-#, python-brace-format
-msgid "{path} does not exist in snapshot {name}"
 msgstr ""

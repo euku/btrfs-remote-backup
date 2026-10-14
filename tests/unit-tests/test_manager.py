@@ -112,6 +112,29 @@ def test_failed_run_sets_error(manager, monkeypatch):
     assert "disk on fire" in manager.status.last_error
 
 
+def test_unreachable_destination_fails_the_run_instead_of_escaping(manager, monkeypatch):
+    # Regression (system test S2 test_changed_host_key_stops_backup): the
+    # retention policy was sent before the jobs ran, so an SSH failure (a
+    # changed host key) escaped the manager: no history entry, and the daemon
+    # stayed "running".  It must fail the run, before any snapshot is taken.
+    from btrfs_remote_backup.core.btrfs import Btrfs
+    from btrfs_remote_backup.core.remote import LocalDestination
+    from btrfs_remote_backup.errors import RemoteError
+
+    def unreachable(self, policy):
+        raise RemoteError("Host key verification failed.")
+
+    monkeypatch.setattr(Btrfs, "is_subvolume", lambda self, path: True)
+    monkeypatch.setattr(LocalDestination, "check_reachable", lambda self: [])
+    monkeypatch.setattr(LocalDestination, "set_retention", unreachable)
+    [result] = manager.run_sync()
+    assert result.status == "failed"
+    assert "Host key verification failed." in result.message
+    assert manager.status.state == DaemonState.ERROR
+    assert not manager.is_running
+    assert not (manager.config.snapshot_base / "home").exists()
+
+
 def test_failed_command_summary_keeps_its_cause(manager, monkeypatch):
     # Regression: the status showed only "command failed (1): mkdir -p ..." and
     # dropped mkdir's "Read-only file system" from the next line.
@@ -580,3 +603,138 @@ def test_stale_runs_are_left_alone_while_another_process_holds_the_lock(manager,
         manager.interrupt_stale_runs()
     with StateStore(config.state_path) as state:
         assert state.recent_runs()[0].status == "running"
+
+
+# ---- before setup ---------------------------------------------------------
+
+
+@pytest.fixture
+def unconfigured(tmp_path) -> JobManager:
+    return JobManager.unconfigured(tmp_path / "config.toml", clock=lambda: NOW)
+
+
+def test_unconfigured_manager_reports_setup_required(unconfigured):
+    assert unconfigured.status.state == DaemonState.SETUP_REQUIRED
+    assert unconfigured.status.as_dict()["state"] == "setup-required"
+    assert unconfigured.configured is False
+    assert unconfigured.reload_config_if_changed() is False
+
+
+def test_unconfigured_manager_refuses_to_run(unconfigured, monkeypatch):
+    from btrfs_remote_backup.errors import ConfigError
+
+    def no_job(self):  # pragma: no cover - must not be reached
+        raise AssertionError("a job ran against the placeholder configuration")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", no_job)
+    with pytest.raises(ConfigError, match="no configuration file"):
+        unconfigured.start([])
+    assert not unconfigured.is_running
+    assert unconfigured.status.state == DaemonState.SETUP_REQUIRED
+
+
+def test_unconfigured_manager_adopts_the_first_config(unconfigured, config):
+    seen: list[str] = []
+    published: list[DaemonState] = []
+    unconfigured.start_destination_check = lambda: seen.append("check")
+    unconfigured.add_listener(lambda status: published.append(status.state))
+
+    _write_config(config, unconfigured.config_path)
+
+    assert unconfigured.reload_config_if_changed() is True
+    assert unconfigured.configured is True
+    assert unconfigured.config.sources[0].name == "home"
+    assert unconfigured.status.state == DaemonState.IDLE
+    # The new destination is checked even though no check ran before.
+    assert seen == ["check"]
+    assert published[-1] == DaemonState.IDLE
+    assert unconfigured.reload_config_if_changed() is False
+
+
+def test_unconfigured_manager_can_start_once_the_config_appears(
+    unconfigured, config, monkeypatch
+):
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.manager.BackupJob.run",
+        lambda self: JobResult(source=self.source.name, status="success"),
+    )
+    unconfigured.start_destination_check = lambda: None
+    _write_config(config, unconfigured.config_path)
+
+    assert unconfigured.start(["home"])
+    unconfigured._thread.join(timeout=5)
+    assert unconfigured.status.state == DaemonState.IDLE
+    assert unconfigured.status.last_success == NOW
+
+
+def test_broken_first_config_keeps_setup_required(unconfigured):
+    unconfigured.config_path.write_text("this is = = not toml", encoding="utf-8")
+    assert unconfigured.reload_config_if_changed() is False
+    assert unconfigured.configured is False
+    assert unconfigured.status.state == DaemonState.SETUP_REQUIRED
+
+
+# ---- schedule ------------------------------------------------------------------
+
+
+def test_apply_schedule_enables_the_timer(manager, isolated_systemd):
+    assert manager.apply_schedule() == ""
+    assert isolated_systemd.systemctl[-1][:2] == ("enable", "--now")
+    assert manager.status.schedule_error == ""
+
+
+def test_apply_schedule_publishes_a_failure(manager, monkeypatch):
+    published: list[str] = []
+    manager.add_listener(lambda status: published.append(status.schedule_error))
+    monkeypatch.setattr(
+        "btrfs_remote_backup.daemon.scheduler.sync_timer", lambda schedule: "boom"
+    )
+    assert manager.apply_schedule() == "boom"
+    assert published == ["boom"]
+    assert manager.status.as_dict()["schedule_error"] == "boom"
+
+
+def test_apply_schedule_survives_an_unexpected_error(manager, monkeypatch):
+    def explode(schedule):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.scheduler.sync_timer", explode)
+    assert manager.apply_schedule() == "PermissionError: denied"
+
+
+def test_placeholder_config_never_touches_the_timer(unconfigured, isolated_systemd):
+    """``Config()`` defaults to hourly; setup has not chosen anything yet."""
+    assert unconfigured.apply_schedule() == ""
+    unconfigured.start_schedule_sync()
+    assert isolated_systemd.systemctl == []
+
+
+def test_first_config_enables_the_timer(unconfigured, config, isolated_systemd):
+    # Regression: after setup the timer stayed disabled, so no automatic
+    # backup ever ran.
+    unconfigured.start_destination_check = lambda: None
+    _write_config(config, unconfigured.config_path)
+
+    assert unconfigured.reload_config_if_changed() is True
+    unconfigured._schedule_thread.join(timeout=5)
+    assert ("enable", "--now", "--no-block", "btrfs-remote-backup.timer") in (
+        isolated_systemd.systemctl
+    )
+
+
+def test_schedule_edited_in_the_file_is_applied(file_manager, isolated_systemd):
+    from btrfs_remote_backup.config import Schedule
+
+    _write_config(replace(file_manager.config, schedule=Schedule(mode="manual")),
+                  file_manager.config_path)
+    assert file_manager.reload_config_if_changed() is True
+    file_manager._schedule_thread.join(timeout=5)
+    assert isolated_systemd.systemctl[-1][0] == "disable"
+
+
+def test_reload_without_schedule_change_leaves_the_timer_alone(file_manager, isolated_systemd):
+    changed = replace(file_manager.config, retention=RetentionPolicy(keep_daily=3))
+    _write_config(changed, file_manager.config_path)
+    assert file_manager.reload_config_if_changed() is True
+    assert file_manager._schedule_thread is None
+    assert isolated_systemd.systemctl == []

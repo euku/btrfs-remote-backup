@@ -192,6 +192,24 @@ def test_describe_keeps_a_failing_sender_separate():
     assert result.describe() == "btrfs send exited 1: ERROR: send ioctl failed"
 
 
+def test_describe_blames_a_killed_sender_not_the_starved_receiver():
+    # Regression (system test S1 test_killed_send_rolls_back): a killed send
+    # leaves btrfs receive with a short read, and the summary blamed receive.
+    result = transfer.TransferResult(
+        send_returncode=-9,
+        receive_returncode=1,
+        send_stderr="At subvol /snaps/live/2026-01-05_13-00-00",
+        receive_stderr=(
+            "At subvol 2026-01-05_13-00-00\n"
+            "ERROR: short read from stream: expected 49184 read 28662"
+        ),
+    )
+    assert result.describe() == (
+        "btrfs send exited -9: At subvol /snaps/live/2026-01-05_13-00-00; "
+        "btrfs receive exited 1: ERROR: short read from stream: expected 49184 read 28662"
+    )
+
+
 # ---- progress, cancel and pause -------------------------------------------
 
 # A producer that writes forever and a receiver that reads forever: only a

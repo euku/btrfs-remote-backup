@@ -183,3 +183,46 @@ def test_parser_accepts_expected_flags():
         ["--oneshot", "--no-polkit", "--session-bus", "-v"]
     )
     assert args.oneshot and args.no_polkit and args.session_bus and args.verbose
+
+
+def test_service_without_config_waits_for_setup(tmp_path, monkeypatch):
+    # Regression: the daemon exited, so systemd restarted it every 10 s and
+    # no client could reach it to learn that setup is needed.
+    served: list[JobManager] = []
+
+    async def fake_serve(_args, manager):
+        served.append(manager)
+        return 0
+
+    monkeypatch.setattr(daemon_main, "serve", fake_serve)
+    absent = tmp_path / "absent.toml"
+    assert daemon_main.main(["--session-bus", "-c", str(absent)]) == 0
+    [manager] = served
+    assert manager.configured is False
+    assert manager.config_path == absent
+    assert manager.status.state.value == "setup-required"
+
+
+def test_service_start_applies_the_configured_schedule(config_path, monkeypatch, isolated_systemd):
+    # Regression: only the settings window ever enabled the timer, so a
+    # configured machine could run for days without an automatic backup.
+    served: list[JobManager] = []
+
+    async def fake_serve(_args, manager):
+        served.append(manager)
+        return 0
+
+    monkeypatch.setattr(daemon_main, "serve", fake_serve)
+    monkeypatch.setattr(JobManager, "start_destination_check", lambda self: None)
+    assert daemon_main.main(["--session-bus", "-c", config_path()]) == 0
+    [manager] = served
+    manager._schedule_thread.join(timeout=5)
+    assert ("enable", "--now", "--no-block", "btrfs-remote-backup.timer") in (
+        isolated_systemd.systemctl
+    )
+
+
+def test_oneshot_leaves_the_timer_alone(config_path, monkeypatch, isolated_systemd):
+    monkeypatch.setattr(daemon_main, "run_oneshot", lambda args, manager: 0)
+    assert daemon_main.main(["--oneshot", "-c", config_path()]) == 0
+    assert isolated_systemd.systemctl == []

@@ -27,12 +27,24 @@ IOAccounting=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_SETFCAP CAP_MKNOD
 ProtectSystem=strict
-ProtectHome=read-only
+# File restores write into the folder the user picked, normally below their
+# home (the default is ~/Restored <snapshot>). ProtectHome=read-only cannot be
+# kept for that: it mounts /home itself read-only, and a ReadWritePaths= entry
+# for the very same path does not win against it. Without it, strict keeps
+# /home and /root read-only and only the deeper ReadWritePaths=-/home below
+# reopens /home; /run/user, which ReadWritePaths=/run would open, is closed
+# again explicitly.
+ProtectHome=no
 # Tells the code it runs inside this sandbox (see core/remote.py).
 Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
 # Local destination disks live below /mnt, /media or /run/media; keep in sync
 # with DAEMON_WRITABLE_PATHS in core/remote.py.
 ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
+# SetRetention and SetSchedule save the configuration and the timer's
+# schedule drop-in; both directories are created on installation.
+ReadWritePaths=-/etc/btrfs-remote-backup -/etc/systemd/system/btrfs-remote-backup.timer.d
+ReadWritePaths=-/home
+ReadOnlyPaths=-/run/user
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

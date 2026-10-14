@@ -1,8 +1,9 @@
 # AGENTS.md
 
 Guidance for coding agents working in this repository. Read this first, then
-`README.md` (user-facing behaviour). `tests/SYSTEM-TESTS.md` designs the
-end-to-end suite and says what belongs there rather than in the unit tests.
+`README.md` (user-facing behaviour). `tests/SYSTEM-TESTS.md` describes the
+end-to-end suite (run in a disposable VM) and says what belongs there rather
+than in the unit tests.
 
 ## What this project is
 
@@ -42,7 +43,14 @@ pip install -e '.[dev]'          # or '.[dev,gui]'
 bash -n remote/btrfs-remote-backup-helper install.sh
 shellcheck -S warning remote/btrfs-remote-backup-helper install.sh   # may not be installed locally
 python -m btrfs_remote_backup.cli --help                             # run the CLI from source
+tests/systemtests/run-vm.sh [s1 s2 s3 s4] [--gui] [-k EXPR]          # system tests, in a QEMU VM
 ```
+
+The system tests need QEMU, `qemu-utils`, `dosfstools`, `mtools` and access to
+`/dev/kvm` on the host; `run-vm.sh` never uses `sudo` and the tests refuse to
+run outside the VM. A run of S1–S4 takes about four minutes once the image is
+cached (`build/systemtest/`). Run them when you change anything that talks to
+the kernel, btrfs-progs, OpenSSH, systemd, D-Bus or polkit.
 
 CI (`.github/workflows/unit-tests.yml`, every push on every branch) runs the
 unit tests, `ruff check .`, and `bash -n` + `shellcheck -S warning` on the
@@ -102,7 +110,7 @@ po/                       gettext catalogue (.pot, de.po, compiled de .mo), extr
 packaging/build-package.sh  .deb/.rpm via fpm
 install.sh                source install / --uninstall (root)
 tests/unit-tests/         hermetic unit tests (the only implemented suite)
-tests/systemtests/        designed only (see tests/SYSTEM-TESTS.md), not implemented
+tests/systemtests/        end-to-end tiers S1–S5 run in a disposable VM (tests/SYSTEM-TESTS.md)
 docs/bare-metal-restore.md
 ```
 
@@ -124,8 +132,10 @@ The repo file `remote/btrfs-remote-backup-helper` is installed under the
    tokens (`[A-Za-z0-9._:-]+`, no `.`/`..`), builds every path below the root
    from root-owned `/etc/btrfs-remote-backup/receiver.conf`, rejects a
    non-empty `SSH_ORIGINAL_COMMAND`, and refuses configs that are not
-   root-owned or are group/other-writable. Never let the client choose a path,
-   a root, a btrfs verb, or a deletion target.
+   root-owned or are group/other-writable. Never let the client choose a root,
+   a btrfs verb, or a deletion target. The one exception for paths: `LIST` and
+   `ARCHIVE` take a read-only path *inside* a finished, read-only snapshot,
+   which the receiver resolves and confines itself (see Remote protocol).
 4. **Protocol lockstep.** The wire format in `core/protocol.py`/`core/remote.py`
    and `remote/btrfs-remote-backup-helper` must change together. On any
    significant helper change bump `HELPER_VERSION` in the helper (semver:
@@ -147,7 +157,9 @@ The repo file `remote/btrfs-remote-backup-helper` is installed under the
    instead of reading the clock.
 10. **Polkit is the local authorization boundary**: backup for active
     sessions; restore and configuration changes need admin. New D-Bus methods
-    must go through `daemon/authz.py`.
+    must go through `daemon/authz.py`, which asks polkit about the *caller*
+    (its unique bus name, recorded per call by `dbus_service.remember_caller`)
+    -- never about the daemon itself, which is root.
 
 ## Remote protocol (`BRB/1`)
 
@@ -160,7 +172,10 @@ session carries exactly one request.
 **Framing.** One request line on stdin: tab-separated fields, newline
 terminated, at most 64 KiB, starting with `BRB/1` and the operation. Every
 field is a token (`[A-Za-z0-9._:-]+`, never `.`/`..`), so a frame can carry no
-path, whitespace, or free text. Responses use the same framing; error details
+whitespace or free text. The only path is the last field of `LIST`/`ARCHIVE`:
+a path inside a snapshot as URL-safe base64 without padding (`-` for the
+root), at most 4096 bytes decoded and exempt from the 255-byte token limit.
+Responses use the same framing; error details
 are URL-safe base64 in a single token (`BRB/1 ERROR <b64>`), and the receiver
 exits non-zero.
 
@@ -172,7 +187,9 @@ exits non-zero.
 | `STAT` | source, snapshot | `STAT <uuid> <received_uuid\|->` | |
 | `RECOVER` | source | `OK RECOVERED` | deletes everything below `incoming/` (interrupted transfers only) |
 | `RECEIVE` | source, snapshot, source UUID, `none\|zstd` | `OK RECEIVED <name>` or `OK ALREADY_COMPLETE <name>` | the raw (optionally zstd) send stream follows the header on stdin |
-| `SEND` | source, snapshot | raw `btrfs send` stream | restore path; no response line precedes the stream |
+| `SEND` | source, snapshot | raw `btrfs send` stream | subvolume restore; no response line precedes the stream |
+| `LIST` | source, snapshot, path | `DATA <b64>`… `END` | one directory; the DATA chunks are one base64 stream of `<type>\t<size>\t<mtime>\t<name>\0` records (`find -printf`) |
+| `ARCHIVE` | source, snapshot, path | `OK ARCHIVE`, then a GNU tar stream | file restore; one file or folder (not the root) with owners, ACLs, xattrs, hardlinks and holes |
 | `SET_RETENTION` | six non-negative integers | `OK RETENTION_SET` | writes `retention.conf` atomically, root-owned |
 | `PRUNE` | source | `OK PRUNED` | applies the stored policy; takes no deletion target |
 
@@ -194,6 +211,17 @@ An interrupted run leaves only `incoming/` debris, which the next run removes
 with `RECOVER`. The local snapshot is removed only after remote finalization
 succeeded and local retention no longer needs it as a parent.
 
+**File access** (`LIST`, `ARCHIVE`, since helper 1.3.0). The snapshot must be
+timestamp-named (never `incoming/`) and a read-only subvolume, so nothing can
+change between the path check and the read. The decoded path is relative with
+no empty, `.` or `..` component; its directory is resolved with `realpath` and
+must stay inside the snapshot, since the snapshot's content (symlinks
+included) comes from the client. The last component is archived as it is: a
+symlink stays a symlink. Everything is decided in the main shell, so every
+refusal is an ERROR frame. The client gates both on the `HELLO` version
+(`FILE_ACCESS_HELPER_VERSION`), unpacks the tar into a private staging folder
+beside the target, and moves or rsyncs it into place.
+
 **Compression.** `auto` uses zstd when `HELLO` advertises it and falls back to
 an uncompressed stream with a warning. The client never builds a remote
 `zstd | btrfs receive` pipeline; the receiver chooses its own pipeline from the
@@ -203,8 +231,11 @@ mode token.
 whenever the policy changes. The receiver's prune (`PRUNE`, and the
 `btrfs-remote-backup-prune` timer running `--prune` on the backup host) is a
 deliberately conservative bash version of the policy. It considers only
-timestamp-named snapshot directories below the fixed root and never touches
-`incoming/`. The daemon still plans and reports retention with
+timestamp-named snapshot directories below the fixed root, never touches
+`incoming/` and never deletes a source's newest snapshot (the latest backup
+and the next send parent), whatever the policy and however old it is.
+`SET_RETENTION` goes out in each job's preflight, after `HELLO`, so an
+unreachable destination fails that job and is recorded. The daemon still plans and reports retention with
 `core/retention.py`.
 
 **Versioning.** `HELLO` reports `HELPER_VERSION`; the client compares it with
@@ -218,13 +249,14 @@ response kind is a protocol change on both sides.
 
 - The daemon runs as root because it snapshots and reads every source. Its
   unit is hardened (`NoNewPrivileges`, `ProtectSystem=strict`,
-  `ProtectHome=read-only`, `PrivateTmp`, `RestrictAddressFamilies`,
+  `ProtectHome=no` with `/home` reopened only for file restores,
+  `ReadOnlyPaths=/run/user`, `PrivateTmp`, `RestrictAddressFamilies`,
   `SystemCallFilter=@system-service`, a limited capability bounding set and
   explicit `ReadWritePaths`). Any new need must be granted there explicitly,
   and must still work with sources on separate filesystems and nested
   subvolumes.
 - Users never get a setuid binary. Daemon operations are D-Bus calls checked by
-  polkit (rule 11): backup and status for active sessions; restore and
+  polkit (rule 10): backup and status for active sessions; restore and
   configuration changes need an administrator. Privileged GUI work goes through
   the pkexec `auth_helper` with its fixed verb allow-list.
 - The SSH key and known-hosts file are root-owned under
@@ -239,12 +271,15 @@ response kind is a protocol change on both sides.
 **Backup host** (set up by `remote/setup-remote.sh`):
 
 - A dedicated `btrfs-backup` account whose `authorized_keys` entry is
-  `command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",restrict`:
+  `command="/usr/bin/sudo -n /usr/local/libexec/btrfs-remote-backup-receiver --stdio",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc`:
   no shell, TTY, port/agent/X11 forwarding or user rc files.
   `authorized_keys` is root-owned and group-readable by the account
   (0750 dir, 0640 file), so the account cannot replace its own key.
 - The sudoers rule (`/etc/sudoers.d/btrfs-remote-backup`, checked with
-  `visudo -c`) allows exactly `<receiver> --stdio` as root, nothing else.
+  `visudo -c`) allows exactly `<receiver> --stdio` as root, nothing else. It
+  keeps `SSH_ORIGINAL_COMMAND` (`Defaults!<receiver> env_keep`), because
+  sudo's environment reset would otherwise hide a requested remote command
+  from the receiver's check.
 - The account neither owns nor can traverse the backup data (root, 0700). Only
   the receiver, running as root, reaches it.
 - The receiver refuses to run unless it is root, `SSH_ORIGINAL_COMMAND` is
@@ -253,8 +288,13 @@ response kind is a protocol change on both sides.
   other-writable. The backup root comes only from that file: never from the
   environment, a rewritten script, or the client.
 - Every path is built by the receiver from the fixed root plus validated
-  tokens. The client cannot name a path, a btrfs verb, or a deletion target, so
-  the backup key cannot delete an arbitrary completed snapshot.
+  tokens. All frame fields are validated in the main shell before dispatch (a
+  check inside `$(…)` only ends the subshell and loses the ERROR frame);
+  frames are at most 64 KiB, tokens at most 255 bytes. The client cannot name a btrfs verb or a deletion target, so
+  the backup key cannot delete an arbitrary completed snapshot. The only path
+  it can name is a read-only one inside a finished, read-only snapshot
+  (`LIST`/`ARCHIVE`); that reveals nothing `SEND` does not, and a symlink out
+  of the snapshot is refused.
 - `setup-remote.sh` installs the receiver, its config and sudoers as
   `root:root` and not group/other-writable. Only the receiver checks its config
   at runtime; nothing yet audits the receiver, sudoers, `authorized_keys` or
@@ -278,6 +318,10 @@ and, for the receiver, a version bump (rule 4).
   the process kept running.
 - If the daemon loses its bus connection it must exit non-zero so systemd
   restarts it.
+- **dbus-fast does not pass the calling message to a method.** The bus message
+  handler `dbus_service.remember_caller` records each call's sender in the
+  `authz.CALLER` context variable before dispatch (an async method's task
+  copies it). `PolkitAuthorizer` refuses when it is unset or polkit fails.
 - The timer's service uses `--trigger` (ask the running daemon over D-Bus);
   `--oneshot` runs a standalone single backup in-process.
 - **Qt-free presenters.** GUI logic that can be tested belongs in
@@ -299,8 +343,10 @@ and, for the receiver, a version bump (rule 4).
   `[tool.setuptools.data-files]` in `pyproject.toml`.
 - New systemd/D-Bus/polkit/desktop files must be added to `install.sh`
   (install **and** `--uninstall`) and `packaging/build-package.sh`.
-- The daemon unit is hardened (`ProtectSystem=strict`, `ProtectHome=read-only`,
-  limited `ReadWritePaths` and capabilities). New write locations need a
+- The daemon unit is hardened (`ProtectSystem=strict`, limited
+  `ReadWritePaths` and capabilities). `ProtectHome=` is `no` on purpose: with
+  `read-only`, a `ReadWritePaths=` entry for `/home` itself does not win, and
+  file restores need to write there. New write locations need a
   matching `ReadWritePaths` entry.
 - CLI exit codes are a contract: `0` ok, `1` backup failed, `2` lock held,
   `3` configuration error.
@@ -406,11 +452,18 @@ component writes a log file. On the machine where the components run:
   a rollback test; every security boundary (remote helper, restore paths,
   remote command construction, D-Bus authorization) gets an attack test.
   Regressions get a test in the same change as the fix.
-- System tests requiring real Btrfs/SSH are marked `@pytest.mark.systemtest`
-  and are not implemented yet; do not add root-requiring tests to
-  `tests/unit-tests/`. They must never modify the host either: they run as
-  root only inside a disposable VM and refuse to run anywhere else
-  (`tests/SYSTEM-TESTS.md` §1).
+- System tests live in `tests/systemtests/` (tiers S1–S5), carry
+  `@pytest.mark.systemtest` and run as root only inside the disposable VM of
+  `tests/systemtests/run-vm.sh`; `conftest.py` refuses to run anywhere else
+  (`tests/SYSTEM-TESTS.md` §1). Never add root-requiring tests to
+  `tests/unit-tests/`. A bug found by a system test still gets its regression
+  test at the cheapest scope (usually a unit test) in the same change.
+- In system tests, point the product at fixtures through the configuration,
+  never by patching code; mount fixture filesystems below
+  `/mnt/brb-systemtest/` (the daemon can write `/mnt`, not pytest's tmp dir);
+  restore shared VM state (sshd keys, the receiver, config files) in
+  `finally`. Known product gaps are `xfail(strict=True)` with a reason that
+  names the defect, never assertions of the broken behavior.
 
 ## Style and commits
 

@@ -12,12 +12,12 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from dbus_fast import PropertyAccess
+from dbus_fast import MessageType, PropertyAccess
 from dbus_fast.service import ServiceInterface, dbus_property, method, signal
 
 from ..restore import RestoreService
 from .api import BackupApi
-from .authz import PolkitAuthorizer
+from .authz import CALLER, PolkitAuthorizer
 from .manager import JobManager, Progress, Status
 
 log = logging.getLogger(__name__)
@@ -25,6 +25,18 @@ log = logging.getLogger(__name__)
 BUS_NAME = "org.btrfs.RemoteBackup1"
 OBJECT_PATH = "/org/btrfs/RemoteBackup1"
 INTERFACE = "org.btrfs.RemoteBackup1"
+
+
+def remember_caller(message) -> None:
+    """Bus message handler: record who is calling, for the polkit check.
+
+    dbus-fast runs message handlers before it dispatches a method call, in
+    the same context; the method (or the task created for an async one)
+    therefore sees the sender in :data:`CALLER`.  Returns ``None`` so the
+    call is still dispatched normally.
+    """
+    if message.message_type == MessageType.METHOD_CALL:
+        CALLER.set(message.sender if message.path == OBJECT_PATH else None)
 
 
 def _on_loop_thread(loop: asyncio.AbstractEventLoop) -> bool:

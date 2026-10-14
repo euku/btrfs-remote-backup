@@ -132,6 +132,14 @@ class BackupJob:
         for warning in self.destination.check_reachable():
             log.warning("[%s] %s", self.source.name, warning)
             self._progress("preflight", f"warning: {warning}")
+        # Persist the policy on a remote destination before the first stream,
+        # so the first backup honors the user's setup choice instead of a
+        # remote default.  Here, not before the run: an unreachable
+        # destination (or a changed host key) must fail this run and be
+        # recorded, not escape the job manager.  A dry run changes nothing:
+        # the request would really rewrite the destination's policy.
+        if not self.dry_run:
+            self.destination.set_retention(self.config.retention)
         self.destination.ensure_dirs(self.source.name)
         self.destination.clean_transfer_dir(self.source.name)
 

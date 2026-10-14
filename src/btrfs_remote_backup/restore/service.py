@@ -6,23 +6,30 @@ Three tiers:
 2. restore a whole subvolume by sending it back from the destination;
 3. bare-metal bootstrap (CLI only, see :mod:`btrfs_remote_backup.restore.bootstrap`).
 
-For a remote destination the snapshot is made readable locally by mounting it
-with ``sshfs``; a locally attached destination is read directly.  Copies use
-``rsync -aHAX`` so permissions, ACLs, xattrs and hardlinks survive.
+A locally attached destination is read directly.  On an SSH destination the
+backup account cannot read the snapshots itself, so single files go through
+the receiver: ``LIST`` lists one directory and ``ARCHIVE`` streams one file or
+folder as tar, which is unpacked into a private staging folder beside the
+target.  Only what was selected crosses the network -- not the whole
+snapshot.  Copies into place use ``rsync -aHAX`` so permissions, ACLs, xattrs
+and hardlinks survive.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from stat import S_ISDIR, S_ISLNK
 
 from ..config import Config
-from ..core.remote import DestinationBackend, make_destination
+from ..core.protocol import ProtocolError, normalize_snapshot_path
+from ..core.remote import make_destination
 from ..core.runner import Runner
 from ..core.snapshots import Snapshot
 from ..errors import BtrfsRemoteBackupError, RemoteError
@@ -30,6 +37,9 @@ from ..i18n import Translatable
 from ..state import RunRecord, StateStore
 
 log = logging.getLogger(__name__)
+
+# Prefix of the private folder a remote file restore unpacks into.
+STAGING_PREFIX = ".btrfs-remote-backup-restore-"
 
 
 class RestoreError(BtrfsRemoteBackupError):
@@ -45,12 +55,21 @@ class FileEntry:
     is_dir: bool
     size: int
     modified: datetime
+    # A symlink is listed as the link itself, never followed (not even to a
+    # directory): that is what was backed up and what a restore recreates.
+    is_link: bool = False
+
+    @property
+    def kind(self) -> str:
+        if self.is_link:
+            return "link"
+        return "dir" if self.is_dir else "file"
 
     def as_dict(self) -> dict[str, str]:
         return {
             "name": self.name,
             "path": self.path,
-            "type": "dir" if self.is_dir else "file",
+            "type": self.kind,
             "size": str(self.size),
             "modified": self.modified.isoformat(),
         }
@@ -64,69 +83,6 @@ class RestoreResult:
     @property
     def destination_str(self) -> str:
         return str(self.destination)
-
-
-class SnapshotMount:
-    """A snapshot made readable at a local path.
-
-    Remote snapshots are mounted read-only with sshfs and unmounted on exit;
-    local destinations are used in place, so nothing is mounted or unmounted.
-    """
-
-    def __init__(
-        self,
-        destination: DestinationBackend,
-        snapshot_path: Path,
-        *,
-        runner: Runner | None = None,
-    ) -> None:
-        self.destination = destination
-        self.snapshot_path = snapshot_path
-        self.runner = runner or Runner()
-        self.mountpoint: Path | None = None
-        self._temp: str | None = None
-
-    @property
-    def is_remote(self) -> bool:
-        return self.destination.config.is_remote
-
-    def __enter__(self) -> Path:
-        if not self.is_remote:
-            self.mountpoint = self.snapshot_path
-            return self.mountpoint
-        if shutil.which("sshfs") is None:
-            raise RestoreError(
-                Translatable(
-                    "sshfs is required to browse snapshots on a remote destination; "
-                    "install it, or restore the whole subvolume instead"
-                )
-            )
-        self._temp = tempfile.mkdtemp(prefix="btrfs-remote-backup-restore-")
-        cfg = self.destination.config
-        target = f"{cfg.user}@{cfg.host}" if cfg.user else str(cfg.host)
-        argv = [
-            "sshfs",
-            "-o", "ro",
-            "-o", f"port={cfg.port}",
-            "-o", "reconnect",
-        ]
-        if cfg.key:
-            argv += ["-o", f"IdentityFile={cfg.key}"]
-        argv += [f"{target}:{self.snapshot_path}", self._temp]
-        self.runner.run(argv)
-        self.mountpoint = Path(self._temp)
-        return self.mountpoint
-
-    def __exit__(self, *exc: object) -> None:
-        if self._temp is None:
-            return
-        self.runner.run(["fusermount3", "-u", self._temp], check=False)
-        try:
-            Path(self._temp).rmdir()
-        except OSError:  # pragma: no cover - mount may linger briefly
-            log.debug("could not remove temporary mountpoint %s", self._temp)
-        self._temp = None
-        self.mountpoint = None
 
 
 class RestoreService:
@@ -166,36 +122,68 @@ class RestoreService:
             )
         return self.destination.source_dir(source) / name
 
+    @property
+    def is_remote(self) -> bool:
+        return self.destination.config.is_remote
+
     # ---- browsing --------------------------------------------------------
 
     def browse(self, source: str, name: str, subpath: str = "") -> list[FileEntry]:
         """List one directory inside a snapshot."""
         snapshot = self.snapshot_path(source, name)
-        with SnapshotMount(self.destination, snapshot, runner=self.runner) as root:
-            target = _safe_join(root, subpath)
-            if not target.is_dir():
-                raise RestoreError(
-                    Translatable("not a directory inside the snapshot: {path}", path=subpath)
+        if self.is_remote:
+            return self._browse_remote(source, name, subpath)
+        root = snapshot
+        target = _safe_join(root, subpath)
+        if not target.is_dir():
+            raise RestoreError(
+                Translatable("not a directory inside the snapshot: {path}", path=subpath)
+            )
+        entries: list[FileEntry] = []
+        for child in target.iterdir():
+            try:
+                stat = child.lstat()
+            except OSError:
+                continue
+            relative = child.relative_to(root)
+            entries.append(
+                FileEntry(
+                    name=child.name,
+                    path=str(relative),
+                    is_dir=S_ISDIR(stat.st_mode),
+                    size=stat.st_size,
+                    modified=datetime.fromtimestamp(stat.st_mtime),
+                    is_link=S_ISLNK(stat.st_mode),
                 )
-            entries: list[FileEntry] = []
-            for child in sorted(
-                target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
-            ):
-                try:
-                    stat = child.stat()
-                except OSError:
-                    continue
-                relative = child.relative_to(root)
-                entries.append(
-                    FileEntry(
-                        name=child.name,
-                        path=str(relative),
-                        is_dir=child.is_dir(),
-                        size=stat.st_size,
-                        modified=datetime.fromtimestamp(stat.st_mtime),
-                    )
+            )
+        return _sorted_entries(entries)
+
+    def _browse_remote(self, source: str, name: str, subpath: str) -> list[FileEntry]:
+        relative = _relative(subpath)
+        try:
+            listed = self.destination.list_directory(source, name, relative)
+        except RemoteError as exc:
+            raise RestoreError(
+                Translatable(
+                    "cannot list {path} in snapshot {name}: {detail}",
+                    path=subpath or "/",
+                    name=name,
+                    detail=str(exc),
                 )
-            return entries
+            ) from exc
+        return _sorted_entries(
+            [
+                FileEntry(
+                    name=entry.name,
+                    path=f"{relative}/{entry.name}" if relative else entry.name,
+                    is_dir=entry.is_dir,
+                    size=entry.size,
+                    modified=datetime.fromtimestamp(entry.mtime),
+                    is_link=entry.kind == "l",
+                )
+                for entry in listed
+            ]
+        )
 
     # ---- restoring -------------------------------------------------------
 
@@ -207,55 +195,171 @@ class RestoreService:
         target: Path | str | None = None,
         *,
         overwrite: bool = False,
+        home: Path | None = None,
+        owner: tuple[int, int] | None = None,
     ) -> RestoreResult:
         """Copy selected paths out of a snapshot.
 
         By default files land in a timestamped folder rather than overwriting
         the originals, which is the safe choice and mirrors what users expect
-        from Time Machine's "restore to a new location".
+        from Time Machine's "restore to a new location".  That folder is
+        created in ``home`` (default: this process's home); the daemon passes
+        the caller's home and ``owner`` (uid, gid), so the user owns the
+        folder created for them rather than root.
         """
         if not paths:
             raise RestoreError(Translatable("no paths selected for restore"))
         snapshot = self.snapshot_path(source, name)
-        destination = Path(target) if target else self._default_target(name)
+        destination = Path(target) if target else self._default_target(name, home)
         if not overwrite:
+            created = not destination.exists()
             destination.mkdir(parents=True, exist_ok=True)
+            if created and owner is not None:
+                os.chown(destination, *owner)
+
+        if self.is_remote:
+            restored = self._restore_remote(source, name, paths, destination, overwrite)
+            return RestoreResult(destination=destination, restored=tuple(restored))
 
         restored: list[str] = []
-        with SnapshotMount(self.destination, snapshot, runner=self.runner) as root:
-            for relative in paths:
-                origin = _safe_join(root, relative)
-                if not origin.exists():
-                    raise RestoreError(
-                        Translatable(
-                            "{path} does not exist in snapshot {name}", path=relative, name=name
-                        )
+        root = snapshot
+        for relative in paths:
+            origin = _safe_join(root, relative)
+            if not origin.exists():
+                raise RestoreError(
+                    Translatable(
+                        "{path} does not exist in snapshot {name}", path=relative, name=name
                     )
-                out = destination if overwrite else destination / Path(relative).name
-                self._copy(origin, out, overwrite=overwrite)
-                restored.append(relative)
+                )
+            out = destination if overwrite else destination / Path(relative).name
+            self._copy(origin, out, overwrite=overwrite)
+            restored.append(relative)
         return RestoreResult(destination=destination, restored=tuple(restored))
 
-    def _default_target(self, name: str) -> Path:
-        home = Path.home()
-        return home / f"Restored {name}"
+    def _restore_remote(
+        self, source: str, name: str, paths: list[str], destination: Path, overwrite: bool
+    ) -> list[str]:
+        """Fetch each selected path with ARCHIVE and put it in place.
+
+        Every path is unpacked into its own staging folder (two selections
+        may share a name), which sits beside the target so that putting the
+        result in place is a rename on the same filesystem.  The staging
+        folder is private (0700) and removed afterwards, also on failure.
+        """
+        relatives = [_relative(path) for path in paths]
+        if any(not relative for relative in relatives):
+            raise RestoreError(
+                Translatable(
+                    "select files or folders inside the snapshot; to get the whole "
+                    "snapshot back, restore the subvolume instead"
+                )
+            )
+        staging_parent = destination if not overwrite else destination.parent
+        staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=staging_parent))
+        restored: list[str] = []
+        try:
+            for index, (path, relative) in enumerate(zip(paths, relatives, strict=True)):
+                into = staging / str(index)
+                into.mkdir()
+                origin = self._fetch_remote(source, name, relative, into)
+                out = destination if overwrite else destination / origin.name
+                self._place(origin, out, overwrite=overwrite)
+                restored.append(path)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return restored
+
+    def _fetch_remote(self, source: str, name: str, relative: str, into: Path) -> Path:
+        from ..core.transfer import run_pipeline
+
+        try:
+            fetch = self.destination.archive_argv(source, name, relative)
+        except RemoteError as exc:
+            raise RestoreError(
+                Translatable(
+                    "cannot restore {path} from snapshot {name}: {detail}",
+                    path=relative,
+                    name=name,
+                    detail=str(exc),
+                )
+            ) from exc
+        # The archive comes from the backup host, so it is unpacked into an
+        # empty private folder, never over live data.  GNU tar refuses
+        # absolute and ".." member names and does not write through symlinks
+        # it has just extracted.  As root it keeps owners and modes; numeric
+        # ids, because the snapshot came from this machine.
+        extract = [
+            "tar",
+            "--extract",
+            "--file=-",
+            f"--directory={into}",
+            "--numeric-owner",
+            "--acls",
+            "--xattrs",
+            "--xattrs-include=*",
+        ]
+        log.info("fetching %s from %s/%s", relative, source, name)
+        result = run_pipeline([fetch, extract], self.runner)
+        if not result.ok:
+            detail = result.send_stderr if result.send_returncode else result.receive_stderr
+            raise RestoreError(
+                Translatable(
+                    "cannot restore {path} from snapshot {name}: {detail}",
+                    path=relative,
+                    name=name,
+                    detail=_last_line(detail) or "transfer failed",
+                )
+            )
+        origin = into / PurePosixPath(relative).name
+        if not origin.exists() and not origin.is_symlink():
+            raise RestoreError(
+                Translatable("{path} does not exist in snapshot {name}", path=relative, name=name)
+            )
+        return origin
+
+    def _place(self, origin: Path, target: Path, *, overwrite: bool) -> None:
+        """Move a staged item into place; copy where moving cannot be done."""
+        if not overwrite and not target.exists() and not target.is_symlink():
+            try:
+                os.rename(origin, target)
+                return
+            except OSError:
+                log.debug("could not move %s into place; copying", origin)
+        self._copy(origin, target, overwrite=overwrite)
+
+    def _default_target(self, name: str, home: Path | None = None) -> Path:
+        return (home or Path.home()) / f"Restored {name}"
 
     def _copy(self, origin: Path, target: Path, *, overwrite: bool) -> None:
+        # A symlink is copied as a link, never followed: a staged one may
+        # point anywhere on this machine.
+        is_dir = origin.is_dir() and not origin.is_symlink()
         if shutil.which("rsync"):
-            source_arg = f"{origin}/" if origin.is_dir() else str(origin)
-            argv = ["rsync", "-aHAX", "--info=progress2"]
+            source_arg = f"{origin}/" if is_dir else str(origin)
+            # --sparse: btrfs send/receive keeps holes, so must the copy, or a
+            # sparse disk image is written out in full.
+            argv = ["rsync", "-aHAX", "--sparse", "--info=progress2"]
             if not overwrite:
                 argv.append("--ignore-existing")
             argv += [source_arg, str(target)]
             self.runner.run(argv)
             return
-        # Fallback keeps mode/times but not ACLs/xattrs.
+        # Fallback keeps mode/times but not ACLs/xattrs.  Like rsync
+        # --ignore-existing, it never replaces a file without ``overwrite``.
         log.warning("rsync not found; falling back to a plain copy")
-        if origin.is_dir():
-            shutil.copytree(origin, target, dirs_exist_ok=overwrite, symlinks=True)
+
+        def copy_file(src: str, dst: str) -> str:
+            if not overwrite and os.path.lexists(dst):
+                return dst
+            return shutil.copy2(src, dst, follow_symlinks=False)
+
+        if is_dir:
+            shutil.copytree(
+                origin, target, dirs_exist_ok=True, symlinks=True, copy_function=copy_file
+            )
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(origin, target)
+            copy_file(str(origin), str(target))
 
     def restore_subvolume(self, source: str, name: str) -> Path:
         """Send a whole snapshot back from the destination.
@@ -272,25 +376,40 @@ class RestoreService:
             raise RestoreError(
                 Translatable("restore target already exists: {path}", path=received)
             )
+        # btrfs receive names the subvolume after the snapshot, and the local
+        # snapshot of that name usually still exists (it is the next send
+        # parent).  Receive into a private staging directory instead.
+        staging = Path(tempfile.mkdtemp(prefix=f".restore-{name}-", dir=target_dir))
+        produced = staging / name
 
         send_argv = self._remote_send_argv(snapshot)
-        receive_argv = ["btrfs", "receive", str(target_dir)]
+        receive_argv = ["btrfs", "receive", str(staging)]
         from ..core.transfer import run_pipeline
 
         log.info("restoring %s/%s into %s", source, name, target_dir)
-        result = run_pipeline([send_argv, receive_argv], self.runner)
-        if not result.ok:
-            raise RestoreError(
-                Translatable(
-                    "restore failed: send={send} receive={receive} {detail}",
-                    send=result.send_returncode,
-                    receive=result.receive_returncode,
-                    detail=result.receive_stderr,
+        try:
+            result = run_pipeline([send_argv, receive_argv], self.runner)
+            if not result.ok:
+                raise RestoreError(
+                    Translatable(
+                        "restore failed: send={send} receive={receive} {detail}",
+                        send=result.send_returncode,
+                        receive=result.receive_returncode,
+                        detail=result.receive_stderr,
+                    )
                 )
+            # A read-only subvolume cannot move to another directory (its ".."
+            # would change), so publish a read-only snapshot of it instead.
+            self.runner.run(
+                ["btrfs", "subvolume", "snapshot", "-r", str(produced), str(received)]
             )
-        produced = target_dir / name
-        if produced.exists() and not received.exists():
-            produced.rename(received)
+        finally:
+            if produced.exists():
+                self.runner.run(["btrfs", "subvolume", "delete", str(produced)], check=False)
+            try:
+                staging.rmdir()
+            except OSError:
+                log.warning("could not remove the restore staging directory %s", staging)
         return received
 
     def _remote_send_argv(self, snapshot: Path) -> list[str]:
@@ -316,6 +435,25 @@ class RestoreService:
             self.destination.check_reachable()
         except RemoteError as exc:
             raise RestoreError(str(exc)) from exc
+
+
+def _sorted_entries(entries: list[FileEntry]) -> list[FileEntry]:
+    return sorted(entries, key=lambda e: (not e.is_dir, e.name.lower()))
+
+
+def _relative(subpath: str) -> str:
+    """A D-Bus supplied path, normalized for the receiver ("" = the root)."""
+    try:
+        return normalize_snapshot_path(subpath)
+    except ProtocolError as exc:
+        raise RestoreError(
+            Translatable("path escapes the snapshot: {path}", path=subpath)
+        ) from exc
+
+
+def _last_line(text: str) -> str:
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    return lines[-1].strip() if lines else ""
 
 
 def _safe_join(root: Path, relative: str) -> Path:

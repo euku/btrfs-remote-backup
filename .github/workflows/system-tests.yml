@@ -1,0 +1,101 @@
+name: System tests
+
+# End-to-end tests against real Btrfs, SSH, systemd, D-Bus and polkit
+# (tests/SYSTEM-TESTS.md).  They run inside a disposable QEMU/KVM guest that
+# tests/systemtests/run-vm.sh boots; the runner only provides KVM and QEMU.
+# All tiers (S1-S5) on every push, nightly and on demand.  This is a separate
+# workflow from the unit tests, so a flaky VM boot never turns the fast suite
+# red.
+
+on:
+  push:
+    branches: ["**"]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      tiers:
+        description: "Tiers to run (s1 s2 s3 s4 s5)"
+        default: "s1 s2 s3 s4 s5"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # A newer push supersedes a running one; a nightly run is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  system:
+    runs-on: ubuntu-latest
+    env:
+      # Push and schedule have no inputs: run every tier.
+      TIERS: ${{ inputs.tiers || 's1 s2 s3 s4 s5' }}
+    # The first run also builds the Plasma image layer.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      # Provisioning of the ephemeral runner; run-vm.sh itself never uses sudo.
+      - name: Allow the runner user to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install QEMU and the image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            qemu-system-x86 qemu-utils dosfstools mtools curl
+
+      # The pinned base image and the prepared test image.  run-vm.sh keys the
+      # prepared image on the same files, so a stale cache is never used.
+      # Restore and save are separate steps: actions/cache saves only after a
+      # successful job, and a red nightly must not rebuild the image each time
+      # (run-vm.sh rebuilds a half-prepared one anyway).
+      - name: Image cache key
+        id: image-key
+        run: >-
+          echo "key=systemtest-image-${{ hashFiles('tests/systemtests/vm/image.conf',
+          'tests/systemtests/vm/prepare.sh', 'tests/systemtests/vm/prepare-gui.sh')
+          }}-${{ contains(env.TIERS, 's5') && 'gui' || 'base' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the image cache
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/systemtest/cache
+          key: ${{ steps.image-key.outputs.key }}
+
+      - name: Run the system tests in the VM
+        # Word splitting of TIERS is intended: one argument per tier.
+        run: tests/systemtests/run-vm.sh $TIERS
+
+      - name: Save the image cache
+        if: always() && steps.image-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/systemtest/cache
+          key: ${{ steps.image-key.outputs.key }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: systemtest-results
+          path: build/systemtest/results/
+          if-no-files-found: warn
+
+      - name: Open an issue for a failed nightly run
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create \
+            --title "Nightly system tests failed ($(date -u +%F))" \
+            --body "The nightly system-test run failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JUnit XML, the pytest log, the guest journal and the serial console are in the systemtest-results artifact."

@@ -18,6 +18,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     systemctl disable --now btrfs-remote-backup.timer 2>/dev/null || true
     systemctl disable --now btrfs-remote-backup-daemon.service 2>/dev/null || true
     rm -f "$SYSCONFDIR"/systemd/system/btrfs-remote-backup{,-daemon}.{service,timer}
+    rm -rf "$SYSCONFDIR"/systemd/system/btrfs-remote-backup.timer.d
     rm -f "$SYSCONFDIR"/dbus-1/system.d/org.btrfs.RemoteBackup1.conf
     rm -f "$PREFIX"/share/polkit-1/actions/org.btrfs.remotebackup.policy
     rm -f "$PREFIX"/share/applications/org.btrfs.RemoteBackup.desktop
@@ -90,9 +91,21 @@ RestartSec=10
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_SETFCAP CAP_MKNOD
 ProtectSystem=strict
-ProtectHome=read-only
+# File restores write into the folder the user picked, normally below their
+# home (the default is ~/Restored <snapshot>). ProtectHome=read-only cannot be
+# kept for that: it mounts /home itself read-only, and a ReadWritePaths= entry
+# for the very same path does not win against it. Without it, strict keeps
+# /home and /root read-only and only the deeper ReadWritePaths=-/home below
+# reopens /home; /run/user, which ReadWritePaths=/run would open, is closed
+# again explicitly.
+ProtectHome=no
 Environment=BTRFS_REMOTE_BACKUP_DAEMON=1
 ReadWritePaths=/var/lib/btrfs-remote-backup /run /mnt -/media
+# SetRetention and SetSchedule save the configuration and the timer's
+# schedule drop-in; both directories are created on installation.
+ReadWritePaths=-/etc/btrfs-remote-backup -/etc/systemd/system/btrfs-remote-backup.timer.d
+ReadWritePaths=-/home
+ReadOnlyPaths=-/run/user
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -144,6 +157,10 @@ cp -r data/plasma/plasmoids/org.btrfs.remotebackup/* \
     "$PREFIX/share/plasma/plasmoids/org.btrfs.remotebackup/"
 
 install -dm755 "$STATEDIR"
+# Written by the hardened daemon (SetRetention, SetSchedule); its unit can
+# only allow write access to directories that exist when it starts.
+install -dm755 "$SYSCONFDIR/btrfs-remote-backup" \
+    "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer.d"
 
 if [[ ! -f "$SYSCONFDIR/btrfs-remote-backup/config.toml" ]]; then
     install -Dm640 data/config/config.example.toml \
@@ -165,9 +182,9 @@ Next steps:
      or use the tray applet: Settings -> Destination -> Run Remote Setup Wizard)
   2. btrfs-remote-backup check
   3. sudo btrfs-remote-backup backup --full        # first, full transfer
-  4. sudo systemctl enable --now btrfs-remote-backup.timer
-  5. sudo systemctl enable --now btrfs-remote-backup-daemon.service
-  6. Log out and back in to start the tray applet (or run
+  4. sudo systemctl enable --now btrfs-remote-backup-daemon.service
+     (the daemon enables btrfs-remote-backup.timer for the configured schedule)
+  5. Log out and back in to start the tray applet (or run
      btrfs-remote-backup-tray manually).
 
 For a remote destination the setup wizard provisions the receiver on the

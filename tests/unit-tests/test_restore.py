@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -78,6 +79,18 @@ def test_browse_subdirectory(service):
     entries = service.browse("home", SNAP, "Documents")
     assert [e.name for e in entries] == ["notes", "report.txt"]
     assert entries[1].path == "Documents/report.txt"
+
+
+def test_browse_lists_symlinks_as_links(setup):
+    config, snapshot = setup
+    (snapshot / "docs-link").symlink_to("Documents")
+    (snapshot / "dangling").symlink_to("/nonexistent/target")
+    entries = RestoreService(config, Runner()).browse("home", SNAP)
+    # A link to a folder is not browsed into, and a dangling one still shows.
+    assert [(e.name, e.as_dict()["type"]) for e in entries] == [
+        ("Documents", "dir"), ("dangling", "link"), ("docs-link", "link"),
+        ("photo.jpg", "file"),
+    ]
 
 
 def test_browse_unknown_snapshot_is_rejected(service):
@@ -160,23 +173,244 @@ def test_restore_defaults_to_home_folder(service, tmp_path, monkeypatch):
     assert (result.destination / "photo.jpg").exists()
 
 
-def test_local_mount_is_used_in_place(setup):
-    from btrfs_remote_backup.restore import SnapshotMount
+def test_file_restore_keeps_holes(service, tmp_path, monkeypatch):
+    # Regression (system test S4 test_restore_sparse_file): rsync without
+    # --sparse wrote a sparse disk image out in full.
+    calls: list[list[str]] = []
+    real_run = service.runner.run
 
-    config, snapshot = setup
+    def run(argv, **kwargs):
+        if argv[0] == "rsync":
+            calls.append(argv)
+            return None
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(service.runner, "run", run)
+    service.restore_paths("home", SNAP, ["photo.jpg"], tmp_path / "restored")
+    [argv] = calls
+    assert argv[0] == "rsync" and "--sparse" in argv and "-aHAX" in argv
+
+
+def test_restore_subvolume_beside_the_local_snapshot_of_the_same_name(setup, monkeypatch):
+    # Regression (system test S4 test_restore_subvolume_roundtrip): btrfs
+    # receive names the subvolume after the snapshot, and the local snapshot
+    # of that name -- the next send parent -- usually still exists.
+    from btrfs_remote_backup.core import transfer
+
+    config, _snapshot = setup
+    local = config.snapshot_base / "home" / SNAP
+    local.mkdir(parents=True)
+    received_into: list[Path] = []
+
+    def fake_pipeline(stages, runner, **kwargs):
+        target = Path(stages[-1][-1])
+        received_into.append(target)
+        (target / SNAP).mkdir()
+        return transfer.TransferResult(0, 0, "", "")
+
     service = RestoreService(config, Runner())
-    with SnapshotMount(service.destination, snapshot) as root:
-        assert root == snapshot
+    real_run = service.runner.run
+
+    def fake_btrfs(argv, **kwargs):
+        if argv[:3] not in (["btrfs", "subvolume", "snapshot"],
+                            ["btrfs", "subvolume", "delete"]):
+            return real_run(argv, **kwargs)
+        if argv[2] == "snapshot":
+            Path(argv[-1]).mkdir()
+        elif argv[2] == "delete":
+            Path(argv[-1]).rmdir()
+        return None
+
+    monkeypatch.setattr(transfer, "run_pipeline", fake_pipeline)
+    monkeypatch.setattr(service.runner, "run", fake_btrfs)
+    restored = service.restore_subvolume("home", SNAP)
+    assert restored == config.snapshot_base / "home" / f"{SNAP}-restored"
+    assert restored.is_dir() and local.is_dir()
+    [staging] = received_into
+    assert staging.parent == config.snapshot_base / "home" and not staging.exists()
 
 
-def test_remote_mount_requires_sshfs(tmp_path, monkeypatch):
-    from btrfs_remote_backup.restore import SnapshotMount
+def test_failed_subvolume_restore_leaves_nothing_behind(setup, monkeypatch):
+    from btrfs_remote_backup.core import transfer
 
-    config = Destination(type="ssh", host="backup.example.net", path=Path("/mnt/b"))
-    from btrfs_remote_backup.core.remote import make_destination
+    config, _snapshot = setup
+    deleted: list[str] = []
 
-    destination = make_destination(config, Runner())
+    def failing_pipeline(stages, runner, **kwargs):
+        (Path(stages[-1][-1]) / SNAP).mkdir()  # a partial receive
+        return transfer.TransferResult(0, 1, "", "ERROR: short read")
+
+    service = RestoreService(config, Runner())
+    real_run = service.runner.run
+
+    def fake_run(argv, **kwargs):
+        if argv[:3] != ["btrfs", "subvolume", "delete"]:
+            return real_run(argv, **kwargs)
+        deleted.append(argv[-1])
+        Path(argv[-1]).rmdir()
+        return None
+
+    monkeypatch.setattr(transfer, "run_pipeline", failing_pipeline)
+    monkeypatch.setattr(service.runner, "run", fake_run)
+    with pytest.raises(RestoreError, match="restore failed"):
+        service.restore_subvolume("home", SNAP)
+    assert len(deleted) == 1
+    assert list((config.snapshot_base / "home").iterdir()) == []
+
+
+# ---- SSH destination: LIST and ARCHIVE through the real receiver ------------
+#
+# A fake ``ssh`` starts an isolated copy of the receiver (fake btrfs, see
+# test_remote_helper), so the client wrapper, the protocol and GNU tar on both
+# ends run for real.
+
+
+@pytest.fixture
+def remote(tmp_path, monkeypatch):
+    from test_remote_helper import isolated_helper
+
+    script, env = isolated_helper(tmp_path)
+    ssh = tmp_path / "bin" / "ssh"
+    ssh.write_text(f'#!/usr/bin/env bash\nexec "{script}" --stdio\n')
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", env["PATH"])
+    snapshot = tmp_path / "root" / "home" / SNAP
+    (snapshot / "Documents" / "notes").mkdir(parents=True)
+    (snapshot / "Documents" / "report.txt").write_text("quarterly report")
+    (snapshot / "Documents" / "notes" / "todo.md").write_text("- restore test")
+    (snapshot / "Documents" / "notes" / "report.txt").write_text("other report")
+    (snapshot / "photo.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 100)
+    (snapshot / "abs-link").symlink_to("/etc")
+    key = tmp_path / "id_ed25519"
+    key.write_text("fake key\n")
+    config = Config(
+        snapshot_base=tmp_path / "snaps",
+        state_path=tmp_path / "state.db",
+        lock_path=tmp_path / "run.lock",
+        sources=(Source(subvolume=tmp_path / "live", name="home"),),
+        destination=Destination(
+            type="ssh", host="backup.example.net", user="btrfs-backup", key=key,
+            path=Path("/srv/backup"),
+        ),
+        retention=RetentionPolicy(),
+        local_retention=LocalRetention(),
+    )
+    return RestoreService(config, Runner())
+
+
+def test_browse_remote_lists_through_the_receiver(remote):
+    entries = remote.browse("home", SNAP)
+    assert [(e.name, e.kind) for e in entries] == [
+        ("Documents", "dir"), ("abs-link", "link"), ("photo.jpg", "file"),
+    ]
+    docs = remote.browse("home", SNAP, "/Documents/")
+    assert [e.path for e in docs] == [
+        "Documents/notes", "Documents/report.txt",
+    ]
+    assert docs[1].size == len("quarterly report")
+
+
+def test_browse_remote_rejects_traversal_before_asking(remote):
+    with pytest.raises(RestoreError, match="escapes the snapshot"):
+        remote.browse("home", SNAP, "Documents/../../..")
+
+
+def test_browse_remote_reports_the_receivers_refusal(remote):
+    with pytest.raises(RestoreError, match="not a directory"):
+        remote.browse("home", SNAP, "photo.jpg")
+
+
+def test_restore_remote_file_and_folder(remote, tmp_path):
+    target = tmp_path / "restored"
+    result = remote.restore_paths("home", SNAP, ["Documents/report.txt", "Documents/notes"],
+                                  target)
+    assert result.restored == ("Documents/report.txt", "Documents/notes")
+    assert (target / "report.txt").read_text() == "quarterly report"
+    assert (target / "notes" / "todo.md").read_text() == "- restore test"
+    # The private staging folder is gone.
+    assert sorted(p.name for p in target.iterdir()) == ["notes", "report.txt"]
+
+
+def test_restore_remote_same_names_do_not_mix(remote, tmp_path):
+    # Two selections with one name: the first wins, as for a local destination.
+    target = tmp_path / "restored"
+    remote.restore_paths(
+        "home", SNAP, ["Documents/report.txt", "Documents/notes/report.txt"], target
+    )
+    assert (target / "report.txt").read_text() == "quarterly report"
+
+
+def test_restore_remote_keeps_existing_files_without_overwrite(remote, tmp_path):
+    target = tmp_path / "restored"
+    target.mkdir()
+    (target / "report.txt").write_text("mine")
+    remote.restore_paths("home", SNAP, ["Documents/report.txt"], target)
+    assert (target / "report.txt").read_text() == "mine"
+    live = tmp_path / "live-report.txt"
+    live.write_text("changed")
+    remote.restore_paths("home", SNAP, ["Documents/report.txt"], live, overwrite=True)
+    assert live.read_text() == "quarterly report"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".btrfs-")] == []
+
+
+def test_restore_remote_symlink_stays_a_link(remote, tmp_path):
+    target = tmp_path / "restored"
+    remote.restore_paths("home", SNAP, ["abs-link"], target)
+    assert (target / "abs-link").is_symlink()
+    assert (target / "abs-link").readlink() == Path("/etc")
+
+
+def test_restore_remote_missing_path_cleans_up(remote, tmp_path):
+    target = tmp_path / "restored"
+    with pytest.raises(RestoreError, match="path not found in snapshot"):
+        remote.restore_paths("home", SNAP, ["Documents/missing.txt"], target)
+    assert list(target.iterdir()) == []
+
+
+def test_restore_remote_refuses_the_snapshot_root(remote, tmp_path):
+    with pytest.raises(RestoreError, match="restore the subvolume instead"):
+        remote.restore_paths("home", SNAP, ["/"], tmp_path / "restored")
+
+
+def test_restore_remote_needs_a_helper_with_file_access(remote, tmp_path, monkeypatch):
+    from btrfs_remote_backup.core import remote as remote_module
+
+    monkeypatch.setattr(remote_module, "FILE_ACCESS_HELPER_VERSION", "9.0.0")
+    with pytest.raises(RestoreError, match="cannot browse or restore single files"):
+        remote.browse("home", SNAP)
+    with pytest.raises(RestoreError, match="run the remote setup again"):
+        remote.restore_paths("home", SNAP, ["photo.jpg"], tmp_path / "restored")
+
+
+def test_default_target_and_owner_come_from_the_caller(setup, tmp_path):
+    config, _ = setup
+    service = RestoreService(config, Runner())
+    home = tmp_path / "alice"
+    home.mkdir()
+    owner = (os.getuid(), os.getgid())
+    result = service.restore_paths("home", SNAP, ["photo.jpg"], home=home, owner=owner)
+    assert result.destination == home / f"Restored {SNAP}"
+    stat = result.destination.stat()
+    assert (stat.st_uid, stat.st_gid) == owner
+
+
+def test_copy_never_follows_a_staged_symlink(service, tmp_path):
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "link").symlink_to("/etc")
+    out = tmp_path / "out"
+    service._copy(staged / "link", out, overwrite=False)
+    assert out.is_symlink() and out.readlink() == Path("/etc")
+
+
+def test_plain_copy_fallback_keeps_existing_files(service, tmp_path, monkeypatch):
+    # Without rsync the fallback replaced existing files although the restore
+    # promised --ignore-existing, and failed on an existing folder.
     monkeypatch.setattr("shutil.which", lambda name: None)
-    with pytest.raises(RestoreError, match="sshfs is required"):
-        with SnapshotMount(destination, Path("/mnt/b/home/x")):
-            pass
+    target = tmp_path / "restored"
+    (target / "Documents").mkdir(parents=True)
+    (target / "Documents" / "report.txt").write_text("mine")
+    service.restore_paths("home", SNAP, ["Documents"], target)
+    assert (target / "Documents" / "report.txt").read_text() == "mine"
+    assert (target / "Documents" / "notes" / "todo.md").exists()

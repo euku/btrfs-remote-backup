@@ -187,7 +187,7 @@ def test_inventory_merges_both_sides_per_snapshot():
 
 
 def test_new_run_statuses_have_icons():
-    assert status_icon("cancelled") == "process-stop"
+    assert status_icon("cancelled") == "dialog-warning"
     assert status_icon("interrupted") == "dialog-warning"
 
 

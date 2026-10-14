@@ -195,6 +195,27 @@ def test_check_accepts_running_daemon_on_bus(config_file, monkeypatch, capsys, o
     assert "daemon: running\n" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("state", "code", "line"),
+    [
+        ((True, True), 0, "schedule hourly: timer active"),
+        ((False, False), 1, "schedule hourly: timer NOT ACTIVE"),
+        ((True, False), 1, "schedule hourly: timer NOT ACTIVE"),
+        (None, 0, None),
+    ],
+)
+def test_check_compares_timer_with_schedule(config_file, monkeypatch, capsys, state, code, line):
+    from btrfs_remote_backup.daemon import scheduler
+
+    monkeypatch.setattr(scheduler, "timer_state", lambda: state)
+    assert main(["-c", config_file(), "check"]) == code
+    out = capsys.readouterr().out
+    if line:
+        assert line in out
+    else:
+        assert "schedule" not in out
+
+
 def test_missing_config_returns_config_error_code(tmp_path):
     assert main(["-c", str(tmp_path / "nope.toml"), "config"]) == 3
 

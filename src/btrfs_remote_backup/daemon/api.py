@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import pwd
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from ..config import Config, RetentionPolicy
+from ..errors import ConfigError
 from ..restore import RestoreService
 from .authz import ACTION_BACKUP, ACTION_CONFIGURE, ACTION_RESTORE, PolkitAuthorizer
 from .manager import JobManager
@@ -119,6 +122,8 @@ class BackupApi:
 
     def sources(self) -> list[str]:
         self._refresh_config()
+        if not self.manager.configured:
+            return []
         return [source.name for source in self.manager.config.sources]
 
     # ---- control ---------------------------------------------------------
@@ -139,6 +144,9 @@ class BackupApi:
         """
         await self.authorizer.check(ACTION_BACKUP)
         self._refresh_config()
+        if not self.manager.configured:
+            log.info("scheduled backup skipped: not configured yet")
+            return False
         if self.manager.is_paused:
             log.info("scheduled backup skipped: backups are paused")
             return False
@@ -182,6 +190,8 @@ class BackupApi:
 
     def list_snapshots(self, source: str) -> list[dict[str, str]]:
         self._refresh_config()
+        if not self.manager.configured:
+            return []
         return [
             {
                 "source": s.source,
@@ -202,6 +212,8 @@ class BackupApi:
         """
         await self.authorizer.check(ACTION_BACKUP)
         self._refresh_config()
+        if not self.manager.configured:
+            return []
         from ..core.btrfs import Btrfs
         from ..core.remote import make_destination
         from ..core.runner import Runner
@@ -217,6 +229,9 @@ class BackupApi:
 
     def list_runs(self, limit: int) -> list[dict[str, str]]:
         self._refresh_config()
+        # The placeholder's default state path may hold an old history.
+        if not self.manager.configured:
+            return []
         return [
             {
                 "source": run.source,
@@ -236,22 +251,47 @@ class BackupApi:
     async def browse(self, source: str, name: str, subpath: str) -> list[dict[str, str]]:
         await self.authorizer.check(ACTION_RESTORE)
         self._refresh_config()
-        return [entry.as_dict() for entry in self.restore_service.browse(source, name, subpath)]
+        # In a thread: on an SSH destination this is a round trip to the
+        # backup host, and the event loop must keep serving the bus meanwhile.
+        entries = await asyncio.to_thread(self.restore_service.browse, source, name, subpath)
+        return [entry.as_dict() for entry in entries]
 
     async def restore_paths(
         self, source: str, name: str, paths: list[str], target: str, overwrite: bool
     ) -> str:
         await self.authorizer.check(ACTION_RESTORE)
         self._refresh_config()
-        result = self.restore_service.restore_paths(
-            source, name, list(paths), target or None, overwrite=overwrite
+        home: Path | None = None
+        owner: tuple[int, int] | None = None
+        if not target:
+            # The default "Restored <snapshot>" folder belongs in the caller's
+            # home, not in the daemon's (/root), and to the caller.
+            uid = await self.authorizer.caller_uid() if self.authorizer else None
+            if uid is not None:
+                try:
+                    account = pwd.getpwuid(uid)
+                except KeyError:
+                    account = None
+                if account is not None:
+                    home = Path(account.pw_dir)
+                    owner = (account.pw_uid, account.pw_gid)
+        result = await asyncio.to_thread(
+            self.restore_service.restore_paths,
+            source,
+            name,
+            list(paths),
+            target or None,
+            overwrite=overwrite,
+            home=home,
+            owner=owner,
         )
         return result.destination_str
 
     async def restore_subvolume(self, source: str, name: str) -> str:
         await self.authorizer.check(ACTION_RESTORE)
         self._refresh_config()
-        return str(self.restore_service.restore_subvolume(source, name))
+        restored = await asyncio.to_thread(self.restore_service.restore_subvolume, source, name)
+        return str(restored)
 
     # ---- configuration ---------------------------------------------------
 
@@ -292,7 +332,7 @@ class BackupApi:
         the user just saved.
         """
         path = self.manager.config_path
-        if path is not None:
+        if path is not None and (self.manager.configured or path.exists()):
             from ..config import load_config
 
             try:
@@ -352,11 +392,11 @@ class BackupApi:
 
     async def set_schedule(self, mode: str, custom: str) -> bool:
         await self.authorizer.check(ACTION_CONFIGURE)
-        from .scheduler import write_timer_override
-
         current = self._current_config()
         schedule = replace(current.schedule, mode=mode, custom=custom or None)
         schedule.validate()
         self.manager.update_config(replace(current, schedule=schedule))
-        write_timer_override(mode, custom or None)
+        error = self.manager.apply_schedule()
+        if error:
+            raise ConfigError(f"the schedule was saved, but the timer was not updated: {error}")
         return True

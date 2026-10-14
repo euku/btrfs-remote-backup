@@ -18,13 +18,24 @@ from .client import DBusBackupClient
 
 log = logging.getLogger(__name__)
 
-STATUS_ICONS = {
+#: How each stored run status is graded in the run list.  Anything that did
+#: not finish a backup but needs no repair is a warning; unknown statuses
+#: (a newer daemon) are only informational.
+STATUS_SEVERITY = {
+    "success": "success",
+    "failed": "error",
+    "needs-full-send": "warning",
+    "cancelled": "warning",
+    "interrupted": "warning",
+    "running": "running",
+}
+
+SEVERITY_ICONS = {
     "success": "dialog-ok",
-    "failed": "dialog-error",
-    "needs-full-send": "dialog-warning",
+    "warning": "dialog-warning",
+    "error": "dialog-error",
     "running": "view-refresh",
-    "cancelled": "process-stop",
-    "interrupted": "dialog-warning",
+    "info": "dialog-information",
 }
 
 
@@ -46,9 +57,18 @@ def _word(value: str) -> str:
     return _(value) if value in RUN_WORDS else value
 
 
+def status_severity(status: str) -> str:
+    """``success``, ``warning``, ``error``, ``running`` or ``info`` for a run status.
+
+    Takes the status as stored (``run["status"]``), not the translated
+    column text of :func:`format_run`.
+    """
+    return STATUS_SEVERITY.get(status, "info")
+
+
 def status_icon(status: str) -> str:
-    """Theme icon name for a run status."""
-    return STATUS_ICONS.get(status, "dialog-information")
+    """Theme icon name for a stored run status, by its severity."""
+    return SEVERITY_ICONS[status_severity(status)]
 
 
 def _run_duration(run: dict[str, str]) -> float | None:

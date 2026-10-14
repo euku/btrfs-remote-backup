@@ -115,6 +115,27 @@ async def hold_backups_for_setup(client: Any) -> tuple[bool, bool]:
     return False, True
 
 
+async def load_config_for_setup(client: Any) -> tuple[Config | None, str]:
+    """Read the current configuration before the remote setup replaces part of it.
+
+    Like :func:`.config_source.load_config_for_update`, but a stopped daemon
+    is started first: the root-owned file is then only readable through it,
+    and without it the setup would offer to replace the whole configuration.
+    The setup restarts the daemon afterwards anyway, and saving needs the same
+    (cached) administrator authorization.
+    """
+    from .auth_helper import restart_daemon_and_connect
+    from .config_source import load_config_for_update
+
+    base, problem = await load_config_for_update(client)
+    if not problem or client is None or client.connected:
+        return base, problem
+    log.info("backup service not reachable; starting it to read the configuration")
+    if not await restart_daemon_and_connect(client):
+        return base, problem
+    return await load_config_for_update(client)
+
+
 async def release_backups_after_setup(client: Any, paused: bool) -> None:
     """Resume the automatic backups paused by :func:`hold_backups_for_setup`."""
     if not paused:

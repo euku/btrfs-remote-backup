@@ -25,7 +25,7 @@ from ..core.lock import RunLock
 from ..core.remote import make_destination
 from ..core.runner import Runner
 from ..core.transfer import TransferControl
-from ..errors import LockError, summarize_error
+from ..errors import ConfigError, LockError, summarize_error
 from ..job import BackupJob, JobResult
 from ..state import StateStore
 
@@ -38,6 +38,8 @@ class DaemonState(StrEnum):
     ERROR = "error"
     NEEDS_ATTENTION = "needs-attention"
     PAUSED = "paused"
+    #: No configuration file yet; the daemon waits for setup to write one.
+    SETUP_REQUIRED = "setup-required"
 
 
 @dataclass
@@ -89,6 +91,9 @@ class Status:
     #: "" (not checked yet), "pending", "reachable" or "failed"
     destination_check: str = ""
     destination_error: str = ""
+    #: Why the systemd timer does not follow the configured schedule ("" when
+    #: it does): automatic backups are then off.
+    schedule_error: str = ""
     #: True while the running transfer is held by the user (PauseTransfer).
     transfer_paused: bool = False
     #: Measures a local destination disk during a run; None otherwise.
@@ -122,6 +127,7 @@ class Status:
             "ever_ran": "true" if self.ever_ran else "false",
             "destination_check": self.destination_check,
             "destination_error": self.destination_error,
+            "schedule_error": self.schedule_error,
         }
 
 
@@ -137,11 +143,17 @@ class JobManager:
         *,
         clock: Callable[[], datetime] = datetime.now,
         config_path: Path | None = None,
+        configured: bool = True,
     ) -> None:
         self.config = config
         self.config_path = config_path
+        #: False while ``config`` is only a placeholder because the file does
+        #: not exist yet.  Nothing may run against the placeholder.
+        self.configured = configured
         self.clock = clock
-        self.status = Status()
+        self.status = Status(
+            state=DaemonState.IDLE if configured else DaemonState.SETUP_REQUIRED
+        )
         self._listeners: list[Listener] = []
         self._thread: threading.Thread | None = None
         self._active = threading.Event()
@@ -149,8 +161,23 @@ class JobManager:
         self._lock = threading.Lock()
         self._destination_check_enabled = False
         self._check_generation = 0
+        self._first_config = False
+        self._schedule_lock = threading.Lock()
+        self._schedule_thread: threading.Thread | None = None
         self._config_stamp = self._stat_config()
-        self._load_last_success()
+        if configured:
+            self._load_last_success()
+
+    @classmethod
+    def unconfigured(
+        cls, config_path: Path, *, clock: Callable[[], datetime] = datetime.now
+    ) -> JobManager:
+        """A manager that waits for ``config_path`` to be written by setup.
+
+        Exiting instead would make systemd restart the daemon every few
+        seconds, and no client could reach it to learn that setup is needed.
+        """
+        return cls(Config(), clock=clock, config_path=config_path, configured=False)
 
     # ---- observation -----------------------------------------------------
 
@@ -231,6 +258,47 @@ class JobManager:
         self.status.destination_error = error
         self._publish()
 
+    # ---- schedule ----------------------------------------------------------
+
+    def apply_schedule(self) -> str:
+        """Bring the systemd timer in line with the configured schedule.
+
+        Returns "" or the reason it failed, which is also published as
+        :attr:`Status.schedule_error`.  A placeholder configuration is never
+        applied: its default schedule would enable the timer before setup.
+        """
+        if not self.configured:
+            return ""
+        from .scheduler import sync_timer
+
+        with self._schedule_lock:
+            schedule = self.config.schedule
+            try:
+                error = sync_timer(schedule)
+            except Exception as exc:  # noqa: BLE001 - must not take the daemon down
+                error = f"{type(exc).__name__}: {exc}"
+            if error:
+                log.error("automatic backups are not scheduled (%s): %s", schedule.mode, error)
+            else:
+                log.info("schedule applied: %s", schedule.mode)
+            if error != self.status.schedule_error:
+                self.status.schedule_error = error
+                self._publish()
+        return error
+
+    def start_schedule_sync(self) -> None:
+        """:meth:`apply_schedule` off the caller's thread.
+
+        Called at startup and from configuration reloads on the event loop;
+        ``systemctl`` must not hold up the bus.
+        """
+        if not self.configured:
+            return
+        self._schedule_thread = threading.Thread(
+            target=self.apply_schedule, name="schedule-sync", daemon=True
+        )
+        self._schedule_thread.start()
+
     # ---- configuration -----------------------------------------------------
 
     def _stat_config(self) -> tuple[int, int, int] | None:
@@ -267,12 +335,33 @@ class JobManager:
                         self.config_path, exc)
             return None
         old, self.config = self.config, config
+        if not self.configured:
+            self.configured = True
+            self._first_config = True
+            # Under the lock and before a run can start: the worker then
+            # moves on to "running" from here, never from "setup required".
+            self.status.state = DaemonState.PAUSED if self.is_paused else DaemonState.IDLE
+            log.info("configuration found at %s; setup complete", self.config_path)
+            return old
         log.info("configuration reloaded from %s", self.config_path)
         return old
 
     def _after_reload(self, old: Config | None) -> bool:
         if old is None:
             return False
+        if self._first_config:
+            # Check the new destination right away, so the tray can show its
+            # health before the first backup.
+            self._first_config = False
+            self._load_last_success()
+            self.status.destination_error = ""
+            self.start_destination_check()
+            self.start_schedule_sync()
+            self._publish()
+            return True
+        if old.schedule != self.config.schedule:
+            # E.g. the settings window wrote the file but SetSchedule failed.
+            self.start_schedule_sync()
         if old.destination != self.config.destination and self._destination_check_enabled:
             # The published result belongs to the old destination.
             self.status.destination_error = ""
@@ -374,6 +463,11 @@ class JobManager:
             if self.is_running:
                 return False
             old = self._reload_locked()
+            if not self.configured:
+                raise ConfigError(
+                    f"no configuration file at {self.config_path}; "
+                    "run 'btrfs-remote-backup setup' first"
+                )
             self._control = TransferControl()
             # Set before the thread starts, so an immediately following start()
             # cannot slip in before the worker marks itself active.
@@ -424,10 +518,6 @@ class JobManager:
 
         try:
             with RunLock(self.config.lock_path), StateStore(self.config.state_path) as state:
-                # Persist the policy on a remote destination before the first
-                # stream.  This makes the first backup honor the user's setup
-                # choice instead of silently using a remote default.
-                destination.set_retention(self.config.retention)
                 for source in self._selected(names):
                     if self._control.cancelled:
                         log.info("run cancelled before %s", source.name)

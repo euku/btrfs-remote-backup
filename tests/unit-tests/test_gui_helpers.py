@@ -7,11 +7,24 @@ from pathlib import Path
 
 import pytest
 
-from btrfs_remote_backup.gui.history import format_run, status_icon
+from btrfs_remote_backup.gui.history import format_run, status_icon, status_severity
 from btrfs_remote_backup.gui.restore_browser import (
+    COLUMN_MODIFIED,
+    COLUMN_NAME,
+    COLUMN_SIZE,
+    can_preview,
+    entry_icon_name,
+    format_entry_modified,
     format_entry_size,
     format_snapshot_label,
+    is_missing_folder,
+    locate_in_sources,
+    new_preview_dir,
+    next_sort,
     parent_path,
+    preview_root,
+    prune_previews,
+    restore_location,
     sort_entries,
 )
 from btrfs_remote_backup.gui.settings import describe_config, schedule_index
@@ -41,6 +54,26 @@ def test_snapshot_label_passes_through_garbage():
     assert format_snapshot_label("not-a-date", NOW) == "not-a-date"
 
 
+def test_entry_modified_is_written_like_the_snapshot_list():
+    modified = datetime(2026, 8, 20, 22, 41, 7, 512000).isoformat()
+    entry = {"type": "file", "modified": modified}
+    assert format_entry_modified(entry, NOW) == format_snapshot_label(modified, NOW)
+    assert format_entry_modified(
+        {"modified": (NOW - timedelta(hours=1)).isoformat()}, NOW
+    ) == "Today, 11:00"
+
+
+def test_entry_without_modified_time_is_blank():
+    assert format_entry_modified({"type": "file"}, NOW) == ""
+
+
+@pytest.mark.parametrize(
+    "kind,icon", [("dir", "folder"), ("link", "inode-symlink"), ("file", ""), ("", "")]
+)
+def test_entry_icon_name(kind, icon):
+    assert entry_icon_name({"type": kind}) == icon
+
+
 def test_entries_sort_directories_first_then_case_insensitively():
     entries = [
         {"name": "zebra.txt", "type": "file"},
@@ -54,6 +87,105 @@ def test_entries_sort_directories_first_then_case_insensitively():
         "banana.txt",
         "zebra.txt",
     ]
+
+
+_LISTING = [
+    {"name": "b.txt", "type": "file", "size": "900", "modified": "2026-09-05T12:00:00"},
+    {"name": "A.txt", "type": "file", "size": "1536", "modified": "2026-09-01T08:00:00"},
+    {"name": "c.txt", "type": "file", "size": "20", "modified": "2026-09-07T09:30:00"},
+    {"name": "zdir", "type": "dir", "size": "4096", "modified": "2026-09-02T00:00:00"},
+    {"name": "Adir", "type": "dir", "size": "4096", "modified": "2026-09-08T00:00:00"},
+]
+
+
+@pytest.mark.parametrize(
+    "sort,names",
+    [
+        (None, ["Adir", "zdir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_NAME, False), ["Adir", "zdir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_NAME, True), ["zdir", "Adir", "c.txt", "b.txt", "A.txt"]),
+        # By number, not by the shown text ("1.5 KB" < "900 B" as strings).
+        ((COLUMN_SIZE, False), ["Adir", "zdir", "c.txt", "b.txt", "A.txt"]),
+        ((COLUMN_SIZE, True), ["zdir", "Adir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_MODIFIED, False), ["zdir", "Adir", "A.txt", "b.txt", "c.txt"]),
+        ((COLUMN_MODIFIED, True), ["Adir", "zdir", "c.txt", "b.txt", "A.txt"]),
+    ],
+)
+def test_entries_sort_by_column_with_folders_first(sort, names):
+    assert [e["name"] for e in sort_entries(_LISTING, sort)] == names
+
+
+def test_entries_with_bad_size_or_time_still_sort():
+    entries = [
+        {"name": "b", "type": "file", "size": "x", "modified": "never"},
+        {"name": "a", "type": "file", "size": "5", "modified": "2026-09-01T00:00:00"},
+    ]
+    assert [e["name"] for e in sort_entries(entries, (COLUMN_SIZE, False))] == ["b", "a"]
+    assert [e["name"] for e in sort_entries(entries, (COLUMN_MODIFIED, False))] == ["b", "a"]
+
+
+def test_header_clicks_cycle_ascending_descending_default():
+    state = next_sort(None, COLUMN_SIZE)
+    assert state == (COLUMN_SIZE, False)
+    state = next_sort(state, COLUMN_SIZE)
+    assert state == (COLUMN_SIZE, True)
+    assert next_sort(state, COLUMN_SIZE) is None
+
+
+def test_header_click_on_another_column_starts_ascending():
+    assert next_sort((COLUMN_SIZE, True), COLUMN_NAME) == (COLUMN_NAME, False)
+    assert next_sort((COLUMN_SIZE, False), COLUMN_MODIFIED) == (COLUMN_MODIFIED, False)
+
+
+@pytest.mark.parametrize(
+    "selection,allowed",
+    [
+        ([], False),
+        ([{"type": "file"}], True),
+        ([{"type": "dir"}], False),
+        ([{"type": "link"}], False),
+        ([{"type": "file"}, {"type": "file"}], False),
+    ],
+)
+def test_preview_needs_exactly_one_file(selection, allowed):
+    assert can_preview(selection) is allowed
+
+
+def test_preview_root_follows_xdg_cache_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert preview_root() == tmp_path / "cache" / "btrfs-remote-backup" / "preview"
+
+
+def test_preview_root_is_not_below_tmp(monkeypatch):
+    # The daemon writes the copy and has a private /tmp.
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    assert preview_root() == Path.home() / ".cache" / "btrfs-remote-backup" / "preview"
+
+
+def test_preview_dirs_are_fresh_and_private(tmp_path):
+    first = new_preview_dir(tmp_path / "preview")
+    second = new_preview_dir(tmp_path / "preview")
+    assert first != second
+    assert first.parent == tmp_path / "preview"
+    assert first.stat().st_mode & 0o777 == 0o700
+
+
+def test_old_previews_are_pruned_and_recent_ones_kept(tmp_path):
+    import os
+
+    root = tmp_path / "preview"
+    old, recent = new_preview_dir(root), new_preview_dir(root)
+    (old / "report.txt").write_text("old")
+    now = datetime(2026, 9, 10, 12, 0)
+    os.utime(old, (now.timestamp() - 2 * 86400,) * 2)
+    os.utime(recent, (now.timestamp() - 3600,) * 2)
+    prune_previews(root, now=now)
+    assert not old.exists()
+    assert recent.exists()
+
+
+def test_pruning_a_missing_preview_root_does_nothing(tmp_path):
+    prune_previews(tmp_path / "absent")
 
 
 def test_directory_size_is_blank():
@@ -82,6 +214,81 @@ def test_parent_path(path, expected):
     assert parent_path(path) == expected
 
 
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/home/alice/docs/a.txt", ("home", "alice/docs/a.txt")),
+        ("/home", ("home", "")),
+        ("/srv/data", ("data", "")),
+        ("/srv/data/x/y", ("data", "x/y")),
+        # The nested subvolume is a source of its own and wins.
+        ("/home/alice/vm/disk.img", ("vm", "disk.img")),
+        # Compared by component: /srv/data is no prefix of /srv/database.
+        ("/srv/database/x", None),
+        ("/etc/fstab", None),
+    ],
+)
+def test_locate_in_sources(path, expected):
+    sources = [("home", "/home"), ("vm", "/home/alice/vm"), ("data", "/srv/data")]
+    assert locate_in_sources(path, sources) == expected
+
+
+@pytest.mark.parametrize(
+    "message, missing",
+    [
+        ("not a directory inside the snapshot: docs/new", True),
+        ("cannot list docs/new in snapshot 2026-09-05_12-00-00: path not found in snapshot",
+         True),
+        # Walking up would ask polkit (or wait for SSH) once per folder.
+        ("Not authorized", False),
+        ("cannot list docs in snapshot 2026-09-05_12-00-00: ssh: connect timed out", False),
+        ("path escapes the snapshot: ../x", False),
+    ],
+)
+def test_is_missing_folder(message, missing):
+    assert is_missing_folder(Exception(message)) is missing
+
+
+def test_restore_location_of_a_file_selects_it_in_its_folder(tmp_path):
+    (tmp_path / "live" / "docs").mkdir(parents=True)
+    (tmp_path / "live" / "docs" / "a.txt").write_text("x")
+    sources = [("live", tmp_path / "live")]
+    assert restore_location(tmp_path / "live" / "docs" / "a.txt", sources) == (
+        "live", "docs", "a.txt"
+    )
+    assert restore_location(tmp_path / "live" / "a.txt", sources) == ("live", "", "a.txt")
+
+
+def test_restore_location_of_a_folder_opens_it(tmp_path):
+    (tmp_path / "live" / "docs").mkdir(parents=True)
+    sources = [("live", tmp_path / "live")]
+    assert restore_location(tmp_path / "live" / "docs", sources) == ("live", "docs", "")
+    assert restore_location(tmp_path / "live", sources) == ("live", "", "")
+
+
+def test_restore_location_resolves_symlinked_folders_but_not_the_entry(tmp_path):
+    live = tmp_path / "live"
+    (live / "docs").mkdir(parents=True)
+    (live / "docs" / "a.txt").write_text("x")
+    (tmp_path / "shortcut").symlink_to(live / "docs")
+    (live / "link").symlink_to(tmp_path / "elsewhere")
+    # The source itself configured through a symlink.
+    (tmp_path / "alias").symlink_to(live)
+    sources = [("live", tmp_path / "alias")]
+    assert restore_location(tmp_path / "shortcut" / "a.txt", sources) == (
+        "live", "docs", "a.txt"
+    )
+    # A symlink is backed up as a link: it is selected, not followed.
+    assert restore_location(live / "link", sources) == ("live", "", "link")
+
+
+def test_restore_location_outside_every_source(tmp_path):
+    (tmp_path / "live").mkdir()
+    (tmp_path / "other").mkdir()
+    assert restore_location(tmp_path / "other", [("live", tmp_path / "live")]) is None
+    assert restore_location(tmp_path / "live-2", [("live", tmp_path / "live")]) is None
+
+
 # ---- history ------------------------------------------------------------
 
 
@@ -90,6 +297,28 @@ def test_status_icons_are_theme_names():
     assert status_icon("failed") == "dialog-error"
     assert status_icon("needs-full-send") == "dialog-warning"
     assert status_icon("unknown-status") == "dialog-information"
+
+
+def test_status_severity_grades_every_run_status():
+    assert status_severity("success") == "success"
+    assert status_severity("failed") == "error"
+    for status in ("needs-full-send", "cancelled", "interrupted"):
+        assert status_severity(status) == "warning"
+    assert status_severity("running") == "running"
+    assert status_severity("something-new") == "info"
+
+
+def test_status_icon_uses_stored_status_not_translated_text():
+    # Regression: the window looked the icon up by the translated column
+    # text, so in German every row fell back to the information icon.
+    from btrfs_remote_backup.i18n import setup_i18n
+
+    setup_i18n("de")
+    run = {"status": "success", "started": "2026-10-14T10:00:00", "source": "root"}
+    shown = format_run(run)[2]
+    assert shown != "success"
+    assert status_icon(shown) == "dialog-information"
+    assert status_icon(run["status"]) == "dialog-ok"
 
 
 def test_format_run_columns():
@@ -622,6 +851,67 @@ def test_unreadable_config_without_daemon_is_an_error_not_defaults(tmp_path, mon
     config, problem = asyncio.run(load_config_for_update(client, path))
     assert config is None
     assert "not connected" in problem
+
+
+class _StoppedDaemonClient(_ConfigClient):
+    """A client whose daemon is down until something starts it."""
+
+    def __init__(self) -> None:
+        super().__init__(VALID_TOML)
+        self.connected = False
+        self.running = False
+
+    async def connect(self) -> None:
+        if not self.running:
+            raise RuntimeError(
+                "The name org.btrfs.RemoteBackup1 was not provided by any .service files"
+            )
+        self.connected = True
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_setup_starts_a_stopped_daemon_to_read_the_config(tmp_path, monkeypatch, starts):
+    """Regression: with the daemon stopped, the remote setup offered to
+    replace the whole configuration instead of starting the daemon."""
+    import asyncio
+
+    from btrfs_remote_backup.gui import auth_helper
+    from btrfs_remote_backup.gui.remote_setup import load_config_for_setup
+
+    _unreadable(tmp_path, monkeypatch)
+    client = _StoppedDaemonClient()
+
+    async def restart(c):
+        c.running = starts
+        if starts:
+            await c.connect()
+        return starts
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_and_connect", restart)
+    config, problem = asyncio.run(load_config_for_setup(client))
+    if starts:
+        assert problem == ""
+        assert config.destination.path == Path("/mnt/b")
+    else:
+        assert config is None
+        assert "was not provided" in problem
+
+
+def test_setup_does_not_restart_a_running_daemon_for_a_bad_config(tmp_path, monkeypatch):
+    import asyncio
+
+    from btrfs_remote_backup.gui import auth_helper
+    from btrfs_remote_backup.gui.remote_setup import load_config_for_setup
+
+    _unreadable(tmp_path, monkeypatch)
+
+    async def restart(_c):
+        raise AssertionError("a reachable daemon must not be restarted")
+
+    monkeypatch.setattr(auth_helper, "restart_daemon_and_connect", restart)
+    config, problem = asyncio.run(load_config_for_setup(_ConfigClient("not toml [")))
+    assert config is None
+    assert "invalid TOML" in problem
 
 
 def test_missing_config_is_reported_as_missing(tmp_path):

@@ -25,9 +25,13 @@ from ..errors import RemoteError
 from .btrfs import SubvolumeInfo, parse_subvolume_show
 from .diskio import WriteMeter, open_write_meter
 from .protocol import (
+    ListedEntry,
     ProtocolError,
     decode_text,
+    encode_path,
+    fetch_argv,
     frame,
+    parse_listing,
     parse_message,
     request_argv,
     validate_token,
@@ -41,14 +45,20 @@ RECEIVER_PROTOCOL = "BRB/1"
 
 # Version of ``remote/btrfs-remote-backup-helper`` this release is built for.
 # A helper older than this works but lacks improvements: the user is warned.
-EXPECTED_HELPER_VERSION = "1.2.1"
+EXPECTED_HELPER_VERSION = "1.3.0"
 # Oldest helper that is still safe to use.  Raise this when a change to the
 # helper or the protocol is critical or breaking; backups then stop until the
 # remote setup is run again.  A helper that reports no version is 1.0.0.
 # Helpers before 1.2.1 could not parse the tab-indented `btrfs subvolume show`
 # output: they listed no snapshots and failed every receive after the transfer.
-MINIMUM_HELPER_VERSION = "1.2.1"
+# Helpers before 1.2.2 could prune the newest snapshot (the latest backup and
+# the next send parent), e.g. from the daily prune timer while the client was
+# offline for longer than the policy covers.
+MINIMUM_HELPER_VERSION = "1.2.2"
 LEGACY_HELPER_VERSION = "1.0.0"
+# First helper with LIST and ARCHIVE: browsing and restoring single files.
+# Older helpers still back up; only file restore needs the update.
+FILE_ACCESS_HELPER_VERSION = "1.3.0"
 _UPDATE_HINT = "run the remote setup again to update the helper"
 
 # Must match ``ReadWritePaths`` of the daemon unit (data/systemd and install.sh).
@@ -59,6 +69,7 @@ DAEMON_WRITABLE_PATHS = (
     Path("/run"),
     Path("/mnt"),
     Path("/media"),
+    Path("/home"),
 )
 # Set by the daemon unit.  INVOCATION_ID would not do: desktop sessions run
 # terminals and apps as systemd user units, outside the daemon's sandbox.
@@ -411,6 +422,7 @@ class SshDestination(DestinationBackend):
         self.receiver_capabilities: set[str] = set()
         self.helper_version: str | None = None
         self._inventory_cache: dict[str, list[Snapshot]] = {}
+        self._file_access = False
 
     def ssh_base(self) -> list[str]:
         cfg = self.config
@@ -648,6 +660,61 @@ class SshDestination(DestinationBackend):
             validate_token(snapshot_name, "snapshot name"),
         )
         return request_argv(header, self.ssh_base())
+
+    # ---- single files (restore) -----------------------------------------
+
+    def require_file_access(self) -> None:
+        """Make sure the receiver has LIST and ARCHIVE.
+
+        Decided by the version HELLO reports, not by the error an older
+        helper gives: depending on the path that would be "unsupported
+        operation" or "invalid protocol field".  Remembered once it passed, so
+        browsing does not repeat the HELLO on every directory.
+        """
+        if self._file_access:
+            return
+        self.check_reachable()
+        version = self.helper_version or LEGACY_HELPER_VERSION
+        parsed = parse_helper_version(version)
+        required = parse_helper_version(FILE_ACCESS_HELPER_VERSION)
+        assert required is not None
+        if parsed is None or parsed < required:
+            raise RemoteError(
+                f"remote helper version {version} cannot browse or restore single files "
+                f"(required: {FILE_ACCESS_HELPER_VERSION} or newer); {_UPDATE_HINT}"
+            )
+        self._file_access = True
+
+    def list_directory(
+        self, source_name: str, snapshot_name: str, relative: str
+    ) -> list[ListedEntry]:
+        """List one directory of a snapshot (``relative`` normalized, "" = root)."""
+        self.require_file_access()
+        request = frame(
+            "LIST",
+            validate_token(source_name, "source name"),
+            validate_token(snapshot_name, "snapshot name"),
+            encode_path(relative),
+        )
+        messages = self._run_request(request)
+        if not messages or messages[-1].kind != "END":
+            raise RemoteError("receiver returned an incomplete directory listing")
+        chunks = [m.fields[0] for m in messages if m.kind == "DATA" and len(m.fields) == 1]
+        try:
+            return parse_listing(chunks)
+        except ProtocolError as exc:
+            raise RemoteError(f"invalid receiver response: {exc}") from exc
+
+    def archive_argv(self, source_name: str, snapshot_name: str, relative: str) -> list[str]:
+        """Argv emitting a tar stream of one file or directory of a snapshot."""
+        self.require_file_access()
+        header = frame(
+            "ARCHIVE",
+            validate_token(source_name, "source name"),
+            validate_token(snapshot_name, "snapshot name"),
+            encode_path(relative),
+        )
+        return fetch_argv(header, self.ssh_base(), "ARCHIVE")
 
     def ensure_dirs(self, source_name: str) -> None:
         request = frame("PREPARE", validate_token(source_name, "source name"))

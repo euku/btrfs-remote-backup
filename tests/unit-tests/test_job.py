@@ -469,3 +469,14 @@ def test_failing_estimate_does_not_fail_the_backup(env):
 def test_no_estimate_without_a_progress_listener(env):
     assert env.make_job(force_full=True).run().ok
     assert not env.btrfs.runner.called_with("--no-data")
+
+
+def test_retention_policy_is_sent_in_the_preflight_but_not_in_a_dry_run(env, monkeypatch):
+    # The policy reaches the destination before the first stream (a remote
+    # destination applies it itself); a dry run must not rewrite it.
+    sent: list[object] = []
+    monkeypatch.setattr(env.destination, "set_retention", sent.append, raising=False)
+    env.make_job(dry_run=True).preflight()
+    assert sent == []
+    env.make_job().preflight()
+    assert sent == [env.config.retention]

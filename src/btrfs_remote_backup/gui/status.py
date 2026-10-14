@@ -13,8 +13,8 @@ from PyQt6.QtWidgets import QTextEdit
 
 from ..i18n import N_, _, localized
 from .client import DBusBackupClient
-from .history import format_run, status_icon
-from .presenter import build_view, status_buttons
+from .history import format_run, status_icon, status_severity
+from .presenter import build_view, schedule_warning, status_buttons
 from .progress import (
     CHART_SECONDS,
     TransferMonitor,
@@ -219,6 +219,7 @@ RELOAD_KEYS = (
     "paused_until",
     "destination_check",
     "destination_error",
+    "schedule_error",
     "transfer_paused",
     "source",
 )
@@ -547,7 +548,10 @@ class StatusWindow:  # pragma: no cover - requires a display
             key = tuple(status.get(name, "") for name in RELOAD_KEYS)
             if self._reachable is not True or key != self._last_key:
                 await self.reload()
-            elif status.get("state") == "running":
+                return
+            # Nothing changed, but "Last backup: 5 minutes ago" ages.
+            self._render_summary(status)
+            if status.get("state") == "running":
                 self._render_progress(status)
         finally:
             self._polling = False
@@ -576,13 +580,7 @@ class StatusWindow:  # pragma: no cover - requires a display
             else None
         )
 
-        view = build_view(status)
-        self.lbl_title.setText(view.title)
-        self.lbl_detail.setText(view.tooltip)
-        # While a backup runs, the progress box repeats this line below.
-        self.lbl_detail.setVisible(status.get("state") != "running")
-        self.lbl_destination.setText(view.destination_info)
-        self.lbl_destination.setVisible(bool(view.destination_info))
+        view = self._render_summary(status)
 
         has_error = False
         if connection_error:
@@ -611,6 +609,12 @@ class StatusWindow:  # pragma: no cover - requires a display
                     + _html_escape(dest_err.splitlines()[0])
                 )
                 self._maybe_auto_setup_wizard(dest_err)
+            elif schedule_warning(status):
+                has_error = True
+                self._set_warning_html(
+                    "<b>" + _html_escape(_("No automatic backups")) + "</b><br>"
+                    + _html_escape(schedule_warning(status))
+                )
             else:
                 self.lbl_daemon_warning.setVisible(False)
 
@@ -629,6 +633,33 @@ class StatusWindow:  # pragma: no cover - requires a display
         else:
             self._monitor.reset()
             self.progress_box.setVisible(False)
+
+    def _render_summary(self, status: dict[str, str]):
+        """Title, detail and destination lines; relative times use the clock now."""
+        view = build_view(status)
+        self.lbl_title.setText(view.title)
+        self.lbl_detail.setText(view.tooltip)
+        # While a backup runs, the progress box repeats this line below.
+        self.lbl_detail.setVisible(status.get("state") != "running")
+        self.lbl_destination.setText(view.destination_info)
+        self.lbl_destination.setVisible(bool(view.destination_info))
+        return view
+
+    def _status_qicon(self, status: str):
+        """Theme icon for a stored run status, with Qt's own icon as fallback."""
+        from PyQt6.QtGui import QIcon
+        from PyQt6.QtWidgets import QStyle
+
+        fallback = {
+            "success": QStyle.StandardPixmap.SP_DialogApplyButton,
+            "warning": QStyle.StandardPixmap.SP_MessageBoxWarning,
+            "error": QStyle.StandardPixmap.SP_MessageBoxCritical,
+            "running": QStyle.StandardPixmap.SP_BrowserReload,
+            "info": QStyle.StandardPixmap.SP_MessageBoxInformation,
+        }[status_severity(status)]
+        return QIcon.fromTheme(
+            status_icon(status), self.widget.style().standardIcon(fallback)
+        )
 
     def _render_progress(self, status: dict[str, str]) -> None:
         """Show the running transfer; called once per poll (about 1 Hz)."""
@@ -722,16 +753,16 @@ class StatusWindow:  # pragma: no cover - requires a display
         asyncio.get_event_loop().create_task(self._run_remote_setup())
 
     async def _run_remote_setup(self) -> None:
-        from .config_source import load_config_for_update
         from .remote_setup import (
             RemoteSetupWizard,
+            load_config_for_setup,
             run_guarded_remote_setup,
             save_setup_result,
         )
 
         # Read the current (root-owned) configuration first, so the setup only
         # replaces the destination and retention instead of the whole file.
-        base, problem = await load_config_for_update(self.client)
+        base, problem = await load_config_for_setup(self.client)
 
         def run_wizard() -> bool:
             from PyQt6.QtWidgets import QMessageBox
@@ -763,7 +794,6 @@ class StatusWindow:  # pragma: no cover - requires a display
         await self.reload()
 
     async def _reload_runs(self) -> None:
-        from PyQt6.QtGui import QIcon
         from PyQt6.QtWidgets import QTableWidgetItem
 
         try:
@@ -776,7 +806,8 @@ class StatusWindow:  # pragma: no cover - requires a display
         for row, run in enumerate(runs):
             when, source, status_str, size, took, detail = format_run(run)
             status_item = QTableWidgetItem(status_str)
-            status_item.setIcon(QIcon.fromTheme(status_icon(status_str)))
+            # The column text is translated; the icon follows the stored status.
+            status_item.setIcon(self._status_qicon(run.get("status", "")))
             figures = []
             for text in (size, took):
                 item = QTableWidgetItem(text)
