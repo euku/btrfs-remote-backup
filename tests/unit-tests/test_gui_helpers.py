@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from btrfs_remote_backup.gui.history import format_run, status_icon
+from btrfs_remote_backup.gui.history import format_run, status_icon, status_severity
 from btrfs_remote_backup.gui.restore_browser import (
     entry_icon_name,
     format_entry_modified,
@@ -190,6 +190,28 @@ def test_status_icons_are_theme_names():
     assert status_icon("failed") == "dialog-error"
     assert status_icon("needs-full-send") == "dialog-warning"
     assert status_icon("unknown-status") == "dialog-information"
+
+
+def test_status_severity_grades_every_run_status():
+    assert status_severity("success") == "success"
+    assert status_severity("failed") == "error"
+    for status in ("needs-full-send", "cancelled", "interrupted"):
+        assert status_severity(status) == "warning"
+    assert status_severity("running") == "running"
+    assert status_severity("something-new") == "info"
+
+
+def test_status_icon_uses_stored_status_not_translated_text():
+    # Regression: the window looked the icon up by the translated column
+    # text, so in German every row fell back to the information icon.
+    from btrfs_remote_backup.i18n import setup_i18n
+
+    setup_i18n("de")
+    run = {"status": "success", "started": "2026-10-14T10:00:00", "source": "root"}
+    shown = format_run(run)[2]
+    assert shown != "success"
+    assert status_icon(shown) == "dialog-information"
+    assert status_icon(run["status"]) == "dialog-ok"
 
 
 def test_format_run_columns():
