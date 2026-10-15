@@ -22,8 +22,9 @@ from ..config import Config
 from ..core.btrfs import Btrfs
 from ..core.diskio import WriteMeter
 from ..core.lock import RunLock
-from ..core.remote import make_destination
+from ..core.remote import describe_destination, make_destination
 from ..core.runner import Runner
+from ..core.space import EMPTY_SPACE_FIELDS, DestinationSpace, load_space, space_cache_path
 from ..core.transfer import TransferControl
 from ..errors import ConfigError, LockError, summarize_error
 from ..job import BackupJob, JobResult
@@ -98,6 +99,8 @@ class Status:
     transfer_paused: bool = False
     #: Measures a local destination disk during a run; None otherwise.
     write_meter: WriteMeter | None = field(default=None, repr=False, compare=False)
+    #: Space on the destination as last reported (cached, may be old).
+    space: DestinationSpace | None = None
 
     def as_dict(self) -> dict[str, str]:
         # The transfer figures are included so a polling client can render
@@ -128,6 +131,7 @@ class Status:
             "destination_check": self.destination_check,
             "destination_error": self.destination_error,
             "schedule_error": self.schedule_error,
+            **(self.space.as_dict() if self.space is not None else EMPTY_SPACE_FIELDS),
         }
 
 
@@ -165,8 +169,10 @@ class JobManager:
         self._schedule_lock = threading.Lock()
         self._schedule_thread: threading.Thread | None = None
         self._config_stamp = self._stat_config()
+        self._space_stamp: tuple[tuple[int, int, int] | None, str] | None = None
         if configured:
             self._load_last_success()
+            self.refresh_space()
 
     @classmethod
     def unconfigured(
@@ -223,6 +229,37 @@ class JobManager:
         if count:
             log.warning("marked %d run(s) interrupted by a previous daemon stop", count)
 
+    # ---- destination space -------------------------------------------------
+
+    @property
+    def space_cache(self) -> Path | None:
+        return space_cache_path(self.config.state_path)
+
+    def refresh_space(self) -> None:
+        """Adopt the destination space cached by whichever process saw it last.
+
+        The daemon's own jobs and checks write the cache, and so does the CLI
+        (``check``, ``list``, ``prune``); comparing the file's stat keeps this
+        cheap enough for every ``GetStatus`` poll.
+        """
+        path = self.space_cache
+        if not self.configured or path is None:
+            self.status.space = None
+            return
+        description = describe_destination(self.config.destination)
+        try:
+            st = path.stat()
+            # Every save is a new inode (os.replace): two saves within the
+            # mtime granularity still differ.
+            file_stamp: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            file_stamp = None
+        stamp = (file_stamp, description)
+        if stamp == self._space_stamp:
+            return
+        self._space_stamp = stamp
+        self.status.space = load_space(path, description) if file_stamp is not None else None
+
     # ---- destination health check -----------------------------------------
 
     def start_destination_check(self) -> None:
@@ -244,7 +281,9 @@ class JobManager:
 
     def _check_destination(self, generation: int | None = None) -> None:
         try:
-            destination = make_destination(self.config.destination, Runner())
+            destination = make_destination(
+                self.config.destination, Runner(), space_cache=self.space_cache
+            )
             warnings = destination.check_reachable()
             result, error = "reachable", "\n".join(warnings)
         except Exception as exc:  # noqa: BLE001 - any failure is worth showing
@@ -256,6 +295,7 @@ class JobManager:
             return
         self.status.destination_check = result
         self.status.destination_error = error
+        self.refresh_space()
         self._publish()
 
     # ---- schedule ----------------------------------------------------------
@@ -512,7 +552,9 @@ class JobManager:
         results: list[JobResult] = []
         runner = Runner()
         btrfs = Btrfs(runner)
-        destination = make_destination(self.config.destination, runner)
+        destination = make_destination(
+            self.config.destination, runner, space_cache=self.space_cache
+        )
         self.status.write_meter = destination.write_meter()
         timestamp = self.clock().replace(microsecond=0)
 
@@ -571,6 +613,7 @@ class JobManager:
 
     def _finish(self, results: list[JobResult]) -> None:
         self.status.progress = Progress()
+        self.refresh_space()
         self.status.transfer_paused = False
         # A cancelled source is the user's decision, not a failure.
         results = [r for r in results if r.status != "cancelled"]

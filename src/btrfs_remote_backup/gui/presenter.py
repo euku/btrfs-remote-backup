@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
+from ..core.space import format_space, space_from_status
 from ..i18n import N_, _
 
 # KStatusNotifierItem statuses.
@@ -73,6 +74,19 @@ def destination_info(status: dict[str, str]) -> str:
         first = error.splitlines()[0] if error else _("unknown error")
         return _("Destination check failed: {error}").format(error=first)
     return ""
+
+
+def space_info(status: dict[str, str], now: datetime | None = None) -> str:
+    """The destination space the receiver reported last ("" while unknown).
+
+    The figures are cached, so the line says how old they are.
+    """
+    space = space_from_status(status)
+    if space is None:
+        return ""
+    return _("Backup disk: {space} (checked: {age})").format(
+        space=format_space(space), age=humanize_age(space.checked, now or datetime.now())
+    )
 
 
 def schedule_warning(status: dict[str, str]) -> str:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from btrfs_remote_backup.cli.main import (
@@ -271,7 +273,8 @@ def test_status_shows_size_and_duration(config_file, capsys):
             bytes_sent=5 * 1024 * 1024,
         )
     assert main(["-c", path, "status"]) == 0
-    row = capsys.readouterr().out.splitlines()[1]
+    # Line 0 is the destination space, then a blank line and the header.
+    row = capsys.readouterr().out.splitlines()[3]
     assert "5.0 MB" in row
     assert "2:05" in row
 
@@ -420,3 +423,53 @@ def test_setup_admin_key_flag_is_kept(monkeypatch, tmp_path):
     assert args.admin == "root@backup.example"
     assert args.admin_key == key
     assert args.host == "backup.example"
+
+
+def _ssh_status_config(tmp_path):
+    from btrfs_remote_backup.config import Config, Destination
+
+    return Config(
+        state_path=tmp_path / "state.db",
+        destination=Destination(
+            type="ssh", host="nas", user="btrfs-backup", path=Path("/srv/backup")
+        ),
+    )
+
+
+def test_status_shows_cached_destination_space(tmp_path, capsys):
+    from datetime import datetime
+
+    from btrfs_remote_backup.cli.main import cmd_status
+    from btrfs_remote_backup.core.remote import describe_destination
+    from btrfs_remote_backup.core.space import DestinationSpace, save_space
+
+    config = _ssh_status_config(tmp_path)
+    args = build_parser().parse_args(["status"])
+    # Shown before the history, even when there is none yet.
+    assert cmd_status(args, config) == 0
+    out = capsys.readouterr().out
+    assert "Destination space: not reported yet" in out
+    assert "No backup runs" in out
+
+    save_space(
+        tmp_path / "destination-space.json",
+        describe_destination(config.destination),
+        DestinationSpace(1024**4, 256 * 1024**3, 768 * 1024**3, datetime(2026, 10, 15, 9, 5)),
+    )
+    assert cmd_status(args, config) == 0
+    out = capsys.readouterr().out
+    assert (
+        "Destination space: Size 1.0 TB, used 256 GB (25%), available 768 GB "
+        "(as of 2026-10-15 09:05)"
+    ) in out
+
+
+def test_status_shows_space_for_a_local_destination_too(tmp_path, capsys):
+    from btrfs_remote_backup.cli.main import cmd_status
+    from btrfs_remote_backup.config import Config, Destination
+
+    config = Config(
+        state_path=tmp_path / "state.db", destination=Destination(type="local", path=tmp_path)
+    )
+    assert cmd_status(build_parser().parse_args(["status"]), config) == 0
+    assert "Destination space: not reported yet" in capsys.readouterr().out

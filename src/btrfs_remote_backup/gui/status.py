@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QTextEdit
 from ..i18n import N_, _, localized
 from .client import DBusBackupClient
 from .history import format_run, status_icon, status_severity
-from .presenter import build_view, schedule_warning, status_buttons
+from .presenter import build_view, schedule_warning, space_info, status_buttons
 from .progress import (
     CHART_SECONDS,
     TransferMonitor,
@@ -275,6 +275,9 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_destination.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        self.lbl_space = QLabel()
+        self.lbl_space.setWordWrap(True)
+        self.lbl_space.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         # Daemon connection warning banner (hidden when healthy).  Use a
         # read-only QTextEdit so the commands are selectable/copyable.
@@ -382,6 +385,7 @@ class StatusWindow:  # pragma: no cover - requires a display
         status_layout.addWidget(self.lbl_detail)
         status_layout.addWidget(self.lbl_daemon_warning)
         status_layout.addWidget(self.lbl_destination)
+        status_layout.addWidget(self.lbl_space)
         status_layout.addWidget(self.progress_box)
 
         # Quick Actions Layout.  While a backup runs, "pause" holds the
@@ -643,6 +647,9 @@ class StatusWindow:  # pragma: no cover - requires a display
         self.lbl_detail.setVisible(status.get("state") != "running")
         self.lbl_destination.setText(view.destination_info)
         self.lbl_destination.setVisible(bool(view.destination_info))
+        space = space_info(status)
+        self.lbl_space.setText(space)
+        self.lbl_space.setVisible(bool(space))
         return view
 
     def _status_qicon(self, status: str):

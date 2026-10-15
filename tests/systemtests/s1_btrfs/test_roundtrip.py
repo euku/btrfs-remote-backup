@@ -46,6 +46,28 @@ def test_full_send_roundtrip(local_env):
     assert tree_digest(local_env.dest_dir / name) == tree_digest(local_env.live)
 
 
+def test_local_destination_space_is_measured_and_cached(local_env):
+    from btrfs_remote_backup.core.remote import describe_destination
+    from btrfs_remote_backup.core.space import load_space, parse_filesystem_usage
+
+    manager = local_env.manager()
+    [result] = manager.run_sync()
+    assert result.ok, result.message
+    status = manager.status.as_dict()
+    real = parse_filesystem_usage(
+        run(["btrfs", "filesystem", "usage", "-b", str(local_env.dest_root)]).stdout
+    )
+    assert real is not None
+    # The size is fixed; used and free move with the filesystem's own writes.
+    assert int(status["space_size"]) == real[0], status
+    assert 0 < int(status["space_used"]) and 0 < int(status["space_avail"]) <= real[0]
+    cached = load_space(
+        local_env.state_dir / "destination-space.json",
+        describe_destination(manager.config.destination),
+    )
+    assert cached is not None and cached.size == real[0]
+
+
 def test_received_uuid_survives_finalize(local_env):
     # The single most valuable test of the project: receive into incoming/,
     # re-snapshot read-only, delete incoming.  If received_uuid were lost the

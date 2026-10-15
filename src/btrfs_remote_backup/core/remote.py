@@ -18,6 +18,7 @@ import shlex
 import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from ..config import Destination, RetentionPolicy
@@ -38,6 +39,7 @@ from .protocol import (
 )
 from .runner import CompletedCommand, Runner
 from .snapshots import Snapshot, is_snapshot_name, parse_timestamp
+from .space import DestinationSpace, parse_filesystem_usage, parse_space_fields, save_space
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ RECEIVER_PROTOCOL = "BRB/1"
 
 # Version of ``remote/btrfs-remote-backup-helper`` this release is built for.
 # A helper older than this works but lacks improvements: the user is warned.
-EXPECTED_HELPER_VERSION = "1.3.0"
+EXPECTED_HELPER_VERSION = "1.4.0"
 # Oldest helper that is still safe to use.  Raise this when a change to the
 # helper or the protocol is critical or breaking; backups then stop until the
 # remote setup is run again.  A helper that reports no version is 1.0.0.
@@ -163,13 +165,40 @@ def check_helper_version(reported: str | None) -> list[str]:
     return []
 
 
+def describe_destination(config: Destination) -> str:
+    """``ssh://user@host:port/path`` or ``local:/path``."""
+    if config.is_remote:
+        user = f"{config.user}@" if config.user else ""
+        return f"ssh://{user}{config.host}:{config.port}{config.path}"
+    return f"local:{config.path}"
+
+
 class DestinationBackend(ABC):
     """Operations shared by local and remote destinations."""
 
-    def __init__(self, config: Destination, runner: Runner) -> None:
+    def __init__(
+        self, config: Destination, runner: Runner, *, space_cache: Path | None = None
+    ) -> None:
         self.config = config
         self.runner = runner
         self._can_decompress: bool | None = None
+        #: Free space as the destination last reported it (see core/space.py).
+        self.space: DestinationSpace | None = None
+        #: Where reported figures are cached for the status displays.
+        self.space_cache = space_cache
+
+    def _record_space(self, space: DestinationSpace) -> None:
+        self.space = space
+        if self.space_cache is not None:
+            save_space(self.space_cache, self.describe(), space)
+
+    def refresh_space(self) -> None:
+        """Measure the destination's space at the end of an action.
+
+        A no-op where the destination reports it by itself (the SSH receiver
+        sends a SPACE frame with its responses).
+        """
+        return
 
     @property
     def can_compress(self) -> bool:
@@ -242,16 +271,14 @@ class DestinationBackend(ABC):
                 f"{(result.stderr or '').strip()}"
             )
         self._can_decompress = self.probe_compression()
+        self.refresh_space()
         return warnings
 
     def probe_compression(self) -> bool:
         return True
 
     def describe(self) -> str:
-        if self.config.is_remote:
-            user = f"{self.config.user}@" if self.config.user else ""
-            return f"ssh://{user}{self.config.host}:{self.config.port}{self.root}"
-        return f"local:{self.root}"
+        return describe_destination(self.config)
 
     def ensure_dirs(self, source_name: str) -> None:
         self.exec(
@@ -264,6 +291,7 @@ class DestinationBackend(ABC):
             check=False,
             mutating=False,
         )
+        self.refresh_space()
         if not result.ok:
             return []
         return [name for name in result.lines() if is_snapshot_name(name)]
@@ -329,6 +357,7 @@ class DestinationBackend(ABC):
                 f"finalized snapshot {final_path} has no received_uuid; "
                 "future incremental sends would fail"
             )
+        self.refresh_space()
 
     def delete_snapshot(self, path: Path) -> None:
         self.exec(["btrfs", "subvolume", "delete", str(path)])
@@ -349,6 +378,8 @@ class DestinationBackend(ABC):
         )
         for snapshot in plan.delete:
             self.delete_snapshot(snapshot.path)
+        if plan.delete:
+            self.refresh_space()
         return tuple(snapshot.name for snapshot in plan.delete)
 
     def set_retention(self, policy: RetentionPolicy) -> None:
@@ -372,6 +403,19 @@ class LocalDestination(DestinationBackend):
 
     def probe_compression(self) -> bool:
         return shutil.which("zstd") is not None
+
+    def refresh_space(self) -> None:
+        # Read-only, so it also runs in a dry run (`list`, `check`).  Best
+        # effort: an unmounted or non-Btrfs path just keeps the last figures.
+        result = self.exec(
+            ["btrfs", "filesystem", "usage", "-b", str(self.root)], check=False, mutating=False
+        )
+        figures = parse_filesystem_usage(result.stdout) if result.ok else None
+        if figures is None:
+            log.debug("no filesystem usage for %s: %s", self.root, (result.stderr or "").strip())
+            return
+        size, used, avail = figures
+        self._record_space(DestinationSpace(size, used, avail, datetime.now()))
 
     def write_meter(self) -> WriteMeter | None:
         if self.runner.dry_run:
@@ -416,8 +460,10 @@ class LocalDestination(DestinationBackend):
 class SshDestination(DestinationBackend):
     """A destination reached through the canonical forced receiver."""
 
-    def __init__(self, config: Destination, runner: Runner) -> None:
-        super().__init__(config, runner)
+    def __init__(
+        self, config: Destination, runner: Runner, *, space_cache: Path | None = None
+    ) -> None:
+        super().__init__(config, runner, space_cache=space_cache)
         self.protocol_version: str | None = None
         self.receiver_capabilities: set[str] = set()
         self.helper_version: str | None = None
@@ -489,6 +535,13 @@ class SshDestination(DestinationBackend):
             except ProtocolError as exc:
                 if line.strip():
                     raise RemoteError(f"invalid receiver response: {exc}") from exc
+        # Helpers since 1.4.0 end every line-based response with the space
+        # left on the backup filesystem; older ones simply send none.
+        for message in messages:
+            if message.kind == "SPACE":
+                space = parse_space_fields(message.fields, datetime.now())
+                if space is not None:
+                    self._record_space(space)
         for message in messages:
             if message.kind == "ERROR":
                 if not message.fields:
@@ -791,7 +844,11 @@ class SshDestination(DestinationBackend):
         return "zstd" in self.receiver_capabilities
 
 
-def make_destination(config: Destination, runner: Runner) -> DestinationBackend:
+def make_destination(
+    config: Destination, runner: Runner, *, space_cache: Path | None = None
+) -> DestinationBackend:
+    """``space_cache``: file that keeps the space the destination reports
+    (:func:`core.space.space_cache_path`); None keeps it in memory only."""
     if config.type == "local":
-        return LocalDestination(config, runner)
-    return SshDestination(config, runner)
+        return LocalDestination(config, runner, space_cache=space_cache)
+    return SshDestination(config, runner, space_cache=space_cache)

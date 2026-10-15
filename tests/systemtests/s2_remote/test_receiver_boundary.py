@@ -46,6 +46,17 @@ def test_hello_through_the_forced_key(deployed_remote):
     assert result.stdout.startswith(b"BRB/1\tHELLO\t1\t")
 
 
+def test_hello_reports_the_backup_filesystem_space(deployed_remote):
+    # Real df on the real Btrfs root, through sudo and the forced key.
+    result = ssh_receiver(deployed_remote, HELLO)
+    lines = result.stdout.decode().splitlines()
+    assert lines[0].startswith("BRB/1\tHELLO\t"), lines
+    fields = lines[1].split("\t")
+    assert fields[:2] == ["BRB/1", "SPACE"], lines
+    size, used, avail = (int(value) for value in fields[2:])
+    assert size > 0 and 0 <= used <= size and 0 < avail <= size
+
+
 @pytest.mark.parametrize(
     "command",
     [

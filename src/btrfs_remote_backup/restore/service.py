@@ -32,6 +32,7 @@ from ..core.protocol import ProtocolError, normalize_snapshot_path
 from ..core.remote import make_destination
 from ..core.runner import Runner
 from ..core.snapshots import Snapshot
+from ..core.space import space_cache_path
 from ..errors import BtrfsRemoteBackupError, RemoteError
 from ..i18n import Translatable
 from ..state import RunRecord, StateStore
@@ -91,7 +92,9 @@ class RestoreService:
     def __init__(self, config: Config, runner: Runner | None = None) -> None:
         self.config = config
         self.runner = runner or Runner()
-        self.destination = make_destination(config.destination, self.runner)
+        self.destination = make_destination(
+            config.destination, self.runner, space_cache=space_cache_path(config.state_path)
+        )
 
     # ---- inventory -------------------------------------------------------
 
