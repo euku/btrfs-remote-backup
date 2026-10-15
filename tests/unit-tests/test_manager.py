@@ -403,7 +403,7 @@ def test_outdated_destination_check_does_not_overwrite_newer_one(manager, monkey
     names = iter(["old", "new"])
     monkeypatch.setattr(
         "btrfs_remote_backup.daemon.manager.make_destination",
-        lambda config, runner: FakeDestination(next(names)),
+        lambda config, runner, **_kwargs: FakeDestination(next(names)),
     )
     threads: list[threading.Thread] = []
     real_thread = threading.Thread
@@ -738,3 +738,44 @@ def test_reload_without_schedule_change_leaves_the_timer_alone(file_manager, iso
     assert file_manager.reload_config_if_changed() is True
     assert file_manager._schedule_thread is None
     assert isolated_systemd.systemctl == []
+
+
+# ---- destination space ------------------------------------------------------
+
+
+def test_status_reports_space_cached_by_any_process(manager):
+    from btrfs_remote_backup.core.remote import describe_destination
+    from btrfs_remote_backup.core.space import DestinationSpace, save_space
+
+    assert manager.status.as_dict()["space_size"] == ""
+    # E.g. the CLI's `check` wrote the cache; the next poll picks it up.
+    save_space(
+        manager.space_cache,
+        describe_destination(manager.config.destination),
+        DestinationSpace(1000, 400, 600, NOW),
+    )
+    manager.refresh_space()
+    status = manager.status.as_dict()
+    assert (status["space_size"], status["space_used"], status["space_avail"]) == (
+        "1000", "400", "600",
+    )
+    assert status["space_checked"] == NOW.isoformat()
+
+    # A new destination does not inherit the figures of the old one.
+    manager.config = _with_destination(manager.config, manager.config.destination.path / "new")
+    manager.refresh_space()
+    assert manager.status.as_dict()["space_avail"] == ""
+
+
+def test_space_reported_during_a_run_is_published_when_it_finishes(manager, monkeypatch):
+    from btrfs_remote_backup.core.space import DestinationSpace
+
+    def fake_run(self):
+        self.destination._record_space(DestinationSpace(10, 4, 6, NOW))
+        return JobResult(source=self.source.name, status="success")
+
+    monkeypatch.setattr("btrfs_remote_backup.daemon.manager.BackupJob.run", fake_run)
+    published: list[str] = []
+    manager.add_listener(lambda status: published.append(status.as_dict()["space_avail"]))
+    manager.run_sync()
+    assert published[-1] == "6"

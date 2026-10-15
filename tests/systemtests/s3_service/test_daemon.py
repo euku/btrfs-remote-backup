@@ -64,6 +64,12 @@ def test_install_sh_installed_everything():
     assert os.access(binary, os.X_OK), exec_start
 
 
+def assert_space_reported(data: dict[str, str]) -> None:
+    size, used, avail = (int(data[key]) for key in ("space_size", "space_used", "space_avail"))
+    assert size > 0 and 0 < used <= size and 0 < avail <= size, data
+    assert data["space_checked"], data
+
+
 def test_daemon_starts_under_hardening(daemon_env):
     assert unit_property(DAEMON, "ProtectSystem") == "strict"
     # /home is opened by ReadWritePaths= for file restores (see the unit).
@@ -88,6 +94,8 @@ def test_daemon_starts_under_hardening(daemon_env):
     assert daemon_env.local_names() == [second["snapshot"]]
     assert daemon_env.dest_names() == sorted([first["snapshot"], second["snapshot"]])
     assert tree_digest(daemon_env.dest_dir / second["snapshot"]) == tree_digest(daemon_env.live)
+    # `btrfs filesystem usage` of the destination works inside the sandbox.
+    assert_space_reported(status())
 
 
 def test_daemon_backs_up_over_ssh_under_hardening(daemon_env, deployed_remote):
@@ -100,6 +108,8 @@ def test_daemon_backs_up_over_ssh_under_hardening(daemon_env, deployed_remote):
     [record] = wait_for_runs(1)
     assert record["status"] == "success", record
     assert (deployed_remote.root / "hardened-ssh" / record["snapshot"]).is_dir()
+    # The receiver's SPACE frames reached the cache the daemon reports.
+    assert_space_reported(status())
 
 
 def test_config_changes_work_under_hardening(daemon_env):

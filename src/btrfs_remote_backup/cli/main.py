@@ -27,9 +27,10 @@ from ..config import (
 )
 from ..core.btrfs import Btrfs
 from ..core.lock import RunLock
-from ..core.remote import make_destination
+from ..core.remote import describe_destination, make_destination
 from ..core.retention import plan_local_retention, plan_retention
 from ..core.runner import Runner
+from ..core.space import format_space, load_space, space_cache_path
 from ..core.transfer import format_run_figures
 from ..errors import BtrfsRemoteBackupError, ConfigError, LockError
 from ..gui.client import BUS_NAME
@@ -321,7 +322,9 @@ def load(args: argparse.Namespace) -> Config:
 def _context(config: Config, dry_run: bool):
     runner = Runner(dry_run=dry_run)
     btrfs = Btrfs(runner)
-    destination = make_destination(config.destination, runner)
+    destination = make_destination(
+        config.destination, runner, space_cache=space_cache_path(config.state_path)
+    )
     return runner, btrfs, destination
 
 
@@ -1050,7 +1053,24 @@ def cmd_backup(args: argparse.Namespace, config: Config) -> int:
     return 1 if failures else 0
 
 
+def _print_destination_space(config: Config) -> None:
+    """The space seen at the end of the last action (cached; nothing is measured)."""
+    path = space_cache_path(config.state_path)
+    description = describe_destination(config.destination)
+    space = load_space(path, description) if path is not None else None
+    if space is None:
+        print(_("Destination space: not reported yet (run 'btrfs-remote-backup check')"))
+    else:
+        print(
+            _("Destination space: {space} (as of {checked})").format(
+                space=format_space(space), checked=f"{space.checked:%Y-%m-%d %H:%M}"
+            )
+        )
+    print()
+
+
 def cmd_status(args: argparse.Namespace, config: Config) -> int:
+    _print_destination_space(config)
     with StateStore(config.state_path) as state:
         runs = state.recent_runs(limit=args.limit)
         if not runs:

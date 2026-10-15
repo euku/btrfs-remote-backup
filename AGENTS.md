@@ -80,6 +80,7 @@ src/btrfs_remote_backup/
     transfer.py           send/receive pipeline, compression, bandwidth limit, per-stage errors
     estimate.py           send stream size from `btrfs send --no-data`, for share done / remaining time
     diskio.py             bytes really written to a local destination disk (cgroup io.stat / sysfs)
+    space.py              destination space (btrfs filesystem usage, receiver SPACE frames), cached for status
     protocol.py           BRB/1 framing (client side)
     remote.py             Local and SSH destination backends; helper-version checks
     remote_provision.py   one-shot remote setup over an administrator SSH account
@@ -192,6 +193,24 @@ exits non-zero.
 | `ARCHIVE` | source, snapshot, path | `OK ARCHIVE`, then a GNU tar stream | file restore; one file or folder (not the root) with owners, ACLs, xattrs, hardlinks and holes |
 | `SET_RETENTION` | six non-negative integers | `OK RETENTION_SET` | writes `retention.conf` atomically, root-owned |
 | `PRUNE` | source | `OK PRUNED` | applies the stored policy; takes no deletion target |
+
+**Destination space** (since helper 1.4.0). Every line-based response also
+carries `SPACE <size> <used> <avail>` (bytes: `Device size`, `Used` and
+`Free (estimated)` of `btrfs filesystem usage -b` for the backup root, first
+match of each key, i.e. the `Overall:` block):
+right after the response line of `HELLO`, `PREPARE`, `STAT`, `RECOVER`,
+`SET_RETENTION` and `PRUNE`, and just before the `END` of `INVENTORY` and
+`LIST`. That placement keeps older clients working (`_ok()` needs the
+response first, `LIST` needs `END` last). `RECEIVE` (its response goes to the
+journal, not to a parser), `SEND`, `ARCHIVE` and `ERROR` carry none. A
+failing command drops the frame, never the operation. `SshDestination._run_request`
+parses it and writes the cache; `LocalDestination.refresh_space` runs the same
+command through `Runner` (parsed by `core.space.parse_filesystem_usage`, kept
+in step with the receiver's awk by a test) after check, listing, finalize and
+prune (`core/space.py`, `destination-space.json`
+beside the state database, keyed by a hash of the destination); the daemon
+re-reads it on `GetStatus` when its mtime changes (`space_*` fields), and
+`btrfs-remote-backup status` reads it directly.
 
 **Receive transaction** (`RECEIVE`):
 

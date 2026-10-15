@@ -327,3 +327,95 @@ def test_summarize_error_keeps_command_stderr():
     )
     assert summarize_error("command failed (1): true") == "command failed (1): true"
     assert summarize_error("") == ""
+
+
+# ---- destination space (SPACE frames, helper 1.4.0) -------------------------
+
+
+def test_space_frame_is_recorded_and_cached(runner, tmp_path):
+    from btrfs_remote_backup.core.space import load_space
+
+    cache = tmp_path / "state" / "destination-space.json"
+    runner.expect("ssh -T", stdout=hello() + "BRB/1\tSPACE\t1000\t400\t600\n")
+    dest = make_destination(ssh_config(tmp_path), runner, space_cache=cache)
+    assert dest.check_reachable() == []
+    assert (dest.space.size, dest.space.used, dest.space.avail) == (1000, 400, 600)
+    cached = load_space(cache, dest.describe())
+    assert (cached.size, cached.used, cached.avail) == (1000, 400, 600)
+
+
+def test_space_frame_follows_ok_and_precedes_end(runner, tmp_path):
+    # Where the helper places SPACE keeps clients without SPACE support
+    # working: _ok() needs OK first, LIST and INVENTORY need END last.
+    dest = SshDestination(ssh_config(tmp_path), runner)
+    runner.expect("ssh -T", stdout="BRB/1\tOK\tPREPARED\nBRB/1\tSPACE\t10\t4\t6\n")
+    dest.ensure_dirs("home")
+    assert dest.space.avail == 6
+    runner.expect(
+        "ssh -T",
+        stdout="BRB/1\tSNAPSHOT\t2026-09-05_11-00-00\tu\tr\n"
+        "BRB/1\tSPACE\t10\t5\t5\nBRB/1\tEND\n",
+    )
+    assert dest.list_snapshot_names("home") == ["2026-09-05_11-00-00"]
+    assert dest.space.used == 5
+
+
+def test_malformed_or_missing_space_keeps_the_last_figures(runner, tmp_path):
+    cache = tmp_path / "destination-space.json"
+    dest = SshDestination(ssh_config(tmp_path), runner, space_cache=cache)
+    runner.expect("ssh -T", stdout="BRB/1\tOK\tPREPARED\nBRB/1\tSPACE\t10\t4\t6\n")
+    dest.ensure_dirs("home")
+    before = cache.read_bytes()
+    for stdout in (
+        "BRB/1\tOK\tPREPARED\nBRB/1\tSPACE\tlots\t4\t6\n",
+        "BRB/1\tOK\tPREPARED\nBRB/1\tSPACE\t10\n",
+        "BRB/1\tOK\tPREPARED\nBRB/1\tSPACE\t-1\t4\t6\n",
+        "BRB/1\tOK\tPREPARED\n",  # a helper before 1.4.0
+    ):
+        runner.expect("ssh -T", stdout=stdout)
+        dest.ensure_dirs("home")
+        assert dest.space.avail == 6
+    assert cache.read_bytes() == before
+
+
+def test_unwritable_space_cache_does_not_fail_the_request(runner, tmp_path):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    dest = SshDestination(ssh_config(tmp_path), runner, space_cache=blocker / "space.json")
+    runner.expect("ssh -T", stdout="BRB/1\tOK\tPREPARED\nBRB/1\tSPACE\t10\t4\t6\n")
+    dest.ensure_dirs("home")
+    assert dest.space.avail == 6
+
+
+def test_local_destination_measures_space_after_its_actions(runner, tmp_path):
+    from test_space import USAGE
+
+    from btrfs_remote_backup.core.space import load_space
+
+    cache = tmp_path / "destination-space.json"
+    dest = LocalDestination(Destination(type="local", path=tmp_path), runner, space_cache=cache)
+    runner.expect("btrfs filesystem usage -b", stdout=USAGE)
+    assert dest.check_reachable() is not None
+    assert runner.called_with(f"btrfs filesystem usage -b {tmp_path}")
+    assert (dest.space.size, dest.space.used, dest.space.avail) == (
+        1073741824, 393216, 953810944,
+    )
+    assert load_space(cache, dest.describe()) == dest.space
+
+    # Listing (also in a dry run: the command only reads) measures again.
+    runner.calls.clear()
+    runner.expect("ls -1", stdout="2026-09-05_11-00-00\n")
+    assert dest.list_snapshot_names("home") == ["2026-09-05_11-00-00"]
+    assert runner.called_with("btrfs filesystem usage -b")
+
+
+def test_local_destination_keeps_last_space_when_usage_fails(runner, tmp_path):
+    from test_space import USAGE
+
+    dest = LocalDestination(Destination(type="local", path=tmp_path), runner)
+    runner.expect("btrfs filesystem usage -b", stdout=USAGE)
+    dest.refresh_space()
+    before = dest.space
+    runner.expect("btrfs filesystem usage -b", returncode=1, stderr="not a btrfs filesystem")
+    dest.refresh_space()
+    assert dest.space == before

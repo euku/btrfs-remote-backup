@@ -376,6 +376,10 @@ msgid "no enabled sources to back up"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
+msgid "Destination space: not reported yet (run 'btrfs-remote-backup check')"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
 msgid "enabled"
 msgstr ""
 
@@ -565,6 +569,11 @@ msgstr ""
 #: src/btrfs_remote_backup/cli/main.py
 #, python-format
 msgid "%s: OK (%s)"
+msgstr ""
+
+#: src/btrfs_remote_backup/cli/main.py
+#, python-brace-format
+msgid "Destination space: {space} (as of {checked})"
 msgstr ""
 
 #: src/btrfs_remote_backup/cli/main.py
@@ -1315,6 +1324,11 @@ msgstr ""
 msgid "The public key is missing next to the runtime SSH key: {path}"
 msgstr ""
 
+#: src/btrfs_remote_backup/core/space.py
+#, python-brace-format
+msgid "Size {size}, used {used} ({percent}%), available {avail}"
+msgstr ""
+
 #: src/btrfs_remote_backup/daemon/main.py src/btrfs_remote_backup/gui/presenter.py
 msgid "Backup failed"
 msgstr ""
@@ -1476,6 +1490,11 @@ msgstr ""
 
 #: src/btrfs_remote_backup/gui/presenter.py
 msgid "unknown error"
+msgstr ""
+
+#: src/btrfs_remote_backup/gui/presenter.py
+#, python-brace-format
+msgid "Backup disk: {space} (checked: {age})"
 msgstr ""
 
 #: src/btrfs_remote_backup/gui/presenter.py

@@ -158,7 +158,7 @@ sudo btrfs-remote-backup backup home      # back up one source
 sudo btrfs-remote-backup backup --dry-run # show what would happen, change nothing
 sudo btrfs-remote-backup backup --full    # allow/force a full send
 btrfs-remote-backup list                  # snapshots on both sides
-btrfs-remote-backup status                # recent run history (size, duration)
+btrfs-remote-backup status                # destination space and recent run history
 sudo btrfs-remote-backup prune            # apply retention without backing up
 sudo btrfs-remote-backup language de      # interface language: auto, en or de
 ```
@@ -300,6 +300,18 @@ is more than two days old.
 
 The **Status & Overview** window:
 
+- At the top, below the destination check, it shows the space on the
+  destination's backup filesystem: size, used (with percentage) and
+  available, and how long ago it was checked. The figures are `Device size`,
+  `Used` and `Free (estimated)` of `btrfs filesystem usage`, which, unlike
+  `df`, takes the RAID profiles and unallocated space into account. Size and
+  used count raw device bytes (twice the data with RAID1), available is
+  what still fits as data. An SSH destination's receiver (1.4.0 or newer)
+  reports them at the end of every request; a local destination is measured
+  after each check, listing, backup and prune. The figures are cached in
+  `destination-space.json` next to the state database, so they are shown
+  even when the destination is offline. `btrfs-remote-backup status` prints
+  the same line above the run history.
 - While a backup runs, it shows the bytes sent, the share done and the
   remaining time (estimated as described for the CLI above; the progress bar
   fills once the size is known), the speed and the elapsed time. A chart plots the speed over the last 60 seconds, with a time axis
@@ -464,10 +476,7 @@ The receiver carries a version (`HELPER_VERSION` in
 the start of each backup the application reads it from the `HELLO` response:
 an outdated helper only produces a warning, while a helper below
 `MINIMUM_HELPER_VERSION` (set in `core/remote.py` for critical or breaking
-changes) stops the backup. In both cases run the remote setup again to update it.
-This release requires receiver 1.2.2: older receivers could prune the newest
-snapshot. Run the remote setup again once after updating. Receiver 1.3.0 adds
-browsing and restoring single files; older receivers still back up.
+changes) stops the backup.
 
 Setup also leaves `UNINSTALL.txt` and `uninstall-btrfs-remote-backup.sh` in the
 home directory of the `btrfs-backup` account. Run the script with `sudo` to

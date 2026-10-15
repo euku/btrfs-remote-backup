@@ -22,7 +22,22 @@ HELPER = Path(__file__).resolve().parents[2] / "remote" / "btrfs-remote-backup-h
 FAKE_BTRFS = r'''#!/usr/bin/env bash
 set -euo pipefail
 case "$1 ${2:-}" in
-  "filesystem usage") exit 0 ;;
+  "filesystem usage")
+    # The real layout with -b: tab-aligned keys, raw byte counts, and Used
+    # repeated per profile.  FAKE_USAGE_OUTPUT replaces it, FAKE_USAGE_FAIL
+    # fails the -b call only (HELLO's own check runs without -b).
+    if [[ "${3:-}" == "-b" && -n "${FAKE_USAGE_FAIL:-}" ]]; then exit 1; fi
+    if [[ -n "${FAKE_USAGE_OUTPUT:-}" ]]; then printf '%b' "$FAKE_USAGE_OUTPUT"; exit 0; fi
+    printf 'Overall:\n'
+    printf '    Device size:\t\t\t   1000000\n'
+    printf '    Device allocated:\t\t    500000\n'
+    printf '    Used:\t\t\t    400000\n'
+    printf '    Free (estimated):\t\t    600000\t(min: 350000)\n'
+    printf '    Data ratio:\t\t\t      1.00\n\n'
+    printf 'Data,single: Size:300000, Used:123 (0.04%%)\n'
+    printf '   /dev/loop0\t   300000\n\n'
+    printf 'Metadata,DUP: Size:200000, Used:99 (0.05%%)\n'
+    ;;
   "subvolume show")
     path="${@: -1}"
     # Mirror the real layout: the path, then tab-indented, tab-aligned fields.
@@ -149,7 +164,7 @@ def test_hello_is_versioned_and_reports_capabilities(tmp_path):
 def test_hello_reports_helper_version(tmp_path):
     script, env = isolated_helper(tmp_path)
     result = run_helper(script, env, b"BRB/1\tHELLO\n", "--stdio")
-    version = result.stdout.decode().split("\t")[-1].strip()
+    version = result.stdout.decode().splitlines()[0].split("\t")[-1].strip()
     assert re.fullmatch(r"\d+\.\d+\.\d+", version)
     assert version == EXPECTED_HELPER_VERSION
     assert run_helper(script, env, b"", "--version").stdout.decode().strip() == version
@@ -562,3 +577,79 @@ def test_archive_needs_a_path_and_a_real_entry(tmp_path):
         assert result.stdout.startswith(b"BRB/1\tERROR\t")
     not_dir = run_helper(script, env, files_request("LIST", "docs/readme.txt"), "--stdio")
     assert b"not a directory" in not_dir.stderr
+
+
+# ---- SPACE: df of the backup root after every line-based response ----------
+
+SPACE_LINE = b"BRB/1\tSPACE\t1000000\t400000\t600000"
+
+
+def test_single_line_responses_are_followed_by_space(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    (tmp_path / "root" / "home" / "2026-09-05_11-00-00").mkdir(parents=True)
+    for request, first in (
+        (b"BRB/1\tHELLO\n", b"BRB/1\tHELLO\t1\t"),
+        (b"BRB/1\tPREPARE\thome\n", b"BRB/1\tOK\tPREPARED"),
+        (b"BRB/1\tSTAT\thome\t2026-09-05_11-00-00\n", b"BRB/1\tSTAT\t"),
+        (b"BRB/1\tRECOVER\thome\n", b"BRB/1\tOK\tRECOVERED"),
+        (b"BRB/1\tSET_RETENTION\t1\t2\t3\t4\t5\t6\n", b"BRB/1\tOK\tRETENTION_SET"),
+        (b"BRB/1\tPRUNE\thome\n", b"BRB/1\tOK\tPRUNED"),
+    ):
+        result = run_helper(script, env, request, "--stdio")
+        assert result.returncode == 0, (request, result.stderr)
+        # The response line stays first, as clients before 1.4.0 require.
+        assert result.stdout.splitlines() == [result.stdout.splitlines()[0], SPACE_LINE]
+        assert result.stdout.startswith(first), request
+
+
+def test_list_responses_carry_space_just_before_end(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+    for request in (b"BRB/1\tINVENTORY\thome\n", b"BRB/1\tINVENTORY\tnone\n",
+                    files_request("LIST", "docs")):
+        result = run_helper(script, env, request, "--stdio")
+        assert result.returncode == 0, (request, result.stderr)
+        # END stays last, as clients before 1.4.0 require.
+        assert result.stdout.splitlines()[-2:] == [SPACE_LINE, b"BRB/1\tEND"], request
+        assert result.stdout.count(b"\tSPACE\t") == 1
+
+
+def test_streams_and_refusals_carry_no_space(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    snapshot_tree(tmp_path)
+    send = run_helper(script, env, b"BRB/1\tSEND\thome\t2026-09-05_11-00-00\n", "--stdio")
+    assert send.stdout == b"BTRFS-STREAM"
+    archive = run_helper(script, env, files_request("ARCHIVE", "docs"), "--stdio")
+    assert b"SPACE" not in archive.stdout.partition(b"\n")[0]
+    assert archive.stdout.startswith(b"BRB/1\tOK\tARCHIVE\n")
+    refused = run_helper(script, env, b"BRB/1\tPREPARE\t..\n", "--stdio")
+    assert refused.stdout.startswith(b"BRB/1\tERROR\t")
+    assert b"SPACE" not in refused.stdout
+
+
+def test_a_failing_or_odd_usage_never_fails_the_operation(tmp_path):
+    script, env = isolated_helper(tmp_path)
+    for extra in (
+        {"FAKE_USAGE_FAIL": "1"},
+        {"FAKE_USAGE_OUTPUT": "Overall:\\n Device size: 12\\n Used: abc\\n Free (estimated): 7\\n"},
+        {"FAKE_USAGE_OUTPUT": "Overall:\\n Device size: 12\\n Used: 7\\n"},
+        {"FAKE_USAGE_OUTPUT": "Overall:\\n Device size: 1;id\\n Used: 2\\n Free (estimated): 3\\n"},
+    ):
+        result = run_helper(script, dict(env, **extra), b"BRB/1\tPREPARE\thome\n", "--stdio")
+        assert result.returncode == 0, (extra, result.stderr)
+        assert result.stdout == b"BRB/1\tOK\tPREPARED\n", extra
+
+
+def test_receiver_and_client_read_the_same_usage_figures(tmp_path):
+    # The receiver's awk and core/space.py parse the same real output alike.
+    from test_space import USAGE
+
+    from btrfs_remote_backup.core.space import parse_filesystem_usage
+
+    script, env = isolated_helper(tmp_path)
+    env["FAKE_USAGE_OUTPUT"] = USAGE
+    result = run_helper(script, env, b"BRB/1\tPREPARE\thome\n", "--stdio")
+    assert result.returncode == 0, result.stderr
+    space = result.stdout.splitlines()[1].decode().split("\t")
+    assert space[:2] == ["BRB/1", "SPACE"]
+    assert tuple(int(value) for value in space[2:]) == parse_filesystem_usage(USAGE)

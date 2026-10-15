@@ -2820,3 +2820,19 @@ msgstr "Vorschau fehlgeschlagen"
 #: src/btrfs_remote_backup/gui/restore_browser.py
 msgid "No application could open {path}."
 msgstr "Keine Anwendung konnte {path} öffnen."
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Destination space: not reported yet (run 'btrfs-remote-backup check')"
+msgstr "Speicherplatz am Ziel: noch nicht gemeldet ('btrfs-remote-backup check' ausführen)"
+
+#: src/btrfs_remote_backup/cli/main.py
+msgid "Destination space: {space} (as of {checked})"
+msgstr "Speicherplatz am Ziel: {space} (Stand {checked})"
+
+#: src/btrfs_remote_backup/core/space.py
+msgid "Size {size}, used {used} ({percent}%), available {avail}"
+msgstr "Größe {size}, belegt {used} ({percent} %), verfügbar {avail}"
+
+#: src/btrfs_remote_backup/gui/presenter.py
+msgid "Backup disk: {space} (checked: {age})"
+msgstr "Backup-Ziel: {space} (geprüft: {age})"

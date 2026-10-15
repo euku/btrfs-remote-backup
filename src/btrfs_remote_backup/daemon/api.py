@@ -108,6 +108,7 @@ class BackupApi:
 
     def get_status(self) -> dict[str, str]:
         self._refresh_config()
+        self.manager.refresh_space()
         return self.manager.status.as_dict()
 
     def status_value(self) -> str:
@@ -217,6 +218,7 @@ class BackupApi:
         from ..core.btrfs import Btrfs
         from ..core.remote import make_destination
         from ..core.runner import Runner
+        from ..core.space import space_cache_path
 
         config = self.manager.config
         runner = Runner()
@@ -224,7 +226,9 @@ class BackupApi:
             snapshot_inventory,
             config,
             Btrfs(runner),
-            make_destination(config.destination, runner),
+            make_destination(
+                config.destination, runner, space_cache=space_cache_path(config.state_path)
+            ),
         )
 
     def list_runs(self, limit: int) -> list[dict[str, str]]:

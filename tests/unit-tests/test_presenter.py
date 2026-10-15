@@ -329,3 +329,20 @@ def test_schedule_warning_appears_in_the_tooltip():
     assert schedule_warning(status) == warning
     assert build_view(status, NOW).tooltip.endswith(warning)
     assert schedule_warning({"state": "idle"}) == ""
+
+
+def test_space_info_shows_cached_figures_and_their_age():
+    from btrfs_remote_backup.gui.presenter import space_info
+
+    assert space_info({}) == ""
+    assert space_info({"space_size": "", "space_used": "", "space_avail": ""}) == ""
+    now = datetime(2026, 10, 15, 12, 0)
+    status = {
+        "space_size": str(1024**4),
+        "space_used": str(256 * 1024**3),
+        "space_avail": str(768 * 1024**3),
+        "space_checked": (now - timedelta(minutes=5)).isoformat(),
+    }
+    assert space_info(status, now) == (
+        "Backup disk: Size 1.0 TB, used 256 GB (25%), available 768 GB (checked: 5 minutes ago)"
+    )

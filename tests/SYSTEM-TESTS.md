@@ -260,6 +260,7 @@ whole backup transaction runs against the kernel.
 | Test | Asserts |
 |---|---|
 | `test_full_send_roundtrip` | file contents identical after send/receive |
+| `test_local_destination_space_is_measured_and_cached` | after a run the manager reports and caches the destination's `btrfs filesystem usage` figures |
 | `test_received_uuid_survives_finalize` | final snapshot's `received_uuid` == source snapshot `UUID` **after** finalize; no `incoming/` leftover |
 | `test_incremental_send_accepted` | second run sends with `-p` and the kernel accepts it |
 | `test_incremental_chain_of_five` | five successive runs stay incremental; no silent full send |
@@ -313,6 +314,7 @@ positive control.
 | `test_connection_drop_mid_transfer` | killing the SSH session mid-stream fails cleanly; the next run's `RECOVER` removes the stale `incoming/` transaction |
 | `test_compressed_transfer` | `compression = "zstd"` and `"auto"` produce identical data through a zstd stage |
 | `test_auto_compression_falls_back_visibly_without_receiver_zstd` | with `zstd` missing on the receiver only, `HELLO` stops advertising it and `auto` falls back with a note |
+| `test_hello_reports_the_backup_filesystem_space` | through the forced key, `HELLO` is followed by a `SPACE` frame with plausible `btrfs filesystem usage` figures of the real Btrfs root |
 | `test_helper_version_mismatch` | a receiver below `MINIMUM_HELPER_VERSION` makes the client refuse to back up, with a clear message |
 | `test_changed_host_key_stops_backup` | regenerating the VM's sshd host key fails the preflight before any snapshot is taken |
 | `test_bandwidth_limit_and_port` | a non-default SSH port and a bandwidth limit both work end-to-end |
@@ -332,6 +334,7 @@ and a test-only polkit rule would defeat the test.
 | `test_install_sh_installed_everything` | units, D-Bus and polkit policy, desktop files, translations, remote assets; `ExecStart` exists |
 | `test_daemon_starts_under_hardening` | the hardened daemon unit can snapshot, send and prune with its `ReadWritePaths`, capabilities and `SystemCallFilter` |
 | `test_daemon_backs_up_over_ssh_under_hardening` | the same over SSH to the S2 deployment |
+| (both, additionally) | `GetStatus` reports the destination space afterwards: `btrfs filesystem usage` works in the sandbox, and the receiver's SPACE frames reach the cache |
 | `test_config_changes_work_under_hardening` | `SetRetention` and `SetSchedule` write the config and the timer drop-in |
 | `test_unconfigured_daemon_takes_no_snapshot` | with the example config `install.sh` ships, the daemon stays idle and reports the unreachable destination |
 | `test_unconfigured_daemon_reports_setup_required` | with no config the daemon stays on the bus and reports "setup required" |

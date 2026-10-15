@@ -21,7 +21,7 @@ PROTOCOL="BRB/1"
 # on every significant change: PATCH for fixes, MINOR for compatible additions,
 # MAJOR for breaking changes.  The client compares it against the versions it
 # expects (see core/remote.py) and warns or refuses to back up.
-HELPER_VERSION="1.3.0"
+HELPER_VERSION="1.4.0"
 CONFIG_FILE="/etc/btrfs-remote-backup/receiver.conf"
 BACKUP_ROOT=""
 RETENTION_FILE="/etc/btrfs-remote-backup/retention.conf"
@@ -152,6 +152,35 @@ respond() {
     printf '\n'
 }
 
+# SPACE <size> <used> <avail>: "Device size", "Used" and "Free (estimated)"
+# of `btrfs filesystem usage -b` for the backup root, in bytes (the client's
+# core/space.py reads the same keys of a local destination).  Only the first
+# match of each key counts, i.e. the Overall block.  Sent at the end of every
+# line-based response (before the END of a list, so a client that requires END
+# last still finds it) and never with SEND or ARCHIVE, whose stdout is a
+# binary stream.  Best effort: when the command fails or prints anything
+# unexpected, the frame is left out, never the operation.
+report_space() {
+    local size="" used="" avail=""
+    read -r size used avail < <(
+        btrfs filesystem usage -b -- "$BACKUP_ROOT" 2>/dev/null </dev/null | awk -F: '
+            { key = $1; sub(/^[[:space:]]+/, "", key); sub(/[[:space:]]+$/, "", key)
+              split($2, value, " ") }
+            key == "Device size" && size == "" { size = value[1] }
+            key == "Used" && used == "" { used = value[1] }
+            key == "Free (estimated)" && avail == "" { avail = value[1] }
+            END { print size, used, avail }'
+    ) || true
+    [[ "$size" =~ ^[0-9]+$ && "$used" =~ ^[0-9]+$ && "$avail" =~ ^[0-9]+$ ]] || return 0
+    respond SPACE "$size" "$used" "$avail"
+}
+
+# Closes a list response (INVENTORY, LIST).
+respond_end() {
+    report_space
+    respond END
+}
+
 ensure_source_dirs() {
     local source=$1
     local dir
@@ -163,7 +192,7 @@ ensure_source_dirs() {
 inventory() {
     local source=$1 dir child name uuid received
     dir=$(source_dir "$source")
-    [[ -d "$dir" ]] || { respond END; return 0; }
+    [[ -d "$dir" ]] || { respond_end; return 0; }
     shopt -s nullglob
     for child in "$dir"/*; do
         [[ -d "$child" ]] || continue
@@ -177,7 +206,7 @@ inventory() {
         respond SNAPSHOT "$name" "$uuid" "${received:--}"
     done
     shopt -u nullglob
-    respond END
+    respond_end
 }
 
 stat_snapshot() {
@@ -484,7 +513,7 @@ list_directory() {
         | base64 -w 49152 | tr -d '=' | tr -- '+/' '-_' \
         | while IFS= read -r chunk; do respond DATA "$chunk"; done \
         || fail "could not list the directory"
-    respond END
+    respond_end
 }
 
 gnu_tar_available() {
@@ -548,11 +577,13 @@ run_stdio() {
             local capabilities="-"
             zstd_available && capabilities="zstd"
             respond HELLO 1 "$capabilities" "$HELPER_VERSION"
+            report_space
             ;;
         PREPARE)
             [[ ${#fields[@]} -eq 3 ]] || fail "PREPARE requires a source"
             ensure_source_dirs "${fields[2]}"
             respond OK PREPARED
+            report_space
             ;;
         INVENTORY)
             [[ ${#fields[@]} -eq 3 ]] || fail "INVENTORY requires a source"
@@ -561,10 +592,12 @@ run_stdio() {
         STAT)
             [[ ${#fields[@]} -eq 4 ]] || fail "STAT requires source and snapshot"
             stat_snapshot "${fields[2]}" "${fields[3]}"
+            report_space
             ;;
         RECOVER)
             [[ ${#fields[@]} -eq 3 ]] || fail "RECOVER requires a source"
             recover_source "${fields[2]}"
+            report_space
             ;;
         RECEIVE)
             [[ ${#fields[@]} -eq 6 ]] || fail "RECEIVE requires five arguments"
@@ -585,10 +618,12 @@ run_stdio() {
         SET_RETENTION)
             [[ ${#fields[@]} -eq 8 ]] || fail "SET_RETENTION requires six values"
             write_retention "${fields[@]:2}"
+            report_space
             ;;
         PRUNE)
             [[ ${#fields[@]} -eq 3 ]] || fail "PRUNE requires a source"
             prune_source "${fields[2]}"
+            report_space
             ;;
         *)
             fail "unsupported protocol operation"
