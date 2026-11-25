@@ -10,6 +10,7 @@ remaining manual steps.
 from __future__ import annotations
 
 import logging
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,16 +61,32 @@ class BootstrapRestore:
         return BootstrapPlan(target=self.target, items=tuple(items))
 
     def execute(self, plan: BootstrapPlan) -> list[Path]:
+        """Receive every snapshot into its own ``<target>/<source>`` directory.
+
+        One run names the snapshots of all its sources alike, and ``btrfs
+        receive`` names the subvolume after the snapshot, so receiving two
+        sources into the same directory fails at the second one.
+        """
         if not self.target.is_dir():
             raise RestoreError(
                 Translatable("restore target is not a directory: {path}", path=self.target)
             )
+        # Checked for every source first: the transfers take hours, so a
+        # leftover of an earlier attempt must not surface halfway through.
+        for source, name in plan.items:
+            received = self.received_path(source, name)
+            if received.exists():
+                raise RestoreError(
+                    Translatable("restore target already exists: {path}", path=received)
+                )
         produced: list[Path] = []
         for source, name in plan.items:
             snapshot = self.service.snapshot_path(source, name)
+            received = self.received_path(source, name)
+            received.parent.mkdir(exist_ok=True)
             send_argv = self.service._remote_send_argv(snapshot)
-            receive_argv = ["btrfs", "receive", str(self.target)]
-            log.info("restoring %s/%s -> %s", source, name, self.target)
+            receive_argv = ["btrfs", "receive", str(received.parent)]
+            log.info("restoring %s/%s -> %s", source, name, received)
             result = run_pipeline([send_argv, receive_argv], self.runner)
             if not result.ok:
                 detail = result.receive_stderr or result.send_stderr
@@ -81,25 +98,78 @@ class BootstrapRestore:
                         detail=detail,
                     )
                 )
-            produced.append(self.target / name)
+            produced.append(received)
         return produced
+
+    def received_path(self, source: str, name: str) -> Path:
+        return self.target / source / name
+
+    def subvolume_names(self, plan: BootstrapPlan) -> dict[str, str]:
+        """The subvolume each source must become, as the restored fstab mounts it.
+
+        The distribution picks those names (``@``, ``@home``, ``root`` …), so
+        they are read from the restored ``/etc/fstab``; ``@`` for ``/`` and
+        ``@<source>`` otherwise are only the fallback.
+        """
+        mountpoints = {s.name: str(s.subvolume) for s in self.config.sources}
+        mounted: dict[str, str] = {}
+        for source, name in plan.items:
+            if mountpoints.get(source) == "/":
+                mounted = _fstab_subvolumes(self.received_path(source, name) / "etc" / "fstab")
+        names: dict[str, str] = {}
+        for source, _name in plan.items:
+            mountpoint = mountpoints.get(source, "")
+            fallback = "@" if mountpoint == "/" else f"@{source}"
+            names[source] = mounted.get(mountpoint, fallback)
+        return names
 
     def next_steps(self, plan: BootstrapPlan) -> str:
         """Manual steps the tool intentionally does not perform."""
-        renames = "\n".join(
-            f"     mv {self.target}/{name} {self.target}/@{source}"
+        names = self.subvolume_names(plan)
+        snapshots = "\n".join(
+            "     "
+            + shlex.join(
+                [
+                    "btrfs",
+                    "subvolume",
+                    "snapshot",
+                    str(self.received_path(source, name)),
+                    str(self.target / names[source]),
+                ]
+            )
             for source, name in plan.items
         )
         return _(
             "Data restored. Remaining manual steps:\n\n"
-            "  1. Received subvolumes are read-only. Make writable copies:\n"
-            "{renames}\n"
-            "     btrfs subvolume snapshot <ro-subvol> <writable-name>\n\n"
-            "  2. Update /etc/fstab on the restored root to match the new UUIDs\n"
-            "     (blkid) and subvolume names.\n\n"
-            "  3. Reinstall the bootloader, e.g. with the restored root mounted:\n"
+            "  1. Received subvolumes are read-only. Make writable copies, named\n"
+            "     as /etc/fstab mounts them:\n"
+            "{snapshots}\n\n"
+            "  2. Mount the copies (subvol=...) and the EFI system partition below\n"
+            "     /mnt/root, then update /mnt/root/etc/fstab to the new UUIDs (blkid).\n\n"
+            "  3. Reinstall the bootloader:\n"
             "     for d in dev proc sys run; do mount --rbind /$d /mnt/root/$d; done\n"
-            "     chroot /mnt/root grub-install /dev/sdX\n"
+            "     chroot /mnt/root grub-install    # BIOS boot: append the disk\n"
+            "     chroot /mnt/root update-initramfs -u -k all\n"
             "     chroot /mnt/root update-grub\n\n"
             "  4. Reboot and verify before deleting anything on the backup disk."
-        ).format(renames=renames)
+        ).format(snapshots=snapshots)
+
+
+def _fstab_subvolumes(fstab: Path) -> dict[str, str]:
+    """Map mount point to btrfs subvolume (relative to the top level) in ``fstab``."""
+    try:
+        lines = fstab.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    result: dict[str, str] = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 4 or fields[0].startswith("#") or fields[2] != "btrfs":
+            continue
+        for option in fields[3].split(","):
+            key, _sep, value = option.partition("=")
+            value = value.strip("/")
+            # fstab comes out of the backup: only plain relative names.
+            if key == "subvol" and value and ".." not in value.split("/"):
+                result[fields[1]] = value
+    return result

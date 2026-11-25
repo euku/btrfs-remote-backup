@@ -1,57 +1,94 @@
 # Bare-Metal Restore Guide
 
-This guide describes how to restore a complete system from `btrfs-remote-backup` onto a new or erased machine using a live ISO.
+This guide describes how to restore a complete system from `btrfs-remote-backup`
+onto a new or erased machine using a live ISO.
 
-## Overview
+Partitioning, the bootloader and `/etc/fstab` are yours to handle;
+`btrfs-remote-backup` only gets the data back. The EFI system partition, swap,
+other operating systems and nested subvolumes are not part of the backup.
 
-Bare-metal restore pulls snapshots from your remote (or local) backup destination and reconstitutes your root and home subvolumes on a fresh Btrfs filesystem.
+## 1. Boot a live ISO
 
-## Step-by-Step Procedure
+Use a live system close to the backed-up distribution, in UEFI mode if the
+machine boots by UEFI (`ls /sys/firmware/efi`). Work as root.
 
-### 1. Boot a Live ISO
-Boot the target system using any modern Linux live ISO (e.g., Fedora, Arch Linux, or KDE Neon). Ensure network connectivity and SSH access to your backup server.
+## 2. Prepare and mount the target filesystem
 
-### 2. Format and Mount the Target Filesystem
-Identify the target drive (e.g. `/dev/nvme0n1p2`) and format as Btrfs if needed:
+Identify the target drive with `lsblk`, partition it, and create the file
+systems. **This erases the drive.** Reusing the old UUIDs (`mkfs.btrfs -U`,
+`mkswap -U`, `mkfs.vfat -i`) keeps `/etc/fstab` and the GRUB configuration
+valid; never do that while the old disk is attached.
 
 ```bash
-mkfs.btrfs -f -L "sysroot" /dev/nvme0n1p2
+mkfs.btrfs -L sysroot /dev/nvme0n1p3
 mkdir -p /mnt/target
-mount /dev/nvme0n1p2 /mnt/target
+mount /dev/nvme0n1p3 /mnt/target
 ```
 
-### 3. Run Bootstrap Restore
-Install or unpack `btrfs-remote-backup` on the live environment and run the `bootstrap` command:
+## 3. Get the data back
+
+### With btrfs-remote-backup
+
+This needs the configuration file and, for an SSH destination, the SSH key and
+`known_hosts` file it names. Keep copies of them off the machine.
 
 ```bash
+btrfs-remote-backup bootstrap /mnt/target --dry-run   # preview
 btrfs-remote-backup bootstrap /mnt/target
 ```
 
-You can pass `--dry-run` to preview the subvolumes that will be received:
+The newest snapshot of every source is received, read-only, as
+`/mnt/target/<source>/<snapshot>`. Each source gets its own directory because
+the snapshots of one run share a name. The command then prints the remaining
+steps with the subvolume names that the restored `/etc/fstab` expects.
+
+### Without it, from an attached backup disk
 
 ```bash
-btrfs-remote-backup bootstrap /mnt/target --dry-run
+mount -o ro,subvolid=5 /dev/sdX1 /mnt/backup
+mkdir -p /mnt/target/root /mnt/target/home
+set -o pipefail
+btrfs send /mnt/backup/<path>/root/<snapshot> | btrfs receive /mnt/target/root
+btrfs send /mnt/backup/<path>/home/<snapshot> | btrfs receive /mnt/target/home
 ```
 
-The bootstrap command will:
-1. Connect to the configured remote backup host using your SSH key.
-2. Identify the latest snapshots for all enabled subvolumes (e.g. `root`, `home`).
-3. Receive them into `/mnt/target/<source>-bootstrap-<timestamp>`.
-4. Create writable snapshots of received subvolumes at `/mnt/target/<source>`.
+## 4. Create writable subvolumes
 
-### 4. Update Bootloader and System Config
-After the restore completes:
-1. Chroot into the restored system:
-   ```bash
-   mount --bind /dev /mnt/target/root/dev
-   mount --bind /proc /mnt/target/root/proc
-   mount --bind /sys /mnt/target/root/sys
-   chroot /mnt/target/root
-   ```
-2. Update `/etc/fstab` UUIDs to match the new filesystem (`blkid`).
-3. Reinstall GRUB / systemd-boot:
-   ```bash
-   grub-install /dev/nvme0n1
-   update-grub
-   ```
-4. Exit chroot and reboot into your restored system!
+Use the names in the `subvol=` options of the restored `/etc/fstab`; `@` and
+`@home` are examples.
+
+```bash
+btrfs subvolume snapshot /mnt/target/root/<snapshot> /mnt/target/@
+btrfs subvolume snapshot /mnt/target/home/<snapshot> /mnt/target/@home
+```
+
+## 5. Mount the restored system
+
+```bash
+mkdir -p /mnt/root
+mount -o subvol=@ /dev/nvme0n1p3 /mnt/root
+mount -o subvol=@home /dev/nvme0n1p3 /mnt/root/home
+mount /dev/nvme0n1p1 /mnt/root/boot/efi
+for d in dev proc sys run; do
+    mount --rbind /$d /mnt/root/$d
+    mount --make-rslave /mnt/root/$d
+done
+```
+
+Compare `/mnt/root/etc/fstab` with `blkid` and correct the UUIDs if they differ.
+
+## 6. Reinstall the bootloader
+
+For Debian and Ubuntu with GRUB on UEFI; other distributions name the commands
+differently. `<id>` is the name of the directory below `EFI/`.
+
+```bash
+chroot /mnt/root
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=<id>
+update-initramfs -u -k all
+update-grub
+exit
+umount -R /mnt/root
+```
+
+Reboot and verify the system before deleting anything on the backup disk.
