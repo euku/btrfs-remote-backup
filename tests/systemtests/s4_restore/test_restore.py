@@ -150,7 +150,7 @@ def test_bootstrap_into_fresh_filesystem(local_env, btrfs_factory):
     plan = bootstrap.plan()
     assert plan.items == (("live", name),)
     [produced] = bootstrap.execute(plan)
-    assert produced == fresh.mountpoint / name
+    assert produced == fresh.mountpoint / "live" / name
     assert tree_digest(produced) == tree_digest(local_env.dest_dir / name)
     # The documented next step works: a writable copy of the received subvolume.
     run(["btrfs", "subvolume", "snapshot", produced, fresh.mountpoint / "@live"])
@@ -168,7 +168,7 @@ def test_bootstrap_cli_over_ssh(remote_env, btrfs_factory, tmp_path):
     result = run(["btrfs-remote-backup", "--config", config, "bootstrap", fresh.mountpoint],
                  check=False, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert tree_digest(fresh.mountpoint / name) == tree_digest(env.dest_dir / name)
+    assert tree_digest(fresh.mountpoint / env.name / name) == tree_digest(env.dest_dir / name)
 
 
 @pytest.mark.parametrize(

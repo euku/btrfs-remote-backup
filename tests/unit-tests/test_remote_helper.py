@@ -392,8 +392,12 @@ def test_hello_does_not_advertise_an_unusable_zstd(tmp_path):
         if not Path(directory).is_dir():
             continue
         for tool in Path(directory).iterdir():
-            if tool.name != "zstd" and not (tools / tool.name).exists():
-                (tools / tool.name).symlink_to(tool)
+            link = tools / tool.name
+            # A dangling link in PATH is no tool; and exists() follows links, so
+            # it would not see one created for the same name in an earlier
+            # directory (/usr/bin and /bin are the same place).
+            if tool.name != "zstd" and os.path.exists(tool) and not os.path.lexists(link):
+                link.symlink_to(tool)
     (tools / "zstd").write_text("not executable\n")
     (tools / "zstd").chmod(0o644)
     result = run_helper(script, dict(env, PATH=str(tools)), b"BRB/1\tHELLO\n", "--stdio")

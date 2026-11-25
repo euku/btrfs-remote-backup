@@ -2877,16 +2877,17 @@ msgstr ""
 msgid ""
 "Data restored. Remaining manual steps:\n"
 "\n"
-"  1. Received subvolumes are read-only. Make writable copies:\n"
-"{renames}\n"
-"     btrfs subvolume snapshot <ro-subvol> <writable-name>\n"
+"  1. Received subvolumes are read-only. Make writable copies, named\n"
+"     as /etc/fstab mounts them:\n"
+"{snapshots}\n"
 "\n"
-"  2. Update /etc/fstab on the restored root to match the new UUIDs\n"
-"     (blkid) and subvolume names.\n"
+"  2. Mount the copies (subvol=...) and the EFI system partition below\n"
+"     /mnt/root, then update /mnt/root/etc/fstab to the new UUIDs (blkid).\n"
 "\n"
-"  3. Reinstall the bootloader, e.g. with the restored root mounted:\n"
+"  3. Reinstall the bootloader:\n"
 "     for d in dev proc sys run; do mount --rbind /$d /mnt/root/$d; done\n"
-"     chroot /mnt/root grub-install /dev/sdX\n"
+"     chroot /mnt/root grub-install    # BIOS boot: append the disk\n"
+"     chroot /mnt/root update-initramfs -u -k all\n"
 "     chroot /mnt/root update-grub\n"
 "\n"
 "  4. Reboot and verify before deleting anything on the backup disk."
@@ -2900,6 +2901,11 @@ msgstr ""
 #: src/btrfs_remote_backup/restore/bootstrap.py
 #, python-brace-format
 msgid "no snapshots available for source {name}"
+msgstr ""
+
+#: src/btrfs_remote_backup/restore/bootstrap.py src/btrfs_remote_backup/restore/service.py
+#, python-brace-format
+msgid "restore target already exists: {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/bootstrap.py
@@ -2938,11 +2944,6 @@ msgstr ""
 #: src/btrfs_remote_backup/restore/service.py
 #, python-brace-format
 msgid "{path} does not exist in snapshot {name}"
-msgstr ""
-
-#: src/btrfs_remote_backup/restore/service.py
-#, python-brace-format
-msgid "restore target already exists: {path}"
 msgstr ""
 
 #: src/btrfs_remote_backup/restore/service.py
