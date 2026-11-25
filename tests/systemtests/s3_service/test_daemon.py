@@ -212,7 +212,13 @@ def _shutdown_bus_connection(pid: int) -> int:
     closed = 0
     try:
         for entry in Path(f"/proc/{pid}/fd").iterdir():
-            if not os.readlink(entry).startswith("socket:"):
+            try:
+                link = os.readlink(entry)
+            except FileNotFoundError:
+                # The daemon keeps running during the scan, and exits once its
+                # bus socket is shut down: its descriptors can go away any time.
+                continue
+            if not link.startswith("socket:"):
                 continue
             fd = libc.syscall(438, pidfd, int(entry.name), 0)  # pidfd_getfd
             if fd < 0:
