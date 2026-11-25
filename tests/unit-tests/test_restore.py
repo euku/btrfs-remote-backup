@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from btrfs_remote_backup.config import (
 from btrfs_remote_backup.core.runner import Runner
 from btrfs_remote_backup.core.snapshots import format_timestamp
 from btrfs_remote_backup.restore import RestoreError, RestoreService
+from btrfs_remote_backup.restore.bootstrap import BootstrapRestore
 from btrfs_remote_backup.restore.service import _safe_join
 
 NOW = datetime(2026, 9, 5, 12, 0, 0)
@@ -414,3 +416,84 @@ def test_plain_copy_fallback_keeps_existing_files(service, tmp_path, monkeypatch
     service.restore_paths("home", SNAP, ["Documents"], target)
     assert (target / "Documents" / "report.txt").read_text() == "mine"
     assert (target / "Documents" / "notes" / "todo.md").exists()
+
+
+@pytest.fixture
+def two_sources(tmp_path):
+    """Root and home, backed up by one run: both snapshots carry its timestamp."""
+    dest = tmp_path / "dest"
+    for source in ("root", "home"):
+        (dest / source / SNAP).mkdir(parents=True)
+    config = Config(
+        snapshot_base=tmp_path / "snaps",
+        state_path=tmp_path / "state.db",
+        lock_path=tmp_path / "run.lock",
+        sources=(
+            Source(subvolume=Path("/"), name="root"),
+            Source(subvolume=Path("/home"), name="home"),
+        ),
+        destination=Destination(type="local", path=dest),
+        retention=RetentionPolicy(),
+        local_retention=LocalRetention(),
+    )
+    target = tmp_path / "target"
+    target.mkdir()
+    return BootstrapRestore(config, target, Runner()), target
+
+
+@pytest.fixture
+def fake_receive(monkeypatch):
+    """``btrfs receive`` as it behaves: it refuses a name that already exists."""
+
+    def run_pipeline(stages, runner):
+        snapshot, directory = Path(stages[0][-1]), Path(stages[-1][-1])
+        try:
+            (directory / snapshot.name).mkdir()
+        except FileExistsError:
+            return SimpleNamespace(ok=False, receive_stderr="File exists", send_stderr="")
+        return SimpleNamespace(ok=True, receive_stderr="", send_stderr="")
+
+    monkeypatch.setattr("btrfs_remote_backup.restore.bootstrap.run_pipeline", run_pipeline)
+
+
+def test_bootstrap_receives_equally_named_snapshots(two_sources, fake_receive):
+    # All sources went into one directory, so the second receive failed.
+    bootstrap, target = two_sources
+    produced = bootstrap.execute(bootstrap.plan())
+    assert produced == [target / "root" / SNAP, target / "home" / SNAP]
+    assert all(path.is_dir() for path in produced)
+
+
+def test_bootstrap_checks_every_target_before_the_first_transfer(two_sources, fake_receive):
+    bootstrap, target = two_sources
+    (target / "home" / SNAP).mkdir(parents=True)
+    with pytest.raises(RestoreError, match="already exists"):
+        bootstrap.execute(bootstrap.plan())
+    assert not (target / "root").exists()
+
+
+def test_bootstrap_next_steps_use_the_subvolume_names_of_the_restored_fstab(two_sources):
+    bootstrap, target = two_sources
+    etc = target / "root" / SNAP / "etc"
+    etc.mkdir(parents=True)
+    (etc / "fstab").write_text(
+        "# UUID=x / btrfs subvol=commented 0 0\n"
+        "UUID=1 /boot/efi vfat umask=0077 0 2\n"
+        "UUID=2 / btrfs subvol=/@rootfs,compress=zstd:1 0 0\n"
+        "UUID=2 /home btrfs compress=zstd:1,subvol=@homes 0 0\n"
+    )
+    steps = bootstrap.next_steps(bootstrap.plan())
+    assert f"snapshot {target}/root/{SNAP} {target}/@rootfs\n" in steps
+    assert f"snapshot {target}/home/{SNAP} {target}/@homes\n" in steps
+
+
+@pytest.mark.parametrize("fstab", [None, "UUID=2 / btrfs subvol=../../etc 0 0\n"])
+def test_bootstrap_next_steps_fall_back_to_the_usual_names(two_sources, fstab):
+    bootstrap, target = two_sources
+    if fstab is not None:
+        etc = target / "root" / SNAP / "etc"
+        etc.mkdir(parents=True)
+        (etc / "fstab").write_text(fstab)
+    steps = bootstrap.next_steps(bootstrap.plan())
+    assert f"{target}/@\n" in steps
+    assert f"{target}/@home\n" in steps
