@@ -487,6 +487,15 @@ def test_bootstrap_next_steps_use_the_subvolume_names_of_the_restored_fstab(two_
     assert f"snapshot {target}/home/{SNAP} {target}/@homes\n" in steps
 
 
+def test_bootstrap_next_steps_keep_the_snapshots_as_parents(two_sources):
+    bootstrap, target = two_sources
+    steps = bootstrap.next_steps(bootstrap.plan())
+    for source in ("root", "home"):
+        directory = f"/mnt/root{bootstrap.config.snapshot_base}/{source}"
+        assert f"mkdir -p {directory}\n" in steps
+        assert f"snapshot -r {target}/{source}/{SNAP} {directory}/{SNAP}\n" in steps
+
+
 @pytest.mark.parametrize("fstab", [None, "UUID=2 / btrfs subvol=../../etc 0 0\n"])
 def test_bootstrap_next_steps_fall_back_to_the_usual_names(two_sources, fstab):
     bootstrap, target = two_sources

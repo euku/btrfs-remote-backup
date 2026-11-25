@@ -139,6 +139,11 @@ class BootstrapRestore:
             )
             for source, name in plan.items
         )
+        parents = "\n".join(
+            f"     {shlex.join(command)}"
+            for source, name in plan.items
+            for command in self._keep_as_parent(source, name)
+        )
         return _(
             "Data restored. Remaining manual steps:\n\n"
             "  1. Received subvolumes are read-only. Make writable copies, named\n"
@@ -146,13 +151,34 @@ class BootstrapRestore:
             "{snapshots}\n\n"
             "  2. Mount the copies (subvol=...) and the EFI system partition below\n"
             "     /mnt/root, then update /mnt/root/etc/fstab to the new UUIDs (blkid).\n\n"
-            "  3. Reinstall the bootloader:\n"
+            "  3. Keep the received snapshots as parents, or the next backup needs a\n"
+            "     full transfer:\n"
+            "{parents}\n\n"
+            "  4. Reinstall the bootloader:\n"
             "     for d in dev proc sys run; do mount --rbind /$d /mnt/root/$d; done\n"
             "     chroot /mnt/root grub-install    # BIOS boot: append the disk\n"
             "     chroot /mnt/root update-initramfs -u -k all\n"
             "     chroot /mnt/root update-grub\n\n"
-            "  4. Reboot and verify before deleting anything on the backup disk."
-        ).format(snapshots=snapshots)
+            "  5. Reboot and verify before deleting anything on the backup disk."
+        ).format(snapshots=snapshots, parents=parents)
+
+    def _keep_as_parent(self, source: str, name: str) -> tuple[list[str], list[str]]:
+        """Commands that put a received snapshot where the next backup looks for it.
+
+        A read-only snapshot of a received subvolume keeps its ``received_uuid``.
+        """
+        directory = Path("/mnt/root", str(self.config.snapshot_base).lstrip("/"), source)
+        return (
+            ["mkdir", "-p", str(directory)],
+            [
+                "btrfs",
+                "subvolume",
+                "snapshot",
+                "-r",
+                str(self.received_path(source, name)),
+                str(directory / name),
+            ],
+        )
 
 
 def _fstab_subvolumes(fstab: Path) -> dict[str, str]:

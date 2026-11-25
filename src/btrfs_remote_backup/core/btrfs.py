@@ -36,8 +36,9 @@ class SubvolumeInfo:
     def identity_uuid(self) -> str:
         """UUID that identifies this snapshot's *content lineage*.
 
-        On the sending side that is the subvolume's own UUID.  On the receiving
-        side btrfs stores the sender's UUID in ``received_uuid``.  Matching
+        On the sending side that is the subvolume's own UUID, unless it was
+        itself received (a restore).  On the receiving side btrfs stores the
+        sender's UUID in ``received_uuid``.  Matching
         these two is the only reliable way to pick a parent for ``btrfs send -p``
         -- the original shell script compared directory names instead, which
         breaks as soon as a snapshot is recreated or renamed.

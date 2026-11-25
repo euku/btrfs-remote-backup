@@ -364,6 +364,7 @@ and a test-only polkit rule would defeat the test.
 | `test_restore_does_not_overwrite_without_consent` | the default target is a new `Restored …` directory; the live file is untouched; an existing file is kept without `overwrite` |
 | `test_restore_subvolume_roundtrip`, `test_restore_subvolume_over_ssh` | reverse send produces a subvolume identical to the snapshot, beside the local snapshot of the same name |
 | `test_bootstrap_into_fresh_filesystem`, `test_bootstrap_cli_over_ssh` | bare-metal bootstrap onto an empty loopback Btrfs reconstructs the tree; a writable copy can be made |
+| `test_backup_after_bootstrap_is_incremental`, `test_backup_after_bootstrap_over_ssh_is_incremental` | a bootstrapped snapshot placed in the snapshot directory is the parent of the next backup: `allow_full_send = "never"` succeeds, and the stream it sends is received |
 | `test_traversal_blocked_for_real` | `../../etc/passwd`-style paths and a symlink out of the snapshot cannot be read or written |
 | `test_restore_cli` | `btrfs-remote-backup restore` |
 | `test_restore_through_the_daemon_into_a_home_directory` | `RestorePaths` into a folder below `/home`, as the restore browser does (`ProtectHome=no` and `ReadWritePaths=-/home` under `ProtectSystem=strict`) |

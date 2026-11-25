@@ -5,8 +5,10 @@ directory with the same name existed locally.  That silently falls back to a
 full send (or worse, fails mid-transfer) whenever a snapshot was recreated,
 restored or renamed.
 
-Here we match on UUID: a local snapshot's ``uuid`` must equal the destination
-snapshot's ``received_uuid``.  That is exactly the relation ``btrfs send -p``
+Here we match on UUID: a local snapshot's identity must equal the destination
+snapshot's ``received_uuid``.  The identity is the snapshot's own ``uuid``, or
+its ``received_uuid`` when it was itself received, i.e. brought back from the
+destination after a restore.  That is exactly the relation ``btrfs send -p``
 requires, so a match found here is guaranteed usable.
 """
 

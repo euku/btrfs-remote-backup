@@ -144,7 +144,10 @@ The repo file `remote/btrfs-remote-backup-helper` is installed under the
    `EXPECTED_HELPER_VERSION` in `core/remote.py`; raise
    `MINIMUM_HELPER_VERSION` only for critical/breaking changes (below it the
    client refuses to back up).
-5. **Parents are matched by UUID**, local `UUID` ↔ remote `received_uuid`.
+5. **Parents are matched by UUID**, local identity ↔ remote `received_uuid`.
+   The identity is the local `UUID`, or the `received_uuid` of a snapshot that
+   was brought back from the destination (what `btrfs send -p` names); only the
+   snapshot of the current run always goes by its own `UUID`.
    Directory names are opaque labels; never select a parent by name or time.
 6. **A full send is never implicit.** `behaviour.allow_full_send`
    (`ask | always | never`) gates it; otherwise report `NEEDS_FULL`.

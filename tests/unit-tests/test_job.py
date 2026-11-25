@@ -52,6 +52,7 @@ class FakeBtrfs(Btrfs):
     def __init__(self, runner, uuids: dict[str, str]):
         super().__init__(runner)
         self.uuids = uuids
+        self.received: dict[str, str] = {}
         self.deleted: list[Path] = []
         self.snapshotted: list[tuple[Path, Path]] = []
 
@@ -61,7 +62,12 @@ class FakeBtrfs(Btrfs):
     def show(self, path: Path):
         from btrfs_remote_backup.core.btrfs import SubvolumeInfo
 
-        return SubvolumeInfo(path=path, uuid=self.uuids[path.name], read_only=True)
+        return SubvolumeInfo(
+            path=path,
+            uuid=self.uuids[path.name],
+            received_uuid=self.received.get(path.name),
+            read_only=True,
+        )
 
     def snapshot_readonly(self, source: Path, target: Path) -> None:
         target.mkdir(parents=True)
@@ -226,6 +232,34 @@ def test_diverged_uuid_does_not_use_stale_parent(env):
     result = env.make_job().run()
     assert result.status == "needs-full-send"
     assert "diverged" in (result.message or "")
+
+
+def test_snapshot_brought_back_from_the_destination_is_a_parent(env):
+    """After a restore the local copy has a new UUID; received_uuid is the link."""
+    add_local_snapshot(env, PARENT_TS, "uuid-restored-copy")
+    env.btrfs.received[PARENT_TS] = "uuid-before-the-restore"
+    env.destination.snapshots[PARENT_TS] = "uuid-before-the-restore"
+    result = env.make_job().run()
+    assert result.ok
+    assert result.strategy == "incremental"
+    assert result.parent_name == PARENT_TS
+
+
+def test_own_uuid_of_a_received_snapshot_is_not_a_match(env):
+    """``btrfs send -p`` would name its received_uuid, which the destination lacks."""
+    add_local_snapshot(env, PARENT_TS, "uuid-copy")
+    env.btrfs.received[PARENT_TS] = "uuid-elsewhere"
+    env.destination.snapshots[PARENT_TS] = "uuid-copy"
+    result = env.make_job().run()
+    assert result.status == "needs-full-send"
+
+
+def test_new_snapshot_is_announced_by_its_own_uuid(env):
+    """An inherited received_uuid must make the receiver refuse, not pass its check."""
+    add_local_snapshot(env, NEW_TS, "uuid-new")
+    env.btrfs.received[NEW_TS] = "uuid-before-the-restore"
+    [snapshot] = env.make_job().local_snapshots()
+    assert snapshot.uuid == "uuid-new"
 
 
 def test_finalize_is_called_with_transfer_and_final_paths(env):
