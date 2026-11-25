@@ -33,7 +33,8 @@ def is_snapshot_name(name: str) -> bool:
 class Snapshot:
     """A snapshot on either side of the link.
 
-    ``uuid`` is the local subvolume UUID for local snapshots and the
+    ``uuid`` is the local subvolume UUID for local snapshots (the
+    ``received_uuid`` for one brought back from the destination) and the
     ``received_uuid`` for remote ones, so that the two can be compared directly
     when resolving an incremental parent.
     """

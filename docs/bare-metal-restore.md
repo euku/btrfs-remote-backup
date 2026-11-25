@@ -77,7 +77,23 @@ done
 
 Compare `/mnt/root/etc/fstab` with `blkid` and correct the UUIDs if they differ.
 
-## 6. Reinstall the bootloader
+## 6. Keep the received snapshots as parents
+
+Copy them into the snapshot directory (`paths.snapshot_base` in the
+configuration, `<snapshot_base>` below) of the restored system. Without this the
+next backup finds no common snapshot and needs a full transfer (`--full`).
+
+```bash
+mkdir -p /mnt/root<snapshot_base>/root /mnt/root<snapshot_base>/home
+btrfs subvolume snapshot -r /mnt/target/root/<snapshot> /mnt/root<snapshot_base>/root/<snapshot>
+btrfs subvolume snapshot -r /mnt/target/home/<snapshot> /mnt/root<snapshot_base>/home/<snapshot>
+```
+
+The snapshot must keep its name and stay read-only, and the destination must
+still hold the original. If `<snapshot_base>` is a mount of its own, mount it
+first.
+
+## 7. Reinstall the bootloader
 
 For Debian and Ubuntu with GRUB on UEFI; other distributions name the commands
 differently. `<id>` is the name of the directory below `EFI/`.

@@ -7,7 +7,14 @@ import stat
 from pathlib import Path
 
 import pytest
-from systemtest_lib import BackupEnv, run, tree_digest, uuid_of, write_random
+from systemtest_lib import (
+    BackupEnv,
+    received_uuid_of,
+    run,
+    tree_digest,
+    uuid_of,
+    write_random,
+)
 
 pytestmark = pytest.mark.systemtest
 
@@ -169,6 +176,50 @@ def test_bootstrap_cli_over_ssh(remote_env, btrfs_factory, tmp_path):
                  check=False, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
     assert tree_digest(fresh.mountpoint / env.name / name) == tree_digest(env.dest_dir / name)
+
+
+def assert_backup_after_bootstrap_is_incremental(env: BackupEnv, fresh) -> None:
+    """Restore onto ``fresh``, then back up the restored machine."""
+    from btrfs_remote_backup.restore.bootstrap import BootstrapRestore
+
+    write_random(env.live / "data" / "more.bin", 2 * 1024 * 1024)
+    name = backed_up(env)
+    bootstrap = BootstrapRestore(env.config(), fresh.mountpoint)
+    [produced] = bootstrap.execute(bootstrap.plan())
+    # The documented next steps: a writable live copy, and the received
+    # snapshot in the snapshot directory.
+    live = fresh.mountpoint / "@live"
+    snapshots = fresh.mountpoint / "snapshots"
+    (snapshots / env.name).mkdir(parents=True)
+    run(["btrfs", "subvolume", "snapshot", produced, live])
+    parent = snapshots / env.name / name
+    run(["btrfs", "subvolume", "snapshot", "-r", produced, parent])
+    assert uuid_of(parent) != received_uuid_of(parent) == received_uuid_of(env.dest_dir / name)
+
+    (live / "after-restore").write_text("new\n")
+    (live / "docs" / "readme.txt").unlink()
+    result = env.backup(
+        paths={
+            "snapshot_base": str(snapshots),
+            "state": str(env.state_dir / "fresh.db"),
+        },
+        source=[{"subvolume": str(live), "name": env.name}],
+        behaviour={"allow_full_send": "never"},
+    )
+    assert result.ok, result.message
+    assert result.strategy == "incremental"
+    assert result.parent_name == name
+    assert tree_digest(env.dest_dir / result.snapshot_name) == tree_digest(
+        snapshots / env.name / result.snapshot_name
+    )
+
+
+def test_backup_after_bootstrap_is_incremental(local_env, btrfs_factory):
+    assert_backup_after_bootstrap_is_incremental(local_env, btrfs_factory("fresh"))
+
+
+def test_backup_after_bootstrap_over_ssh_is_incremental(remote_env, btrfs_factory):
+    assert_backup_after_bootstrap_is_incremental(remote_env, btrfs_factory("fresh"))
 
 
 @pytest.mark.parametrize(

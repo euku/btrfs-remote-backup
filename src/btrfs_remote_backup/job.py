@@ -144,7 +144,15 @@ class BackupJob:
         self.destination.clean_transfer_dir(self.source.name)
 
     def local_snapshots(self) -> list[Snapshot]:
-        """Inventory local snapshots, annotating each with its btrfs UUID."""
+        """Inventory local snapshots, annotating each with its identity UUID.
+
+        A snapshot brought back from the destination has a new UUID of its own
+        and carries the original one as ``received_uuid``, which is also the
+        UUID ``btrfs send -p`` names as the parent.  The snapshot of this run
+        keeps its own UUID: if it had inherited a ``received_uuid`` from the
+        live subvolume, the stream would carry that one and the receiver must
+        reject it, or two different snapshots would share one identity.
+        """
         snapshots: list[Snapshot] = []
         for path in self.btrfs.list_snapshot_dirs(self.local_snapshot_dir):
             snapshot = Snapshot.from_path(self.source.name, path, location="local")
@@ -161,7 +169,11 @@ class BackupJob:
                     name=snapshot.name,
                     created=snapshot.created,
                     path=snapshot.path,
-                    uuid=info.uuid,
+                    uuid=(
+                        info.uuid
+                        if snapshot.name == self.snapshot_name
+                        else info.identity_uuid()
+                    ),
                     location="local",
                 )
             )
