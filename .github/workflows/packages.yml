@@ -91,9 +91,14 @@ jobs:
           fi
           exit $fail
 
+      # The minimal Ubuntu image tells dpkg to skip /usr/share/locale and the
+      # docs (/etc/dpkg/dpkg.cfg.d/excludes), which would hide the .mo file
+      # from the install check. A real installation keeps them.
       - name: Install
         working-directory: src
-        run: apt-get install -y ./btrfs-remote-backup_*.deb ./btrfs-remote-backup-gui_*.deb
+        run: |
+          rm -f /etc/dpkg/dpkg.cfg.d/excludes
+          apt-get install -y ./btrfs-remote-backup_*.deb ./btrfs-remote-backup-gui_*.deb
 
       - name: Check installed files
         run: src/btrfs-remote-backup/packaging/check-installed.sh
