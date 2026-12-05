@@ -28,6 +28,10 @@ jobs:
         image: ["debian:trixie", "ubuntu:24.04"]
     env:
       DEBIAN_FRONTEND: noninteractive
+    # The default shell in a container is sh, which is dash on Debian.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
         with:
@@ -65,16 +69,27 @@ jobs:
           done
 
       # Without the systemd snippets the package would install but never stop
-      # the daemon on removal.
+      # the daemon on removal; a stop in preinst would leave it stopped after
+      # an upgrade, because postinst only restarts a running daemon.
       - name: Check systemd handling
         working-directory: src
         run: |
           ctrl="ctrl/./btrfs-remote-backup_$(dpkg-parsechangelog -l btrfs-remote-backup/debian/changelog -S Version)_all.deb"
-          grep -q 'btrfs-remote-backup-daemon.service' "$ctrl/postinst"
-          grep -q 'try-restart btrfs-remote-backup-daemon.service' "$ctrl/postinst"
-          grep -q 'btrfs-remote-backup-daemon.service' "$ctrl/prerm"
-          grep -Eq 'deb-systemd-invoke stop .*btrfs-remote-backup-daemon.service' "$ctrl/prerm"
-          grep -q 'systemd-tmpfiles' "$ctrl/postinst"
+          fail=0
+          check() {  # check <description> <grep args...>
+            local what=$1; shift
+            if grep "$@"; then echo "ok: $what"; else echo "::error::missing: $what"; fail=1; fi
+          }
+          check "postinst handles the daemon unit" -q 'btrfs-remote-backup-daemon.service' "$ctrl/postinst"
+          check "postinst try-restarts the daemon" -q 'try-restart btrfs-remote-backup-daemon.service' "$ctrl/postinst"
+          check "postinst creates the tmpfiles directories" -q 'systemd-tmpfiles' "$ctrl/postinst"
+          check "prerm stops the daemon on removal" -Eq 'deb-systemd-invoke stop .*btrfs-remote-backup-daemon.service' "$ctrl/prerm"
+          if [ -f "$ctrl/preinst" ] && grep -q 'deb-systemd-invoke stop' "$ctrl/preinst"; then
+            echo "::error::preinst stops the daemon on upgrade"; fail=1
+          else
+            echo "ok: preinst does not stop the daemon"
+          fi
+          exit $fail
 
       - name: Install
         working-directory: src
