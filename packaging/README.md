@@ -47,8 +47,9 @@ The `.deb` files carry the distribution they were built on in their name
 
 ## A release
 
-1. Raise the version in `pyproject.toml`, `debian/changelog` (`dch -v`), the
-   spec (`Version:` and `%changelog`) and the applet's `metadata.json`.
+1. Raise the version in `pyproject.toml`, `src/btrfs_remote_backup/__init__.py`,
+   `debian/changelog` (`dch -v`), the spec (`Version:` and `%changelog`) and
+   the applet's `metadata.json`.
    `tests/unit-tests/test_packaging.py` fails while they disagree.
 2. Tag the merged commit on `main` (`git tag v0.1.0`) and push the tag. The
    workflow creates the release with the packages.
