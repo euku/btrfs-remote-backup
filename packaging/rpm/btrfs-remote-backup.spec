@@ -1,5 +1,5 @@
 Name:           btrfs-remote-backup
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Incremental Btrfs backups to a remote host or disk
 
@@ -141,5 +141,8 @@ fi
 %{_datadir}/plasma/plasmoids/io.github.euku.btrfsremotebackup/
 
 %changelog
+* Sat Dec 05 2026 euku <5431039+euku@users.noreply.github.com> - 0.1.1-1
+- Development towards 0.1.1.
+
 * Sat Dec 05 2026 euku <5431039+euku@users.noreply.github.com> - 0.1.0-1
 - Initial release.

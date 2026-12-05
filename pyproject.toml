@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "btrfs-remote-backup"
-version = "0.1.0"
+version = "0.1.1"
 description = "Incremental Btrfs backups to a remote or attached Btrfs disk, Time-Machine style"
 readme = "README.md"
 # MIT, see LICENSE, which setuptools ships in every wheel and sdist by default.

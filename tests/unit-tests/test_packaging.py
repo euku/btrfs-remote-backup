@@ -24,6 +24,8 @@ def test_every_place_names_the_same_version():
     assert re.search(rf"^Version:\s+{re.escape(version)}$", SPEC.read_text(), re.MULTILINE)
     applet = REPO / "data/plasma/plasmoids/io.github.euku.btrfsremotebackup/metadata.json"
     assert json.loads(applet.read_text())["KPlugin"]["Version"] == version
+    init = (REPO / "src/btrfs_remote_backup/__init__.py").read_text()
+    assert re.search(rf'^__version__ = "{re.escape(version)}"$', init, re.MULTILINE)
 
 
 def _shipped_sources() -> set[str]:

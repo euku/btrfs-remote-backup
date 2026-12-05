@@ -368,8 +368,9 @@ and, for the receiver, a version bump (rule 4).
   (install **and** `--uninstall`), `debian/*.install` and the `%install`/`%files`
   sections of `packaging/rpm/btrfs-remote-backup.spec`
   (`tests/unit-tests/test_packaging.py` checks the packages). A version bump
-  touches `pyproject.toml`, `debian/changelog`, the spec and the applet's
-  `metadata.json`.
+  touches `pyproject.toml`, `src/btrfs_remote_backup/__init__.py`,
+  `debian/changelog`, the spec and the applet's `metadata.json`; raise it
+  right after each release tag (`packaging/README.md`).
 - The daemon unit is hardened (`ProtectSystem=strict`, limited
   `ReadWritePaths` and capabilities). `ProtectHome=` is `no` on purpose: with
   `read-only`, a `ReadWritePaths=` entry for `/home` itself does not win, and
