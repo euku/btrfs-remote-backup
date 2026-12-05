@@ -53,7 +53,10 @@ the service:
 sudo systemctl enable --now btrfs-remote-backup-daemon.service
 ```
 
-Alternatively build a `.deb` or `.rpm` (see [Building packages](#building-packages)).
+Alternatively build `.deb` or `.rpm` packages (see [Building packages](#building-packages)).
+An installation made with `install.sh` takes precedence over a package, so run
+`sudo ./install.sh --uninstall` before switching; configuration and state are
+kept.
 
 ## Configuration
 
@@ -215,17 +218,28 @@ encrypted. Use LUKS on the backup disk to protect data at rest.
 
 ## Building packages
 
+The packaging lives in `debian/` (Debian, Ubuntu) and
+`packaging/rpm/btrfs-remote-backup.spec` (Fedora). Both build two packages:
+`btrfs-remote-backup` (service, timer, CLI) and `btrfs-remote-backup-gui`
+(tray applet, Plasma widget, Dolphin menu). The GitHub workflow *Packages*
+builds, lints and test-installs them on Debian 13, Ubuntu 24.04 and Fedora
+for every push and keeps the files as build artifacts.
+
+To build locally:
+
 ```bash
-sudo gem install --no-document fpm          # one-time; needs ruby and a compiler
-./packaging/build-package.sh deb            # dist/btrfs-remote-backup_0.1.0_all.deb
-./packaging/build-package.sh rpm            # dist/btrfs-remote-backup-0.1.0-1.noarch.rpm
-sudo apt install ./dist/btrfs-remote-backup_0.1.0_all.deb
+# Debian/Ubuntu: needs devscripts, debhelper, dh-python, pybuild-plugin-pyproject
+dpkg-buildpackage -us -uc -b
+sudo apt install ../btrfs-remote-backup_*.deb ../btrfs-remote-backup-gui_*.deb
+
+# Fedora: needs rpm-build, python3-devel, pyproject-rpm-macros, systemd-rpm-macros
+git archive --prefix=btrfs-remote-backup-0.1.0/ \
+    -o ~/rpmbuild/SOURCES/btrfs-remote-backup-0.1.0.tar.gz HEAD
+rpmbuild -ba packaging/rpm/btrfs-remote-backup.spec
 ```
 
-The package never overwrites an existing configuration on upgrade. The GUI
-dependency is not declared, because its package name differs across
-distributions: install `python3-pyqt6` (Debian/Ubuntu) or `python3-qt6`
-(Fedora) for the tray applet.
+Installing a package enables nothing: enable the daemon as described above.
+Upgrades keep the configuration and restart a running daemon.
 
 ## Development
 

@@ -1,0 +1,147 @@
+name: Packages
+
+# Builds the .deb and .rpm packages from debian/ and packaging/rpm/ in a
+# container of each target distribution, lints them, installs them there
+# and checks the installed files (packaging/check-installed.sh).
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: deb (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 13 and the oldest supported Ubuntu (setuptools 68).
+        image: ["debian:trixie", "ubuntu:24.04"]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src/btrfs-remote-backup
+
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential devscripts debhelper dh-python \
+            pybuild-plugin-pyproject python3-all python3-setuptools lintian
+
+      # Source and binary packages: OBS builds from the source package.
+      - name: Build
+        working-directory: src/btrfs-remote-backup
+        run: dpkg-buildpackage -us -uc
+
+      # Findings show up as annotations; the install check below is the gate.
+      - name: Lint
+        continue-on-error: true
+        working-directory: src
+        run: lintian --info --display-info --fail-on error ./*.changes
+
+      - name: Show maintainer scripts
+        working-directory: src
+        run: |
+          for deb in ./*.deb; do
+            echo "::group::$deb"
+            dpkg-deb --contents "$deb"
+            mkdir -p "ctrl/$deb" && dpkg-deb --control "$deb" "ctrl/$deb"
+            for script in "ctrl/$deb"/{preinst,postinst,prerm,postrm}; do
+              [ -f "$script" ] && { echo "--- $script"; cat "$script"; }
+            done
+            echo "::endgroup::"
+          done
+
+      - name: Install
+        working-directory: src
+        run: apt-get install -y ./btrfs-remote-backup_*.deb ./btrfs-remote-backup-gui_*.deb
+
+      - name: Check installed files
+        run: src/btrfs-remote-backup/packaging/check-installed.sh
+
+      - name: Remove again
+        run: apt-get purge -y btrfs-remote-backup-gui btrfs-remote-backup
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: deb-${{ strategy.job-index }}
+          path: |
+            src/*.deb
+            src/*.dsc
+            src/*.tar.*
+            src/*.buildinfo
+            src/*.changes
+
+  rpm:
+    name: rpm (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["fedora:latest"]
+    steps:
+      - name: Install build tools
+        run: dnf install -y rpm-build rpmlint python3-devel pyproject-rpm-macros systemd-rpm-macros git-core tar 'dnf-command(builddep)'
+
+      - uses: actions/checkout@v5
+
+      - name: Create source tarball
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          version=$(sed -n 's/^Version: *//p' packaging/rpm/btrfs-remote-backup.spec)
+          mkdir -p ~/rpmbuild/SOURCES
+          git archive --prefix="btrfs-remote-backup-$version/" \
+            -o ~/rpmbuild/SOURCES/"btrfs-remote-backup-$version.tar.gz" HEAD
+
+      # The spec generates its build dependencies from pyproject.toml.
+      - name: Install build dependencies
+        run: |
+          rpmbuild -br --nodeps packaging/rpm/btrfs-remote-backup.spec || true
+          dnf builddep -y ~/rpmbuild/SRPMS/*.buildreqs.nosrc.rpm
+
+      - name: Build
+        run: rpmbuild -ba packaging/rpm/btrfs-remote-backup.spec
+
+      - name: Lint
+        continue-on-error: true
+        run: rpmlint packaging/rpm/btrfs-remote-backup.spec ~/rpmbuild/SRPMS/*.src.rpm ~/rpmbuild/RPMS/noarch/*.rpm
+
+      - name: Show contents and scriptlets
+        run: |
+          for rpm in ~/rpmbuild/RPMS/noarch/*.rpm; do
+            echo "::group::$rpm"
+            rpm -qlp "$rpm"
+            rpm -qp --scripts "$rpm"
+            echo "::endgroup::"
+          done
+
+      - name: Install
+        run: dnf install -y ~/rpmbuild/RPMS/noarch/*.rpm
+
+      - name: Check installed files
+        run: packaging/check-installed.sh
+
+      - name: Remove again
+        run: dnf remove -y btrfs-remote-backup-gui btrfs-remote-backup
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: rpm-${{ strategy.job-index }}
+          path: |
+            ~/rpmbuild/RPMS/noarch/*.rpm
+            ~/rpmbuild/SRPMS/*.src.rpm

@@ -1,0 +1,17 @@
+#!/usr/bin/make -f
+
+# One build for both binary packages; the .install files split it up.
+export PYBUILD_DESTDIR = debian/tmp
+# The unit tests run in CI on every push; a package build would need
+# pytest-asyncio and touches the host's system bus in a few CLI tests.
+export PYBUILD_DISABLE = test
+
+%:
+	dh $@ --buildsystem=pybuild
+
+# The daemon is enabled by the administrator once a destination is set up,
+# and it enables the timer itself for the configured schedule. Neither is
+# enabled or started on installation; debian/btrfs-remote-backup.postinst
+# restarts a running daemon after an upgrade.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start

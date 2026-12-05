@@ -41,9 +41,9 @@ Homepage = "https://github.com/euku/btrfs-remote-backup"
 where = ["src"]
 
 [tool.setuptools.data-files]
-"share/doc/btrfs-remote-backup" = ["data/config/config.example.toml"]
 "share/locale/de/LC_MESSAGES" = ["po/de/LC_MESSAGES/btrfs-remote-backup.mo"]
 "share/btrfs-remote-backup" = [
+  "data/config/config.example.toml",
   "remote/btrfs-remote-backup-helper",
   "remote/setup-remote.sh",
   "remote/uninstall-remote.sh",

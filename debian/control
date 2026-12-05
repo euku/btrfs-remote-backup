@@ -1,0 +1,62 @@
+Source: btrfs-remote-backup
+Section: admin
+Priority: optional
+Maintainer: euku <5431039+euku@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-python3,
+ pybuild-plugin-pyproject,
+ python3-all,
+ python3-setuptools (>= 68),
+Standards-Version: 4.7.0
+Homepage: https://github.com/euku/btrfs-remote-backup
+Vcs-Browser: https://github.com/euku/btrfs-remote-backup
+Vcs-Git: https://github.com/euku/btrfs-remote-backup.git
+Rules-Requires-Root: no
+
+Package: btrfs-remote-backup
+Architecture: all
+Depends:
+ ${misc:Depends},
+ ${python3:Depends},
+ btrfs-progs,
+ dbus,
+ openssh-client,
+ polkitd | policykit-1,
+ python3-dbus-fast (>= 2.21),
+Recommends:
+ libnotify-bin,
+ rsync,
+ zstd,
+Suggests:
+ btrfs-remote-backup-gui,
+ pv,
+Description: incremental Btrfs backups to a remote host or disk
+ Takes read-only snapshots of Btrfs subvolumes and sends them with
+ btrfs send/receive to a remote host over SSH or to a locally attached
+ Btrfs disk. Only changed blocks are transferred after the first backup,
+ and old snapshots are thinned automatically (hourly, daily, weekly,
+ monthly, yearly).
+ .
+ This package contains the background service, its systemd timer and the
+ command-line interface. Restores of single files, whole subvolumes or a
+ complete machine are supported.
+
+Package: btrfs-remote-backup-gui
+Architecture: all
+Depends:
+ ${misc:Depends},
+ btrfs-remote-backup (= ${binary:Version}),
+ pkexec | policykit-1,
+ python3-pyqt6 (>= 6.5),
+Recommends:
+ python3-qasync,
+Description: incremental Btrfs backups to a remote host or disk - KDE tray applet
+ Takes read-only snapshots of Btrfs subvolumes and sends them with
+ btrfs send/receive to a remote host over SSH or to a locally attached
+ Btrfs disk.
+ .
+ This package contains the system-tray applet for KDE Plasma with status,
+ one-click backup, restore browser, setup wizard and settings, the Plasma
+ widget, desktop notifications and the "Restore previous versions" entry
+ in Dolphin's context menu.

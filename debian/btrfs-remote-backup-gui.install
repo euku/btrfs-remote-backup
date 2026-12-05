@@ -1,0 +1,7 @@
+usr/bin/btrfs-remote-backup-tray
+data/applications/io.github.euku.BtrfsRemoteBackup.desktop usr/share/applications/
+data/applications/io.github.euku.BtrfsRemoteBackup.desktop etc/xdg/autostart/
+data/notifyrc/btrfs-remote-backup.notifyrc usr/share/knotifications6/
+data/plasma/plasmoids/io.github.euku.btrfsremotebackup usr/share/plasma/plasmoids/
+data/servicemenus/btrfs-remote-backup-restore.desktop usr/share/kio/servicemenus/
+data/servicemenus/btrfs-remote-backup-restore.desktop usr/share/kservices5/ServiceMenus/

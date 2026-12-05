@@ -37,10 +37,22 @@ def test_daemon_unit_allows_writing_config_and_schedule(source):
 
 def test_installers_create_the_writable_directories():
     # ReadWritePaths only applies to directories that exist at service start.
-    for source in ("install.sh", "packaging/build-package.sh"):
-        text = (REPO / source).read_text()
-        assert "btrfs-remote-backup.timer.d" in text, source
-        assert re.search(r"(install -dm755|mkdir -p)[^\n]*btrfs-remote-backup", text), source
+    text = (REPO / "install.sh").read_text()
+    assert "btrfs-remote-backup.timer.d" in text
+    assert re.search(r"(install -dm755|mkdir -p)[^\n]*btrfs-remote-backup", text)
+
+
+def test_packages_create_every_writable_directory_the_unit_needs():
+    # The .deb and .rpm create them through tmpfiles.d, at installation and boot.
+    unit = writable_paths((REPO / "data/systemd/btrfs-remote-backup-daemon.service").read_text())
+    tmpfiles = {
+        Path(line.split()[1])
+        for line in (REPO / "data/tmpfiles/btrfs-remote-backup.conf").read_text().splitlines()
+        if line.startswith("d ")
+    }
+    state = Path("/var/lib/btrfs-remote-backup")
+    assert {DEFAULT_CONFIG_PATH.parent, OVERRIDE_DIR, state} <= tmpfiles
+    assert {path for path in unit if "btrfs-remote-backup" in str(path)} <= tmpfiles
 
 
 @pytest.mark.parametrize("source", ["data/systemd/btrfs-remote-backup-daemon.service",

@@ -41,6 +41,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -rf "$PREFIX"/share/plasma/plasmoids/io.github.euku.btrfsremotebackup
     rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
     rm -rf "$PREFIX/share/btrfs-remote-backup"
+    rm -rf "$PREFIX/share/doc/btrfs-remote-backup"  # example config of older versions
     pip uninstall -y btrfs-remote-backup 2>/dev/null || true
     echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
     echo "state in $STATEDIR were kept; remove them manually if desired."
@@ -65,7 +66,7 @@ done
 
 echo ">> Installing data files"
 install -Dm644 data/config/config.example.toml \
-    "$PREFIX/share/doc/btrfs-remote-backup/config.example.toml"
+    "$PREFIX/share/btrfs-remote-backup/config.example.toml"
 
 # Resolve where pip actually placed the console_script, because on Debian/
 # Ubuntu --break-system-packages installs into /usr/local/bin while the

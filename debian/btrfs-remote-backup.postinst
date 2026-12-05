@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    # An installation made with install.sh takes precedence over this
+    # package: its units in /etc/systemd/system override the ones in
+    # /usr/lib/systemd/system, and /usr/local/bin comes first in PATH.
+    if [ -e /etc/systemd/system/btrfs-remote-backup-daemon.service ] \
+        || [ -e /usr/local/bin/btrfs-remote-backup-daemon ]; then
+        echo "btrfs-remote-backup: an installation made with install.sh was found;" >&2
+        echo "  it overrides this package. Remove it with 'sudo ./install.sh --uninstall'" >&2
+        echo "  from the source checkout (configuration and state are kept)." >&2
+    fi
+fi
+
+#DEBHELPER#
+
+# After an upgrade a running daemon would keep the old code while its
+# modules are replaced on disk. A backup it was running is recovered on the
+# next run.
+if [ "$1" = "configure" ] && [ -n "$2" ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke try-restart btrfs-remote-backup-daemon.service >/dev/null || true
+fi
+
+exit 0
