@@ -64,6 +64,18 @@ jobs:
             echo "::endgroup::"
           done
 
+      # Without the systemd snippets the package would install but never stop
+      # the daemon on removal.
+      - name: Check systemd handling
+        working-directory: src
+        run: |
+          ctrl="ctrl/./btrfs-remote-backup_$(dpkg-parsechangelog -l btrfs-remote-backup/debian/changelog -S Version)_all.deb"
+          grep -q 'btrfs-remote-backup-daemon.service' "$ctrl/postinst"
+          grep -q 'try-restart btrfs-remote-backup-daemon.service' "$ctrl/postinst"
+          grep -q 'btrfs-remote-backup-daemon.service' "$ctrl/prerm"
+          grep -Eq 'deb-systemd-invoke stop .*btrfs-remote-backup-daemon.service' "$ctrl/prerm"
+          grep -q 'systemd-tmpfiles' "$ctrl/postinst"
+
       - name: Install
         working-directory: src
         run: apt-get install -y ./btrfs-remote-backup_*.deb ./btrfs-remote-backup-gui_*.deb
@@ -128,6 +140,13 @@ jobs:
             rpm -qp --scripts "$rpm"
             echo "::endgroup::"
           done
+
+      - name: Check systemd handling
+        run: |
+          scripts=$(rpm -qp --scripts ~/rpmbuild/RPMS/noarch/btrfs-remote-backup-0*.rpm)
+          grep -q 'btrfs-remote-backup-daemon.service' <<<"$scripts"
+          grep -q 'restart' <<<"$scripts"  # try-restart or systemd-update-helper mark-restart
+          grep -q 'tmpfiles' <<<"$scripts"
 
       - name: Install
         run: dnf install -y ~/rpmbuild/RPMS/noarch/*.rpm
