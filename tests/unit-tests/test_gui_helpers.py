@@ -673,7 +673,7 @@ class _SetupClient:
 
     async def connect(self) -> None:
         if self.status is None:
-            raise RuntimeError("The name org.btrfs.RemoteBackup1 was not provided")
+            raise RuntimeError("The name io.github.euku.BtrfsRemoteBackup1 was not provided")
         self.connected = True
 
     async def get_status(self) -> dict[str, str]:
@@ -864,7 +864,7 @@ class _StoppedDaemonClient(_ConfigClient):
     async def connect(self) -> None:
         if not self.running:
             raise RuntimeError(
-                "The name org.btrfs.RemoteBackup1 was not provided by any .service files"
+                "The name io.github.euku.BtrfsRemoteBackup1 was not provided by any .service files"
             )
         self.connected = True
 

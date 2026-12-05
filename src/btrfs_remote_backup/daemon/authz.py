@@ -23,9 +23,9 @@ from ..errors import BtrfsRemoteBackupError
 
 log = logging.getLogger(__name__)
 
-ACTION_BACKUP = "org.btrfs.remotebackup.backup-now"
-ACTION_RESTORE = "org.btrfs.remotebackup.restore"
-ACTION_CONFIGURE = "org.btrfs.remotebackup.configure"
+ACTION_BACKUP = "io.github.euku.btrfsremotebackup.backup-now"
+ACTION_RESTORE = "io.github.euku.btrfsremotebackup.restore"
+ACTION_CONFIGURE = "io.github.euku.btrfsremotebackup.configure"
 
 POLKIT_BUS = "org.freedesktop.PolicyKit1"
 POLKIT_PATH = "/org/freedesktop/PolicyKit1/Authority"

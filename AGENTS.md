@@ -15,7 +15,7 @@ thins old snapshots with tiered retention.
 Parts:
 
 - **Root daemon** (`btrfs-remote-backup-daemon`) — the only owner of backup
-  jobs. Owns `org.btrfs.RemoteBackup1` on the **system** D-Bus, authorizes
+  jobs. Owns `io.github.euku.BtrfsRemoteBackup1` on the **system** D-Bus, authorizes
   callers with polkit, runs one job at a time under `flock`, keeps history in
   SQLite.
 - **systemd timer** — `btrfs-remote-backup.timer` → oneshot

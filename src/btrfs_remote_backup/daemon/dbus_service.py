@@ -1,6 +1,6 @@
-"""D-Bus interface ``org.btrfs.RemoteBackup1``.
+"""D-Bus interface ``io.github.euku.BtrfsRemoteBackup1``.
 
-Exported on the system bus at ``/org/btrfs/RemoteBackup1``.  This module is
+Exported on the system bus at ``/io/github/euku/BtrfsRemoteBackup1``.  This module is
 intentionally a thin shell: every method forwards to :class:`BackupApi`, which
 holds the logic and the authorisation calls.  dbus-fast's decorators replace
 method bodies at class-creation time, so keeping them empty of logic is what
@@ -22,9 +22,9 @@ from .manager import JobManager, Progress, Status
 
 log = logging.getLogger(__name__)
 
-BUS_NAME = "org.btrfs.RemoteBackup1"
-OBJECT_PATH = "/org/btrfs/RemoteBackup1"
-INTERFACE = "org.btrfs.RemoteBackup1"
+BUS_NAME = "io.github.euku.BtrfsRemoteBackup1"
+OBJECT_PATH = "/io/github/euku/BtrfsRemoteBackup1"
+INTERFACE = "io.github.euku.BtrfsRemoteBackup1"
 
 
 def remember_caller(message) -> None:

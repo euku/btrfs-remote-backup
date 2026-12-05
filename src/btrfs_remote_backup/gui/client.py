@@ -1,4 +1,4 @@
-"""Client side of ``org.btrfs.RemoteBackup1``.
+"""Client side of ``io.github.euku.BtrfsRemoteBackup1``.
 
 Wraps the D-Bus proxy so the GUI never touches dbus-fast directly, and so tests
 can substitute a fake client with the same surface.
@@ -15,9 +15,9 @@ from ..journal import audited
 
 log = logging.getLogger(__name__)
 
-BUS_NAME = "org.btrfs.RemoteBackup1"
-OBJECT_PATH = "/org/btrfs/RemoteBackup1"
-INTERFACE = "org.btrfs.RemoteBackup1"
+BUS_NAME = "io.github.euku.BtrfsRemoteBackup1"
+OBJECT_PATH = "/io/github/euku/BtrfsRemoteBackup1"
+INTERFACE = "io.github.euku.BtrfsRemoteBackup1"
 
 
 class BackupClient(Protocol):

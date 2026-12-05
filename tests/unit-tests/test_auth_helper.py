@@ -638,7 +638,7 @@ class _FlakyClient:
     async def connect(self) -> None:
         self.attempts += 1
         if self.attempts <= self.fail_first:
-            raise RuntimeError("The name org.btrfs.RemoteBackup1 was not provided")
+            raise RuntimeError("The name io.github.euku.BtrfsRemoteBackup1 was not provided")
         self.connected = True
 
 

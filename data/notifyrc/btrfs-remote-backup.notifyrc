@@ -1,7 +1,7 @@
 [Global]
 IconName=document-save
 Comment=Btrfs Remote Backup
-DesktopEntry=org.btrfs.RemoteBackup
+DesktopEntry=io.github.euku.BtrfsRemoteBackup
 
 [Event/backupFinished]
 Name=Backup complete

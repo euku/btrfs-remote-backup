@@ -18,9 +18,9 @@ from pathlib import Path
 
 from systemtest_lib import run, wait_for
 
-BUS_NAME = "org.btrfs.RemoteBackup1"
-OBJECT_PATH = "/org/btrfs/RemoteBackup1"
-INTERFACE = "org.btrfs.RemoteBackup1"
+BUS_NAME = "io.github.euku.BtrfsRemoteBackup1"
+OBJECT_PATH = "/io/github/euku/BtrfsRemoteBackup1"
+INTERFACE = "io.github.euku.BtrfsRemoteBackup1"
 DAEMON = "btrfs-remote-backup-daemon.service"
 TRIGGER = "btrfs-remote-backup.service"
 TIMER = "btrfs-remote-backup.timer"

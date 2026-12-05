@@ -44,10 +44,10 @@ def test_units_verify():
 def test_install_sh_installed_everything():
     for path in [
         *UNITS,
-        "/etc/dbus-1/system.d/org.btrfs.RemoteBackup1.conf",
-        "/usr/share/polkit-1/actions/org.btrfs.remotebackup.policy",
-        "/usr/share/applications/org.btrfs.RemoteBackup.desktop",
-        "/etc/xdg/autostart/org.btrfs.RemoteBackup.desktop",
+        "/etc/dbus-1/system.d/io.github.euku.BtrfsRemoteBackup1.conf",
+        "/usr/share/polkit-1/actions/io.github.euku.btrfsremotebackup.policy",
+        "/usr/share/applications/io.github.euku.BtrfsRemoteBackup.desktop",
+        "/etc/xdg/autostart/io.github.euku.BtrfsRemoteBackup.desktop",
         "/usr/share/knotifications6/btrfs-remote-backup.notifyrc",
         "/usr/share/kio/servicemenus/btrfs-remote-backup-restore.desktop",
         "/usr/share/locale/de/LC_MESSAGES/btrfs-remote-backup.mo",
@@ -58,7 +58,7 @@ def test_install_sh_installed_everything():
         assert Path(path).is_file(), path
     actions = run(["pkaction"]).stdout.split()
     for action in ("backup-now", "restore", "configure"):
-        assert f"org.btrfs.remotebackup.{action}" in actions
+        assert f"io.github.euku.btrfsremotebackup.{action}" in actions
     exec_start = unit_property(DAEMON, "ExecStart")
     binary = exec_start.split("path=", 1)[1].split()[0].rstrip(";")
     assert os.access(binary, os.X_OK), exec_start

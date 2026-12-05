@@ -42,7 +42,7 @@ RERENDER_INTERVAL_MS = 30_000
 def name_application(app: object) -> None:
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_DISPLAY_NAME)
-    app.setDesktopFileName("org.btrfs.RemoteBackup")
+    app.setDesktopFileName("io.github.euku.BtrfsRemoteBackup")
 
 
 class TrayApplet:

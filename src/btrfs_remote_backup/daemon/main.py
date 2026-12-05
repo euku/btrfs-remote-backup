@@ -139,13 +139,13 @@ async def trigger_daemon(args: argparse.Namespace) -> int:
     from dbus_fast import BusType
     from dbus_fast.aio import MessageBus
 
+    from .dbus_service import BUS_NAME, INTERFACE, OBJECT_PATH
+
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     try:
-        introspection = await bus.introspect("org.btrfs.RemoteBackup1", "/org/btrfs/RemoteBackup1")
-        proxy = bus.get_proxy_object(
-            "org.btrfs.RemoteBackup1", "/org/btrfs/RemoteBackup1", introspection
-        )
-        interface = proxy.get_interface("org.btrfs.RemoteBackup1")
+        introspection = await bus.introspect(BUS_NAME, OBJECT_PATH)
+        proxy = bus.get_proxy_object(BUS_NAME, OBJECT_PATH, introspection)
+        interface = proxy.get_interface(INTERFACE)
         await interface.call_start_scheduled_backup(args.ignore_conditions)
     finally:
         bus.disconnect()
