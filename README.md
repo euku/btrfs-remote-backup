@@ -22,6 +22,38 @@ versions…"), restore a whole subvolume, or rebuild a machine from a live ISO
 (see [`docs/bare-metal-restore.md`](docs/bare-metal-restore.md)). The interface
 is available in English and German.
 
+## Overview
+
+```mermaid
+flowchart LR
+    subgraph pc["Your computer"]
+        clients["Tray applet, Plasma widget,<br/>Dolphin menu, command line"]
+        timer["systemd timer<br/>(hourly by default)"]
+        daemon["Background service<br/>btrfs-remote-backup-daemon"]
+        subvols[("Btrfs subvolumes<br/>/, /home, …")]
+        snaps[("Local snapshots<br/>(snapshot_base)")]
+        clients -- "D-Bus, polkit" --> daemon
+        timer -- "D-Bus" --> daemon
+        daemon -- "1. read-only snapshot" --> snaps
+        subvols -. "of" .-> snaps
+    end
+    subgraph host["Backup host, e.g. a Raspberry Pi"]
+        receiver["Receiver<br/>(account btrfs-backup)"]
+        backups[("Backups")]
+        prune["Daily prune timer"]
+        receiver --> backups
+        prune -. "thins" .-> backups
+    end
+    disk[("Local Btrfs disk<br/>below /mnt, /media, /run")]
+    snaps -- "2. btrfs send over SSH,<br/>only changed blocks" --> receiver
+    snaps -- "or 2. btrfs send to a disk" --> disk
+    backups -- "restore: files, a subvolume,<br/>a whole machine" --> daemon
+```
+
+The service is the only part that takes snapshots, sends and deletes them; the
+tray, the command line and the timer only ask it to. After each run it thins
+the local snapshots; on the backup host the prune timer thins the backups.
+
 ## Screenshots
 
 Main window
@@ -34,6 +66,34 @@ Local and remote snapshot history
 ![Snapshot browser.png](docs/img/Snapshot%20browser.png)
 
 ## Installation
+
+### Packages
+
+Ready-made packages for Debian 13, Ubuntu 24.04 and 26.04, and Fedora:
+
+- **[Latest release](https://github.com/euku/btrfs-remote-backup/releases/latest)**
+- **[Nightly build](https://github.com/euku/btrfs-remote-backup/releases/tag/nightly)**:
+  built from every change to `main` and tested only by CI. Its version is a
+  pre-release of the next release (`0.1.0~git…`), so a later nightly build
+  and the release install as upgrades.
+
+Download both files for your distribution, `btrfs-remote-backup` (service,
+timer, command line) and `btrfs-remote-backup-gui` (tray applet, Plasma
+widget, Dolphin menu; leave it out on a server), then install them:
+
+```bash
+# Debian, Ubuntu (pick the files ending in _debian-13, _ubuntu-24.04 or _ubuntu-26.04)
+sudo apt install ./btrfs-remote-backup_*_ubuntu-24.04.deb ./btrfs-remote-backup-gui_*_ubuntu-24.04.deb
+
+# Fedora
+sudo dnf install ./btrfs-remote-backup-*.noarch.rpm
+```
+
+Installing enables nothing; enable the service as shown below. For updates,
+install the newer files the same way. See [Updating and
+removing](#updating-and-removing) for what an update or a removal keeps.
+
+### From source
 
 Requires Python 3.11+ and `btrfs-progs`. Optional: `zstd` (compressed transfer),
 `pv` (bandwidth limiting), `rsync` (permission-preserving restores).
@@ -53,7 +113,9 @@ the service:
 sudo systemctl enable --now btrfs-remote-backup-daemon.service
 ```
 
-Alternatively build a `.deb` or `.rpm` (see [Building packages](#building-packages)).
+An installation made with `install.sh` takes precedence over a package, so run
+`sudo ./install.sh --uninstall` before switching to packages; configuration
+and state are kept.
 
 ## Configuration
 
@@ -215,17 +277,12 @@ encrypted. Use LUKS on the backup disk to protect data at rest.
 
 ## Building packages
 
-```bash
-sudo gem install --no-document fpm          # one-time; needs ruby and a compiler
-./packaging/build-package.sh deb            # dist/btrfs-remote-backup_0.1.0_all.deb
-./packaging/build-package.sh rpm            # dist/btrfs-remote-backup-0.1.0-1.noarch.rpm
-sudo apt install ./dist/btrfs-remote-backup_0.1.0_all.deb
-```
-
-The package never overwrites an existing configuration on upgrade. The GUI
-dependency is not declared, because its package name differs across
-distributions: install `python3-pyqt6` (Debian/Ubuntu) or `python3-qt6`
-(Fedora) for the tray applet.
+The packaging lives in `debian/` (Debian, Ubuntu) and
+`packaging/rpm/btrfs-remote-backup.spec` (Fedora). The GitHub workflow
+*Packages* builds, lints, test-installs and removes them on every push, and
+publishes them: a push to `main` as the nightly build, a tag `v<version>` as a
+release. [`packaging/README.md`](packaging/README.md) explains the details and
+how to build them locally.
 
 ## Development
 
@@ -242,6 +299,28 @@ Start with [`AGENTS.md`](AGENTS.md): it describes the architecture, the rules
 that must not be broken, the remote protocol, the security model, translations
 and the testing conventions. [`tests/SYSTEM-TESTS.md`](tests/SYSTEM-TESTS.md)
 covers the system tests.
+
+## Updating and removing
+
+What happens to the parts of an installation made from the packages:
+
+| | Update | Remove (`apt remove`, `dnf remove`) | `apt purge` |
+|---|---|---|---|
+| Background service | keeps running and is restarted with the new version | stopped | – |
+| Enabled service and timer | stay enabled | deb: stay enabled for a reinstallation; rpm: disabled | links removed |
+| Configuration `/etc/btrfs-remote-backup/` | kept | kept | **deleted** (a backup host's `receiver.conf` stays) |
+| State `/var/lib/btrfs-remote-backup/` (history, SSH key) | kept | kept | **deleted** |
+| Schedule `/etc/systemd/system/btrfs-remote-backup.timer.d/` | kept | kept | **deleted** |
+| Local snapshots (`snapshot_base`) | kept | kept | kept |
+| Backups on a local disk or the backup host | untouched | untouched | untouched |
+| Account `btrfs-backup` and prune timer on the backup host | untouched | untouched | untouched |
+
+Fedora has no purge: delete the three directories by hand if you no longer
+need them. Removing and purging print what was left behind. Backups are never
+deleted by a package; on the backup host, `uninstall-btrfs-remote-backup.sh`
+(see [Remote setup](#remote-setup)) removes the receiver and, with
+`--remove-user`, the account. After a purge, the SSH key is gone: run the
+remote setup again before the next backup.
 
 ## Licence
 

@@ -1,0 +1,10 @@
+usr/lib/python3*/dist-packages/
+usr/bin/btrfs-remote-backup
+usr/bin/btrfs-remote-backup-daemon
+usr/share/btrfs-remote-backup/
+usr/share/locale/
+data/systemd/btrfs-remote-backup-daemon.service usr/lib/systemd/system/
+data/systemd/btrfs-remote-backup.service usr/lib/systemd/system/
+data/systemd/btrfs-remote-backup.timer usr/lib/systemd/system/
+data/dbus/io.github.euku.BtrfsRemoteBackup1.conf usr/share/dbus-1/system.d/
+data/polkit/io.github.euku.btrfsremotebackup.policy usr/share/polkit-1/actions/

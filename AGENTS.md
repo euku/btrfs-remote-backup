@@ -108,7 +108,8 @@ remote/
 data/                     systemd units, D-Bus policy, polkit policy, desktop/autostart, notifyrc,
                           Dolphin service menu, Plasma plasmoid, config.example.toml
 po/                       gettext catalogue (.pot, de.po, compiled de .mo), extract_pot.py, compile_mo.py
-packaging/build-package.sh  .deb/.rpm via fpm
+debian/                   Debian/Ubuntu source package (dh + pybuild): btrfs-remote-backup, -gui
+packaging/rpm/            RPM spec (Fedora), same split; packaging/README.md: OBS
 install.sh                source install / --uninstall (root)
 tests/unit-tests/         hermetic unit tests (the only implemented suite)
 tests/systemtests/        end-to-end tiers S1–S5 run in a disposable VM (tests/SYSTEM-TESTS.md)
@@ -361,10 +362,14 @@ and, for the receiver, a version bump (rule 4).
   GUI thread.
 - Remote setup assets are located via `sys.prefix/share/btrfs-remote-backup`
   or `/usr/share/btrfs-remote-backup`. When adding a remote asset, ship it in
-  **all** of `install.sh`, `packaging/build-package.sh` and
-  `[tool.setuptools.data-files]` in `pyproject.toml`.
+  **all** of `install.sh` and `[tool.setuptools.data-files]` in
+  `pyproject.toml` (the packages pick it up from there).
 - New systemd/D-Bus/polkit/desktop files must be added to `install.sh`
-  (install **and** `--uninstall`) and `packaging/build-package.sh`.
+  (install **and** `--uninstall`), `debian/*.install` and the `%install`/`%files`
+  sections of `packaging/rpm/btrfs-remote-backup.spec`
+  (`tests/unit-tests/test_packaging.py` checks the packages). A version bump
+  touches `pyproject.toml`, `debian/changelog`, the spec and the applet's
+  `metadata.json`.
 - The daemon unit is hardened (`ProtectSystem=strict`, limited
   `ReadWritePaths` and capabilities). `ProtectHome=` is `no` on purpose: with
   `read-only`, a `ReadWritePaths=` entry for `/home` itself does not win, and

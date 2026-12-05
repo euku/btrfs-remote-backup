@@ -41,7 +41,16 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -rf "$PREFIX"/share/plasma/plasmoids/io.github.euku.btrfsremotebackup
     rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
     rm -rf "$PREFIX/share/btrfs-remote-backup"
-    pip uninstall -y btrfs-remote-backup 2>/dev/null || true
+    rm -rf "$PREFIX/share/doc/btrfs-remote-backup"  # example config of older versions
+    # Like the installation: PEP 668 makes pip refuse without the flag, and
+    # older pip versions do not know it.
+    pip uninstall -y --break-system-packages btrfs-remote-backup 2>/dev/null \
+        || pip uninstall -y btrfs-remote-backup 2>/dev/null || true
+    if command -v btrfs-remote-backup-daemon >/dev/null \
+        && [[ "$(command -v btrfs-remote-backup-daemon)" == /usr/local/* ]]; then
+        echo "warning: pip could not remove the Python package; run" >&2
+        echo "  sudo pip uninstall --break-system-packages btrfs-remote-backup" >&2
+    fi
     echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
     echo "state in $STATEDIR were kept; remove them manually if desired."
     exit 0
@@ -65,7 +74,7 @@ done
 
 echo ">> Installing data files"
 install -Dm644 data/config/config.example.toml \
-    "$PREFIX/share/doc/btrfs-remote-backup/config.example.toml"
+    "$PREFIX/share/btrfs-remote-backup/config.example.toml"
 
 # Resolve where pip actually placed the console_script, because on Debian/
 # Ubuntu --break-system-packages installs into /usr/local/bin while the

@@ -1,0 +1,338 @@
+name: Packages
+
+# Builds the .deb and .rpm packages from debian/ and packaging/rpm/ in a
+# container of each target distribution, lints them, installs them there,
+# checks the installed files (packaging/check-installed.sh) and removes them
+# again. Every push to main publishes them as the "nightly" pre-release, and
+# a version tag (v0.1.0) as a release.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: deb (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 13 and both supported Ubuntu LTS releases; 24.04 has the
+        # oldest setuptools (68).
+        include:
+          - image: debian:trixie
+            suffix: debian-13
+          - image: ubuntu:24.04
+            suffix: ubuntu-24.04
+          - image: ubuntu:26.04
+            suffix: ubuntu-26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      DEBFULLNAME: GitHub Actions
+      DEBEMAIL: noreply@github.com
+    # The default shell in a container is sh, which is dash on Debian.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src/btrfs-remote-backup
+
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential devscripts debhelper dh-python \
+            pybuild-plugin-pyproject python3-all python3-setuptools \
+            python3-wheel lintian
+
+      # A tag must name the version in debian/changelog. Any other build is a
+      # pre-release of that version that rises with every run
+      # (0.1.0~git42.1a2b3c4): apt offers a newer nightly build and the
+      # release itself as upgrades. After a release, raise the version in
+      # the tree (packaging/README.md), or nightlies sort below it.
+      - name: Set the version
+        working-directory: src/btrfs-remote-backup
+        run: |
+          version=$(dpkg-parsechangelog -S Version)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match debian/changelog ($version)"
+              exit 1
+            fi
+          else
+            dch --newversion "$version~git$GITHUB_RUN_NUMBER.${GITHUB_SHA::7}" \
+              --force-bad-version --distribution unstable --force-distribution \
+              "Development build of $GITHUB_SHA."
+          fi
+
+      # Source and binary packages: OBS builds from the source package.
+      - name: Build
+        working-directory: src/btrfs-remote-backup
+        run: dpkg-buildpackage -us -uc
+
+      # Findings show up as annotations; the install check below is the gate.
+      - name: Lint
+        continue-on-error: true
+        working-directory: src
+        run: lintian --info --display-info --fail-on error ./*.changes
+
+      - name: Show maintainer scripts
+        working-directory: src
+        run: |
+          for deb in ./*.deb; do
+            echo "::group::$deb"
+            dpkg-deb --contents "$deb"
+            mkdir -p "ctrl/$deb" && dpkg-deb --control "$deb" "ctrl/$deb"
+            for script in "ctrl/$deb"/{preinst,postinst,prerm,postrm}; do
+              [ -f "$script" ] && { echo "--- $script"; cat "$script"; }
+            done
+            echo "::endgroup::"
+          done
+
+      # Without the systemd snippets the package would install but never stop
+      # the daemon on removal; a stop in preinst would leave it stopped after
+      # an upgrade, because postinst only restarts a running daemon.
+      - name: Check systemd handling
+        working-directory: src
+        run: |
+          ctrl="ctrl/./btrfs-remote-backup_$(dpkg-parsechangelog -l btrfs-remote-backup/debian/changelog -S Version)_all.deb"
+          fail=0
+          check() {  # check <description> <grep args...>
+            local what=$1; shift
+            if grep "$@"; then echo "ok: $what"; else echo "::error::missing: $what"; fail=1; fi
+          }
+          check "postinst handles the daemon unit" -q 'btrfs-remote-backup-daemon.service' "$ctrl/postinst"
+          check "postinst try-restarts the daemon" -q 'try-restart btrfs-remote-backup-daemon.service' "$ctrl/postinst"
+          check "postinst creates the tmpfiles directories" -q 'systemd-tmpfiles' "$ctrl/postinst"
+          check "prerm stops the daemon on removal" -Eq 'deb-systemd-invoke stop .*btrfs-remote-backup-daemon.service' "$ctrl/prerm"
+          if [ -f "$ctrl/preinst" ] && grep -q 'deb-systemd-invoke stop' "$ctrl/preinst"; then
+            echo "::error::preinst stops the daemon on upgrade"; fail=1
+          else
+            echo "ok: preinst does not stop the daemon"
+          fi
+          exit $fail
+
+      # The minimal Ubuntu image tells dpkg to skip /usr/share/locale and the
+      # docs (/etc/dpkg/dpkg.cfg.d/excludes), which would hide the .mo file
+      # from the install check. A real installation keeps them.
+      - name: Install
+        working-directory: src
+        run: |
+          rm -f /etc/dpkg/dpkg.cfg.d/excludes
+          apt-get install -y ./btrfs-remote-backup_*.deb ./btrfs-remote-backup-gui_*.deb
+
+      - name: Check installed files
+        run: src/btrfs-remote-backup/packaging/check-installed.sh
+
+      # What setup and the daemon create: remove keeps it, purge deletes it.
+      - name: Remove and purge
+        run: |
+          mkdir -p /etc/btrfs-remote-backup /var/lib/btrfs-remote-backup \
+            /etc/systemd/system/btrfs-remote-backup.timer.d
+          printf 'snapshot_base = "/mnt/btrfs_snapshots"\n' > /etc/btrfs-remote-backup/config.toml
+          touch /var/lib/btrfs-remote-backup/state.db \
+            /etc/systemd/system/btrfs-remote-backup.timer.d/override.conf
+          apt-get remove -y btrfs-remote-backup-gui btrfs-remote-backup
+          test -f /etc/btrfs-remote-backup/config.toml
+          test -f /var/lib/btrfs-remote-backup/state.db
+          test -f /etc/systemd/system/btrfs-remote-backup.timer.d/override.conf
+          apt-get purge -y btrfs-remote-backup-gui btrfs-remote-backup
+          test ! -e /etc/btrfs-remote-backup
+          test ! -e /var/lib/btrfs-remote-backup
+          test ! -e /etc/systemd/system/btrfs-remote-backup.timer.d
+
+      # On a backup host purge must leave the receiver's files alone.
+      - name: Purge on a backup host
+        working-directory: src
+        run: |
+          apt-get install -y ./btrfs-remote-backup_*.deb
+          mkdir -p /etc/btrfs-remote-backup
+          echo 'root=/srv/backup' > /etc/btrfs-remote-backup/receiver.conf
+          echo 'snapshot_base = "/mnt/x"' > /etc/btrfs-remote-backup/config.toml
+          apt-get purge -y btrfs-remote-backup
+          test -f /etc/btrfs-remote-backup/receiver.conf
+          test ! -e /etc/btrfs-remote-backup/config.toml
+
+      # The two builds name their files alike, so the downloads carry the
+      # distribution in their name.
+      - name: Collect the packages for download
+        run: |
+          mkdir -p dist
+          for deb in src/*.deb; do
+            cp "$deb" "dist/$(basename "$deb" .deb)_${{ matrix.suffix }}.deb"
+          done
+          ls -l dist
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: packages-${{ matrix.suffix }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Upload source package
+        uses: actions/upload-artifact@v5
+        with:
+          name: source-${{ matrix.suffix }}
+          path: |
+            src/*.dsc
+            src/*.tar.*
+            src/*.buildinfo
+            src/*.changes
+
+  rpm:
+    name: rpm (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            suffix: fedora
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools
+        run: dnf install -y rpm-build rpmlint python3-devel pyproject-rpm-macros systemd-rpm-macros git-core tar 'dnf-command(builddep)'
+
+      - uses: actions/checkout@v5
+
+      # As for the .deb: a tag must match the spec, other builds are rising
+      # pre-releases (0.1.0~git42.1a2b3c4 sorts before 0.1.0).
+      - name: Set the version
+        run: |
+          version=$(sed -n 's/^Version: *//p' packaging/rpm/btrfs-remote-backup.spec)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the spec ($version)"
+              exit 1
+            fi
+          else
+            sed -i "s/^Version:.*/Version:        $version~git$GITHUB_RUN_NUMBER.${GITHUB_SHA::7}/" \
+              packaging/rpm/btrfs-remote-backup.spec
+          fi
+
+      - name: Create source tarball
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          version=$(sed -n 's/^Version: *//p' packaging/rpm/btrfs-remote-backup.spec)
+          mkdir -p ~/rpmbuild/SOURCES
+          git archive --prefix="btrfs-remote-backup-$version/" \
+            -o ~/rpmbuild/SOURCES/"btrfs-remote-backup-$version.tar.gz" HEAD
+
+      # The spec generates its build dependencies from pyproject.toml.
+      - name: Install build dependencies
+        run: |
+          rpmbuild -br --nodeps packaging/rpm/btrfs-remote-backup.spec || true
+          dnf builddep -y ~/rpmbuild/SRPMS/*.buildreqs.nosrc.rpm
+
+      - name: Build
+        run: rpmbuild -ba packaging/rpm/btrfs-remote-backup.spec
+
+      - name: Lint
+        continue-on-error: true
+        run: rpmlint packaging/rpm/btrfs-remote-backup.spec ~/rpmbuild/SRPMS/*.src.rpm ~/rpmbuild/RPMS/noarch/*.rpm
+
+      - name: Show contents and scriptlets
+        run: |
+          for rpm in ~/rpmbuild/RPMS/noarch/*.rpm; do
+            echo "::group::$rpm"
+            rpm -qlp "$rpm"
+            rpm -qp --scripts "$rpm"
+            echo "::endgroup::"
+          done
+
+      - name: Check systemd handling
+        run: |
+          scripts=$(rpm -qp --scripts ~/rpmbuild/RPMS/noarch/btrfs-remote-backup-0*.rpm)
+          grep -q 'btrfs-remote-backup-daemon.service' <<<"$scripts"
+          grep -q 'restart' <<<"$scripts"  # try-restart or systemd-update-helper mark-restart
+          grep -q 'tmpfiles' <<<"$scripts"
+
+      # The container image installs only C/English translations
+      # (%_install_langs), which would skip the %lang(de) catalog. A real
+      # installation installs all languages.
+      - name: Install
+        run: |
+          echo '%_install_langs all' > /etc/rpm/macros.zz-install-langs
+          dnf install -y ~/rpmbuild/RPMS/noarch/*.rpm
+
+      - name: Check installed files
+        run: packaging/check-installed.sh
+
+      # RPM has no purge: removal keeps what setup and the daemon created.
+      - name: Remove again
+        run: |
+          mkdir -p /etc/btrfs-remote-backup /var/lib/btrfs-remote-backup
+          printf 'snapshot_base = "/mnt/btrfs_snapshots"\n' > /etc/btrfs-remote-backup/config.toml
+          touch /var/lib/btrfs-remote-backup/state.db
+          dnf remove -y btrfs-remote-backup-gui btrfs-remote-backup
+          test -f /etc/btrfs-remote-backup/config.toml
+          test -f /var/lib/btrfs-remote-backup/state.db
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: packages-${{ matrix.suffix }}
+          path: ~/rpmbuild/RPMS/noarch/*.rpm
+          if-no-files-found: error
+
+      - name: Upload source package
+        uses: actions/upload-artifact@v5
+        with:
+          name: source-${{ matrix.suffix }}
+          path: ~/rpmbuild/SRPMS/*.src.rpm
+
+  # Release assets can be downloaded without a GitHub account, unlike the
+  # artifacts above, and they do not expire.
+  publish:
+    name: Publish packages
+    needs: [deb, rpm]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "btrfs-remote-backup ${GITHUB_REF_NAME#v}" \
+            --generate-notes dist/*
+
+      # Recreated on every push: the tag "nightly" then points at the commit
+      # the files were built from, and only the newest files are attached.
+      - name: Publish the nightly build
+        if: github.ref_type != 'tag'
+        run: |
+          gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
+          gh release create nightly --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Nightly build" \
+            --notes "Built from ${GITHUB_SHA::7} on main, $(date -u '+%Y-%m-%d %H:%M UTC'). Untested beyond CI; for production use a release." \
+            dist/*

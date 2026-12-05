@@ -128,9 +128,12 @@ def _example_config_candidates() -> tuple[Path, ...]:
 
     return (
         Path(__file__).resolve().parents[3] / "data/config/config.example.toml",
+        Path(sys.prefix) / "share/btrfs-remote-backup/config.example.toml",
+        Path("/usr/share/btrfs-remote-backup/config.example.toml"),
+        # Older versions installed it as documentation, which minimal
+        # Debian installations drop (dpkg path-exclude=/usr/share/doc/*).
         Path(sys.prefix) / "share/doc/btrfs-remote-backup/config.example.toml",
         Path("/usr/share/doc/btrfs-remote-backup/config.example.toml"),
-        Path("/usr/share/btrfs-remote-backup/config.example.toml"),
     )
 
 
