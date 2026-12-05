@@ -245,5 +245,4 @@ covers the system tests.
 
 ## Licence
 
-Not yet decided — no licence has been chosen for this project, so default
-copyright applies and there are no usage or redistribution rights.
+MIT, see [`LICENSE`](LICENSE).

@@ -2,7 +2,6 @@
     "KPlugin": {
         "Authors": [
             {
-                "Email": "euku@example.com",
                 "Name": "euku"
             }
         ],
@@ -11,7 +10,7 @@
         "Description[de]": "Status und Steuerung für Btrfs Remote Backup",
         "Icon": "document-save-symbolic",
         "Id": "org.btrfs.remotebackup",
-        "License": "GPL-3.0+",
+        "License": "MIT",
         "Name": "Btrfs Remote Backup",
         "Version": "0.1.0",
         "Website": "https://github.com/euku/btrfs-remote-backup"

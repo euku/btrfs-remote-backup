@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "btrfs-remote-backup"
 version = "0.1.0"
 description = "Incremental Btrfs backups to a remote or attached Btrfs disk, Time-Machine style"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "euku" }]
 keywords = ["btrfs", "backup", "snapshot", "kde", "send-receive"]

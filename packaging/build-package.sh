@@ -70,6 +70,7 @@ install -Dm755 remote/setup-remote.sh \
 install -Dm755 remote/uninstall-remote.sh \
     "$STAGE/usr/share/$NAME/uninstall-remote.sh"
 install -Dm644 README.md "$STAGE/usr/share/doc/$NAME/README.md"
+install -Dm644 LICENSE "$STAGE/usr/share/doc/$NAME/LICENSE"
 
 mkdir -p "$STAGE/var/lib/$NAME"
 
@@ -111,6 +112,7 @@ build() {
         --description "Incremental Btrfs backups to a remote or attached Btrfs disk" \
         --url "https://github.com/euku/btrfs-remote-backup" \
         --maintainer "euku" \
+        --license "MIT" \
         --architecture all \
         --after-install "$STAGE/../postinstall.sh" \
         --before-remove "$STAGE/../preremove.sh" \
