@@ -1,12 +1,15 @@
 name: Packages
 
 # Builds the .deb and .rpm packages from debian/ and packaging/rpm/ in a
-# container of each target distribution, lints them, installs them there
-# and checks the installed files (packaging/check-installed.sh).
+# container of each target distribution, lints them, installs them there,
+# checks the installed files (packaging/check-installed.sh) and removes them
+# again. Every push to main publishes them as the "nightly" pre-release, and
+# a version tag (v0.1.0) as a release.
 
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
@@ -25,9 +28,15 @@ jobs:
       fail-fast: false
       matrix:
         # Debian 13 and the oldest supported Ubuntu (setuptools 68).
-        image: ["debian:trixie", "ubuntu:24.04"]
+        include:
+          - image: debian:trixie
+            suffix: debian-13
+          - image: ubuntu:24.04
+            suffix: ubuntu-24.04
     env:
       DEBIAN_FRONTEND: noninteractive
+      DEBFULLNAME: GitHub Actions
+      DEBEMAIL: noreply@github.com
     # The default shell in a container is sh, which is dash on Debian.
     defaults:
       run:
@@ -42,7 +51,28 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential devscripts debhelper dh-python \
-            pybuild-plugin-pyproject python3-all python3-setuptools lintian
+            pybuild-plugin-pyproject python3-all python3-setuptools \
+            python3-wheel lintian
+
+      # A tag must name the version in debian/changelog. Any other build is a
+      # pre-release of that version that rises with every run
+      # (0.1.0~git42.1a2b3c4): apt offers a newer nightly build and the
+      # release itself as upgrades. After a release, raise the version in
+      # the tree (packaging/README.md), or nightlies sort below it.
+      - name: Set the version
+        working-directory: src/btrfs-remote-backup
+        run: |
+          version=$(dpkg-parsechangelog -S Version)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match debian/changelog ($version)"
+              exit 1
+            fi
+          else
+            dch --newversion "$version~git$GITHUB_RUN_NUMBER.${GITHUB_SHA::7}" \
+              --force-bad-version --distribution unstable --force-distribution \
+              "Development build of $GITHUB_SHA."
+          fi
 
       # Source and binary packages: OBS builds from the source package.
       - name: Build
@@ -103,15 +133,57 @@ jobs:
       - name: Check installed files
         run: src/btrfs-remote-backup/packaging/check-installed.sh
 
-      - name: Remove again
-        run: apt-get purge -y btrfs-remote-backup-gui btrfs-remote-backup
+      # What setup and the daemon create: remove keeps it, purge deletes it.
+      - name: Remove and purge
+        run: |
+          mkdir -p /etc/btrfs-remote-backup /var/lib/btrfs-remote-backup \
+            /etc/systemd/system/btrfs-remote-backup.timer.d
+          printf 'snapshot_base = "/mnt/btrfs_snapshots"\n' > /etc/btrfs-remote-backup/config.toml
+          touch /var/lib/btrfs-remote-backup/state.db \
+            /etc/systemd/system/btrfs-remote-backup.timer.d/override.conf
+          apt-get remove -y btrfs-remote-backup-gui btrfs-remote-backup
+          test -f /etc/btrfs-remote-backup/config.toml
+          test -f /var/lib/btrfs-remote-backup/state.db
+          test -f /etc/systemd/system/btrfs-remote-backup.timer.d/override.conf
+          apt-get purge -y btrfs-remote-backup-gui btrfs-remote-backup
+          test ! -e /etc/btrfs-remote-backup
+          test ! -e /var/lib/btrfs-remote-backup
+          test ! -e /etc/systemd/system/btrfs-remote-backup.timer.d
+
+      # On a backup host purge must leave the receiver's files alone.
+      - name: Purge on a backup host
+        working-directory: src
+        run: |
+          apt-get install -y ./btrfs-remote-backup_*.deb
+          mkdir -p /etc/btrfs-remote-backup
+          echo 'root=/srv/backup' > /etc/btrfs-remote-backup/receiver.conf
+          echo 'snapshot_base = "/mnt/x"' > /etc/btrfs-remote-backup/config.toml
+          apt-get purge -y btrfs-remote-backup
+          test -f /etc/btrfs-remote-backup/receiver.conf
+          test ! -e /etc/btrfs-remote-backup/config.toml
+
+      # The two builds name their files alike, so the downloads carry the
+      # distribution in their name.
+      - name: Collect the packages for download
+        run: |
+          mkdir -p dist
+          for deb in src/*.deb; do
+            cp "$deb" "dist/$(basename "$deb" .deb)_${{ matrix.suffix }}.deb"
+          done
+          ls -l dist
 
       - name: Upload packages
         uses: actions/upload-artifact@v5
         with:
-          name: deb-${{ strategy.job-index }}
+          name: packages-${{ matrix.suffix }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Upload source package
+        uses: actions/upload-artifact@v5
+        with:
+          name: source-${{ matrix.suffix }}
           path: |
-            src/*.deb
             src/*.dsc
             src/*.tar.*
             src/*.buildinfo
@@ -124,12 +196,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["fedora:latest"]
+        include:
+          - image: fedora:latest
+            suffix: fedora
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Install build tools
         run: dnf install -y rpm-build rpmlint python3-devel pyproject-rpm-macros systemd-rpm-macros git-core tar 'dnf-command(builddep)'
 
       - uses: actions/checkout@v5
+
+      # As for the .deb: a tag must match the spec, other builds are rising
+      # pre-releases (0.1.0~git42.1a2b3c4 sorts before 0.1.0).
+      - name: Set the version
+        run: |
+          version=$(sed -n 's/^Version: *//p' packaging/rpm/btrfs-remote-backup.spec)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the spec ($version)"
+              exit 1
+            fi
+          else
+            sed -i "s/^Version:.*/Version:        $version~git$GITHUB_RUN_NUMBER.${GITHUB_SHA::7}/" \
+              packaging/rpm/btrfs-remote-backup.spec
+          fi
 
       - name: Create source tarball
         run: |
@@ -174,13 +266,65 @@ jobs:
       - name: Check installed files
         run: packaging/check-installed.sh
 
+      # RPM has no purge: removal keeps what setup and the daemon created.
       - name: Remove again
-        run: dnf remove -y btrfs-remote-backup-gui btrfs-remote-backup
+        run: |
+          mkdir -p /etc/btrfs-remote-backup /var/lib/btrfs-remote-backup
+          printf 'snapshot_base = "/mnt/btrfs_snapshots"\n' > /etc/btrfs-remote-backup/config.toml
+          touch /var/lib/btrfs-remote-backup/state.db
+          dnf remove -y btrfs-remote-backup-gui btrfs-remote-backup
+          test -f /etc/btrfs-remote-backup/config.toml
+          test -f /var/lib/btrfs-remote-backup/state.db
 
       - name: Upload packages
         uses: actions/upload-artifact@v5
         with:
-          name: rpm-${{ strategy.job-index }}
-          path: |
-            ~/rpmbuild/RPMS/noarch/*.rpm
-            ~/rpmbuild/SRPMS/*.src.rpm
+          name: packages-${{ matrix.suffix }}
+          path: ~/rpmbuild/RPMS/noarch/*.rpm
+          if-no-files-found: error
+
+      - name: Upload source package
+        uses: actions/upload-artifact@v5
+        with:
+          name: source-${{ matrix.suffix }}
+          path: ~/rpmbuild/SRPMS/*.src.rpm
+
+  # Release assets can be downloaded without a GitHub account, unlike the
+  # artifacts above, and they do not expire.
+  publish:
+    name: Publish packages
+    needs: [deb, rpm]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "btrfs-remote-backup ${GITHUB_REF_NAME#v}" \
+            --generate-notes dist/*
+
+      # Recreated on every push: the tag "nightly" then points at the commit
+      # the files were built from, and only the newest files are attached.
+      - name: Publish the nightly build
+        if: github.ref_type != 'tag'
+        run: |
+          gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
+          gh release create nightly --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Nightly build" \
+            --notes "Built from ${GITHUB_SHA::7} on main, $(date -u '+%Y-%m-%d %H:%M UTC'). Untested beyond CI; for production use a release." \
+            dist/*

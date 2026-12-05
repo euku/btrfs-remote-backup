@@ -1,0 +1,63 @@
+#!/bin/sh
+set -e
+
+CONFDIR=/etc/btrfs-remote-backup
+STATEDIR=/var/lib/btrfs-remote-backup
+TIMER_DROPIN=/etc/systemd/system/btrfs-remote-backup.timer.d
+
+# A value from config.toml, e.g. config_value snapshot_base.
+config_value() {
+    [ -f "$CONFDIR/config.toml" ] || return 0
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" \
+        "$CONFDIR/config.toml" | head -n 1
+}
+
+#DEBHELPER#
+
+case "$1" in
+remove)
+    cat >&2 <<EOF
+btrfs-remote-backup was removed. Kept: the configuration ($CONFDIR),
+the state with the SSH key ($STATEDIR) and the schedule ($TIMER_DROPIN).
+'apt purge btrfs-remote-backup' removes them as well.
+EOF
+    ;;
+purge)
+    snapshots=$(config_value snapshot_base)
+    local_path=
+    if [ "$(config_value type)" = local ]; then
+        local_path=$(config_value local_path)
+    fi
+    # On a backup host the receiver keeps its own files in $CONFDIR
+    # (receiver.conf, retention.conf); they belong to the remote setup.
+    if [ -e "$CONFDIR/receiver.conf" ]; then
+        rm -f "$CONFDIR/config.toml" "$CONFDIR"/config.toml.*
+        kept_receiver=yes
+    else
+        rm -rf "$CONFDIR"
+        kept_receiver=
+    fi
+    rm -rf "$STATEDIR" "$TIMER_DROPIN"
+    # The daemon enables the timer itself, so dpkg does not know that link.
+    rm -f /etc/systemd/system/timers.target.wants/btrfs-remote-backup.timer \
+        /etc/systemd/system/multi-user.target.wants/btrfs-remote-backup-daemon.service
+    cat >&2 <<EOF
+btrfs-remote-backup: removed the configuration, the state with the SSH key
+and the schedule. Backups are never deleted:
+  - local snapshots: ${snapshots:-the snapshot_base directory of the configuration}
+EOF
+    if [ -n "$local_path" ]; then
+        echo "  - backups on the local disk: $local_path" >&2
+    fi
+    if [ -n "$kept_receiver" ]; then
+        echo "  - this machine's receiver for other clients: $CONFDIR/receiver.conf" >&2
+    fi
+    cat >&2 <<EOF
+  - on a backup host: the backups, the btrfs-backup account and its prune
+    timer. 'sudo ./uninstall-btrfs-remote-backup.sh --remove-user' in that
+    account's home directory removes the account, never the backups.
+EOF
+    ;;
+esac
+
+exit 0

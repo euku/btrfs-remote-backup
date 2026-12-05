@@ -99,6 +99,17 @@ cp -r data/plasma/plasmoids/io.github.euku.btrfsremotebackup \
 # disk; a backup it was running is recovered on the next run.
 %systemd_postun_with_restart btrfs-remote-backup-daemon.service
 %systemd_postun btrfs-remote-backup.service btrfs-remote-backup.timer
+# RPM has no purge: on removal the configuration, the state and the schedule
+# stay, and backups are never deleted.
+if [ $1 -eq 0 ]; then
+    cat >&2 <<'EOF'
+btrfs-remote-backup was removed. Kept: the configuration
+(/etc/btrfs-remote-backup), the state with the SSH key
+(/var/lib/btrfs-remote-backup) and the schedule
+(/etc/systemd/system/btrfs-remote-backup.timer.d). Delete them by hand if no
+longer needed. Local snapshots and backups are never deleted.
+EOF
+fi
 
 %files -f %{pyproject_files}
 %license LICENSE

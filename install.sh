@@ -42,7 +42,15 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
     rm -rf "$PREFIX/share/btrfs-remote-backup"
     rm -rf "$PREFIX/share/doc/btrfs-remote-backup"  # example config of older versions
-    pip uninstall -y btrfs-remote-backup 2>/dev/null || true
+    # Like the installation: PEP 668 makes pip refuse without the flag, and
+    # older pip versions do not know it.
+    pip uninstall -y --break-system-packages btrfs-remote-backup 2>/dev/null \
+        || pip uninstall -y btrfs-remote-backup 2>/dev/null || true
+    if command -v btrfs-remote-backup-daemon >/dev/null \
+        && [[ "$(command -v btrfs-remote-backup-daemon)" == /usr/local/* ]]; then
+        echo "warning: pip could not remove the Python package; run" >&2
+        echo "  sudo pip uninstall --break-system-packages btrfs-remote-backup" >&2
+    fi
     echo "Uninstalled. Configuration in $SYSCONFDIR/btrfs-remote-backup and"
     echo "state in $STATEDIR were kept; remove them manually if desired."
     exit 0
