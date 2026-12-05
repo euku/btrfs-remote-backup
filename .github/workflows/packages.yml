@@ -260,8 +260,13 @@ jobs:
           grep -q 'restart' <<<"$scripts"  # try-restart or systemd-update-helper mark-restart
           grep -q 'tmpfiles' <<<"$scripts"
 
+      # The container image installs only C/English translations
+      # (%_install_langs), which would skip the %lang(de) catalog. A real
+      # installation installs all languages.
       - name: Install
-        run: dnf install -y ~/rpmbuild/RPMS/noarch/*.rpm
+        run: |
+          echo '%_install_langs all' > /etc/rpm/macros.zz-install-langs
+          dnf install -y ~/rpmbuild/RPMS/noarch/*.rpm
 
       - name: Check installed files
         run: packaging/check-installed.sh
