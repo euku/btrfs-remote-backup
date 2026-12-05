@@ -27,12 +27,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Debian 13 and the oldest supported Ubuntu (setuptools 68).
+        # Debian 13 and both supported Ubuntu LTS releases; 24.04 has the
+        # oldest setuptools (68).
         include:
           - image: debian:trixie
             suffix: debian-13
           - image: ubuntu:24.04
             suffix: ubuntu-24.04
+          - image: ubuntu:26.04
+            suffix: ubuntu-26.04
     env:
       DEBIAN_FRONTEND: noninteractive
       DEBFULLNAME: GitHub Actions

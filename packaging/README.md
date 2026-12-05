@@ -42,7 +42,7 @@ assets, which anyone can download without an account:
   `debian/changelog` and the spec.
 
 The `.deb` files carry the distribution they were built on in their name
-(`_debian-13`, `_ubuntu-24.04`). The source packages for OBS are the
+(`_debian-13`, `_ubuntu-24.04`, `_ubuntu-26.04`). The source packages for OBS are the
 `source-*` artifacts of the run.
 
 ## A release

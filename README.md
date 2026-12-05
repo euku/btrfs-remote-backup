@@ -69,7 +69,7 @@ Local and remote snapshot history
 
 ### Packages
 
-Ready-made packages for Debian 13, Ubuntu 24.04 and Fedora:
+Ready-made packages for Debian 13, Ubuntu 24.04 and 26.04, and Fedora:
 
 - **[Latest release](https://github.com/euku/btrfs-remote-backup/releases/latest)**
 - **[Nightly build](https://github.com/euku/btrfs-remote-backup/releases/tag/nightly)**:
@@ -82,7 +82,7 @@ timer, command line) and `btrfs-remote-backup-gui` (tray applet, Plasma
 widget, Dolphin menu; leave it out on a server), then install them:
 
 ```bash
-# Debian, Ubuntu (pick the files ending in _debian-13 or _ubuntu-24.04)
+# Debian, Ubuntu (pick the files ending in _debian-13, _ubuntu-24.04 or _ubuntu-26.04)
 sudo apt install ./btrfs-remote-backup_*_ubuntu-24.04.deb ./btrfs-remote-backup-gui_*_ubuntu-24.04.deb
 
 # Fedora
