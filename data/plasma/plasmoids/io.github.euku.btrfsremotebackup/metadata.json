@@ -9,7 +9,7 @@
         "Description": "Status and controls for Btrfs Remote Backup",
         "Description[de]": "Status und Steuerung für Btrfs Remote Backup",
         "Icon": "document-save-symbolic",
-        "Id": "org.btrfs.remotebackup",
+        "Id": "io.github.euku.btrfsremotebackup",
         "License": "MIT",
         "Name": "Btrfs Remote Backup",
         "Version": "0.1.0",

@@ -14,19 +14,31 @@ STATEDIR="/var/lib/btrfs-remote-backup"
 die() { echo "error: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root"
 
-if [[ "${1:-}" == "--uninstall" ]]; then
-    systemctl disable --now btrfs-remote-backup.timer 2>/dev/null || true
-    systemctl disable --now btrfs-remote-backup-daemon.service 2>/dev/null || true
-    rm -f "$SYSCONFDIR"/systemd/system/btrfs-remote-backup{,-daemon}.{service,timer}
-    rm -rf "$SYSCONFDIR"/systemd/system/btrfs-remote-backup.timer.d
+# Earlier development versions used the org.btrfs.* namespace, which belongs
+# to the Btrfs project.  Remove what they installed so an upgrade does not leave a
+# second autostart entry, a stale D-Bus policy or polkit actions behind.
+remove_legacy_names() {
     rm -f "$SYSCONFDIR"/dbus-1/system.d/org.btrfs.RemoteBackup1.conf
     rm -f "$PREFIX"/share/polkit-1/actions/org.btrfs.remotebackup.policy
     rm -f "$PREFIX"/share/applications/org.btrfs.RemoteBackup.desktop
     rm -f "$SYSCONFDIR"/xdg/autostart/org.btrfs.RemoteBackup.desktop
+    rm -rf "$PREFIX"/share/plasma/plasmoids/org.btrfs.remotebackup
+}
+
+if [[ "${1:-}" == "--uninstall" ]]; then
+    remove_legacy_names
+    systemctl disable --now btrfs-remote-backup.timer 2>/dev/null || true
+    systemctl disable --now btrfs-remote-backup-daemon.service 2>/dev/null || true
+    rm -f "$SYSCONFDIR"/systemd/system/btrfs-remote-backup{,-daemon}.{service,timer}
+    rm -rf "$SYSCONFDIR"/systemd/system/btrfs-remote-backup.timer.d
+    rm -f "$SYSCONFDIR"/dbus-1/system.d/io.github.euku.BtrfsRemoteBackup1.conf
+    rm -f "$PREFIX"/share/polkit-1/actions/io.github.euku.btrfsremotebackup.policy
+    rm -f "$PREFIX"/share/applications/io.github.euku.BtrfsRemoteBackup.desktop
+    rm -f "$SYSCONFDIR"/xdg/autostart/io.github.euku.BtrfsRemoteBackup.desktop
     rm -f "$PREFIX"/share/knotifications6/btrfs-remote-backup.notifyrc
     rm -f "$PREFIX"/share/kservices5/ServiceMenus/btrfs-remote-backup-restore.desktop
     rm -f "$PREFIX"/share/kio/servicemenus/btrfs-remote-backup-restore.desktop
-    rm -rf "$PREFIX"/share/plasma/plasmoids/org.btrfs.remotebackup
+    rm -rf "$PREFIX"/share/plasma/plasmoids/io.github.euku.btrfsremotebackup
     rm -f "$PREFIX"/share/locale/*/LC_MESSAGES/btrfs-remote-backup.mo
     rm -rf "$PREFIX/share/btrfs-remote-backup"
     pip uninstall -y btrfs-remote-backup 2>/dev/null || true
@@ -137,14 +149,15 @@ install -Dm755 remote/uninstall-remote.sh \
     "$PREFIX/share/btrfs-remote-backup/uninstall-remote.sh"
 install -Dm644 data/systemd/btrfs-remote-backup.timer \
     "$SYSCONFDIR/systemd/system/btrfs-remote-backup.timer"
-install -Dm644 data/dbus/org.btrfs.RemoteBackup1.conf \
-    "$SYSCONFDIR/dbus-1/system.d/org.btrfs.RemoteBackup1.conf"
-install -Dm644 data/polkit/org.btrfs.remotebackup.policy \
-    "$PREFIX/share/polkit-1/actions/org.btrfs.remotebackup.policy"
-install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
-    "$PREFIX/share/applications/org.btrfs.RemoteBackup.desktop"
-install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
-    "$SYSCONFDIR/xdg/autostart/org.btrfs.RemoteBackup.desktop"
+remove_legacy_names
+install -Dm644 data/dbus/io.github.euku.BtrfsRemoteBackup1.conf \
+    "$SYSCONFDIR/dbus-1/system.d/io.github.euku.BtrfsRemoteBackup1.conf"
+install -Dm644 data/polkit/io.github.euku.btrfsremotebackup.policy \
+    "$PREFIX/share/polkit-1/actions/io.github.euku.btrfsremotebackup.policy"
+install -Dm644 data/applications/io.github.euku.BtrfsRemoteBackup.desktop \
+    "$PREFIX/share/applications/io.github.euku.BtrfsRemoteBackup.desktop"
+install -Dm644 data/applications/io.github.euku.BtrfsRemoteBackup.desktop \
+    "$SYSCONFDIR/xdg/autostart/io.github.euku.BtrfsRemoteBackup.desktop"
 install -Dm644 data/notifyrc/btrfs-remote-backup.notifyrc \
     "$PREFIX/share/knotifications6/btrfs-remote-backup.notifyrc"
 install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
@@ -152,9 +165,9 @@ install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
 install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
     "$PREFIX/share/kio/servicemenus/btrfs-remote-backup-restore.desktop"
 
-mkdir -p "$PREFIX/share/plasma/plasmoids/org.btrfs.remotebackup"
-cp -r data/plasma/plasmoids/org.btrfs.remotebackup/* \
-    "$PREFIX/share/plasma/plasmoids/org.btrfs.remotebackup/"
+mkdir -p "$PREFIX/share/plasma/plasmoids/io.github.euku.btrfsremotebackup"
+cp -r data/plasma/plasmoids/io.github.euku.btrfsremotebackup/* \
+    "$PREFIX/share/plasma/plasmoids/io.github.euku.btrfsremotebackup/"
 
 install -dm755 "$STATEDIR"
 # Written by the hardened daemon (SetRetention, SetSchedule); its unit can
@@ -192,4 +205,8 @@ destination host through an administrator SSH account (see README.md,
 "Remote setup").
 MSG
 [[ -n "${NEW_CONFIG:-}" ]] && echo "Remember: the shipped config is an example, not a working setup."
+if systemctl is-active --quiet btrfs-remote-backup-daemon.service; then
+    echo "The daemon is still running the previous version; restart it when no"
+    echo "backup is running: sudo systemctl restart btrfs-remote-backup-daemon.service"
+fi
 exit 0

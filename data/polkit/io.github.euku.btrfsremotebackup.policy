@@ -6,7 +6,7 @@
   <vendor>btrfs-remote-backup</vendor>
   <vendor_url>https://github.com/euku/btrfs-remote-backup</vendor_url>
 
-  <action id="org.btrfs.remotebackup.backup-now">
+  <action id="io.github.euku.btrfsremotebackup.backup-now">
     <description>Start or cancel a backup</description>
     <description xml:lang="de">Eine Sicherung starten oder abbrechen</description>
     <message>Authentication is required to control backups</message>
@@ -18,7 +18,7 @@
     </defaults>
   </action>
 
-  <action id="org.btrfs.remotebackup.restore">
+  <action id="io.github.euku.btrfsremotebackup.restore">
     <description>Restore files from a backup</description>
     <description xml:lang="de">Dateien aus einer Sicherung wiederherstellen</description>
     <message>Authentication is required to restore files</message>
@@ -30,7 +30,7 @@
     </defaults>
   </action>
 
-  <action id="org.btrfs.remotebackup.configure">
+  <action id="io.github.euku.btrfsremotebackup.configure">
     <description>Change backup settings</description>
     <description xml:lang="de">Sicherungseinstellungen ändern</description>
     <message>Authentication is required to change backup settings</message>

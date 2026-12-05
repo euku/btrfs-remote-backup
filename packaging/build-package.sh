@@ -42,14 +42,14 @@ install -Dm644 data/systemd/btrfs-remote-backup.service \
     "$STAGE/usr/lib/systemd/system/btrfs-remote-backup.service"
 install -Dm644 data/systemd/btrfs-remote-backup.timer \
     "$STAGE/usr/lib/systemd/system/btrfs-remote-backup.timer"
-install -Dm644 data/dbus/org.btrfs.RemoteBackup1.conf \
-    "$STAGE/usr/share/dbus-1/system.d/org.btrfs.RemoteBackup1.conf"
-install -Dm644 data/polkit/org.btrfs.remotebackup.policy \
-    "$STAGE/usr/share/polkit-1/actions/org.btrfs.remotebackup.policy"
-install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
-    "$STAGE/usr/share/applications/org.btrfs.RemoteBackup.desktop"
-install -Dm644 data/applications/org.btrfs.RemoteBackup.desktop \
-    "$STAGE/etc/xdg/autostart/org.btrfs.RemoteBackup.desktop"
+install -Dm644 data/dbus/io.github.euku.BtrfsRemoteBackup1.conf \
+    "$STAGE/usr/share/dbus-1/system.d/io.github.euku.BtrfsRemoteBackup1.conf"
+install -Dm644 data/polkit/io.github.euku.btrfsremotebackup.policy \
+    "$STAGE/usr/share/polkit-1/actions/io.github.euku.btrfsremotebackup.policy"
+install -Dm644 data/applications/io.github.euku.BtrfsRemoteBackup.desktop \
+    "$STAGE/usr/share/applications/io.github.euku.BtrfsRemoteBackup.desktop"
+install -Dm644 data/applications/io.github.euku.BtrfsRemoteBackup.desktop \
+    "$STAGE/etc/xdg/autostart/io.github.euku.BtrfsRemoteBackup.desktop"
 install -Dm644 data/notifyrc/btrfs-remote-backup.notifyrc \
     "$STAGE/usr/share/knotifications6/btrfs-remote-backup.notifyrc"
 install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
@@ -57,9 +57,9 @@ install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
 install -Dm644 data/servicemenus/btrfs-remote-backup-restore.desktop \
     "$STAGE/usr/share/kio/servicemenus/btrfs-remote-backup-restore.desktop"
 
-mkdir -p "$STAGE/usr/share/plasma/plasmoids/org.btrfs.remotebackup"
-cp -r data/plasma/plasmoids/org.btrfs.remotebackup/* \
-    "$STAGE/usr/share/plasma/plasmoids/org.btrfs.remotebackup/"
+mkdir -p "$STAGE/usr/share/plasma/plasmoids/io.github.euku.btrfsremotebackup"
+cp -r data/plasma/plasmoids/io.github.euku.btrfsremotebackup/* \
+    "$STAGE/usr/share/plasma/plasmoids/io.github.euku.btrfsremotebackup/"
 
 install -Dm644 data/config/config.example.toml \
     "$STAGE/usr/share/doc/$NAME/config.example.toml"
@@ -89,6 +89,12 @@ fi
 # Written by the hardened daemon (SetRetention, SetSchedule); its unit can
 # only allow write access to directories that exist when it starts.
 mkdir -p /etc/btrfs-remote-backup /etc/systemd/system/btrfs-remote-backup.timer.d
+# Earlier development versions used the org.btrfs.* namespace.  The package
+# manager drops their files below /usr, but leaves these two behind under
+# /etc (the autostart entry is a config file), which would start the tray
+# twice and keep a stale D-Bus policy.
+rm -f /etc/xdg/autostart/org.btrfs.RemoteBackup.desktop \
+      /etc/dbus-1/system.d/org.btrfs.RemoteBackup1.conf
 systemctl daemon-reload >/dev/null 2>&1 || true
 EOS
 chmod +x "$STAGE/../postinstall.sh"
@@ -116,7 +122,7 @@ build() {
         --architecture all \
         --after-install "$STAGE/../postinstall.sh" \
         --before-remove "$STAGE/../preremove.sh" \
-        --config-files /etc/xdg/autostart/org.btrfs.RemoteBackup.desktop \
+        --config-files /etc/xdg/autostart/io.github.euku.BtrfsRemoteBackup.desktop \
         --package "$OUTDIR/" \
         --force \
         "$@" \

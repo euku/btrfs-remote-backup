@@ -28,7 +28,7 @@ def test_alice_has_an_active_local_session(alice):
     assert props["Seat"] == "seat0"
     assert props["Remote"] == "no"
     code, out, err = alice.run_shell(
-        "pkcheck --action-id org.btrfs.remotebackup.backup-now --process $$"
+        "pkcheck --action-id io.github.euku.btrfsremotebackup.backup-now --process $$"
     )
     assert code == 0, (out, err)
 
