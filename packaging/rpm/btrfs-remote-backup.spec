@@ -81,6 +81,10 @@ install -Dm644 -t %{buildroot}%{_datadir}/knotifications6 \
     data/notifyrc/btrfs-remote-backup.notifyrc
 install -Dm644 -t %{buildroot}%{_datadir}/kio/servicemenus \
     data/servicemenus/btrfs-remote-backup-restore.desktop
+# Created by tmpfiles; listed below so that the package owns them.
+install -d %{buildroot}%{_sysconfdir}/%{name} \
+    %{buildroot}%{_sharedstatedir}/%{name} \
+    %{buildroot}%{_sysconfdir}/systemd/system/btrfs-remote-backup.timer.d
 mkdir -p %{buildroot}%{_datadir}/plasma/plasmoids
 cp -r data/plasma/plasmoids/io.github.euku.btrfsremotebackup \
     %{buildroot}%{_datadir}/plasma/plasmoids/
@@ -117,11 +121,14 @@ fi
 %{_bindir}/btrfs-remote-backup
 %{_bindir}/btrfs-remote-backup-daemon
 %{_datadir}/btrfs-remote-backup/
-%{_datadir}/locale/de/LC_MESSAGES/btrfs-remote-backup.mo
+%lang(de) %{_datadir}/locale/de/LC_MESSAGES/btrfs-remote-backup.mo
 %{_unitdir}/btrfs-remote-backup-daemon.service
 %{_unitdir}/btrfs-remote-backup.service
 %{_unitdir}/btrfs-remote-backup.timer
 %{_tmpfilesdir}/btrfs-remote-backup.conf
+%ghost %dir %{_sysconfdir}/%{name}
+%ghost %dir %{_sharedstatedir}/%{name}
+%ghost %dir %{_sysconfdir}/systemd/system/btrfs-remote-backup.timer.d
 %{_datadir}/dbus-1/system.d/io.github.euku.BtrfsRemoteBackup1.conf
 %{_datadir}/polkit-1/actions/io.github.euku.btrfsremotebackup.policy
 
