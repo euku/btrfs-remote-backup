@@ -14,5 +14,6 @@ export PYBUILD_DISABLE = test
 # enabled or started on installation. --no-stop-on-upgrade: with --no-start
 # alone debhelper stops the daemon in preinst and never starts it again;
 # debian/btrfs-remote-backup.postinst restarts a running daemon instead.
+# --no-start also drops the stop on removal: see debian/btrfs-remote-backup.prerm.
 override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
